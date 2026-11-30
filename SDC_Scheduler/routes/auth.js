@@ -5,6 +5,7 @@ const { mintEtcSsoToken } = require('../lib/etcSso');
 const { isEtcSharedConfigured, etcQuery } = require('../lib/mysqlDb');
 const { isCompanyEmail } = require('../lib/companyEmail');
 const { nameFromEmail } = require('../lib/nameFromEmail');
+const { linkReportsAccount } = require('../lib/accountLink');
 
 // ── Spent SSO nonces (in-memory) ─────────────────────────────────────────────
 // Tokens from the ETC Planner are single-use. In-memory is the right scope: the
@@ -181,6 +182,9 @@ module.exports = function createRouter(deps) {
       if (!user.active) {
         return res.status(403).json({ error: 'This account is disabled. Ask an admin to re-enable it.', code: 'ACCOUNT_DISABLED' });
       }
+      // Reports has vouched for the email, so an account that existed here
+      // before and was never linked gets linked now (lib/accountLink.js).
+      user = await linkReportsAccount(pool, user, deps.onAccountLinked);
 
       await pool.query('UPDATE users SET last_login = ? WHERE id = ?',
         [new Date().toISOString().slice(0, 19).replace('T', ' '), user.id]);

@@ -22,6 +22,7 @@ const { verifyEntraIdToken, ENTRA_CONFIGURED } = require('../lib/entraVerify');
 const { mintSdcSession, SDC_SESSION_CONFIGURED } = require('../lib/sdcSession');
 const { isCompanyEmail } = require('../lib/companyEmail');
 const { nameFromEmail } = require('../lib/nameFromEmail');
+const { linkReportsAccount } = require('../lib/accountLink');
 
 // Apps with no role concept of their own — any verified company account gets
 // access. Narrower than today (today: anyone who can reach the LAN port),
@@ -39,7 +40,7 @@ function _randomAvatarColor() {
   return colors[Math.floor(Math.random() * colors.length)];
 }
 
-module.exports = function createRouter({ pool, io, signToken, bcrypt }) {
+module.exports = function createRouter({ pool, io, signToken, bcrypt, onAccountLinked }) {
   const router = Router();
 
   router.post('/api/auth/entra-exchange', async (req, res) => {
@@ -86,6 +87,9 @@ module.exports = function createRouter({ pool, io, signToken, bcrypt }) {
       if (!user.active) {
         return res.status(403).json({ error: 'This account is disabled. Ask an admin to re-enable it.', code: 'ACCOUNT_DISABLED' });
       }
+      // Microsoft has proven the email, so this is a safe moment to tie the
+      // account to the same person's Reports account if it is not already.
+      user = await linkReportsAccount(pool, user, onAccountLinked);
       await pool.query('UPDATE users SET last_login = ? WHERE id = ?',
         [new Date().toISOString().slice(0, 19).replace('T', ' '), user.id]);
 
