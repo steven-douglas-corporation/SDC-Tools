@@ -4,6 +4,21 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.40',
+    date: '2026-11-30',
+    notes: [
+      'Milestone dollars are for the ELT. Everyone else sees percent.',
+      '',
+      'INVOICING — FINANCIAL MILESTONES:',
+      '   ▸ The dollar amounts on the month grid (each milestone, the month totals, Job total and Left to invoice) now show only for the ELT. They are worked out from a job’s sales price, and with the percent beside them they gave that price away.',
+      '   ▸ Everyone else gets the same grid in percent: each month cell shows the percent billed and how many events, and opening it lists each milestone with its percent, date and status. The $ Amount / % Share / Both switch and the two job-total columns are not shown.',
+      '   ▸ A dollar amount typed on a milestone is treated the same way, on the Invoicing cards and in the customer portal.',
+      '',
+      'SIGN-IN:',
+      '   ▸ Who is on the ELT comes from Reports, so it is kept in one place. Signing in through SDC Tools or from Reports now ties your Scheduler account to your Reports account if it was not tied already. The first time that happens your Scheduler password becomes your Reports password and anything else signed in as you is signed out.',
+    ],
+  },
+  {
     version: '13.39',
     date: '2026-11-16',
     notes: [
