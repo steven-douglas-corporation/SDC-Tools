@@ -95,15 +95,31 @@ real client through a Cloudflare Tunnel. No `trust proxy` setting needed.
 ### Cloudflare Tunnel
 
 `cloudflared` runs on the app server as a token (dashboard-managed) tunnel, so
-its ingress config is in Cloudflare Zero Trust, not on disk. Add a Public
+its ingress config is in the Cloudflare dashboard, not on disk. Add a Public
 Hostname routing to `HTTP → localhost:<SERVICE_PUBLIC_PORT>`.
 
-> **DNS caution.** A hostname under `sdcautomation.com` means a record in the
-> zone that carries the Proofpoint MX and a six-sender SPF record. The zone is
-> on Namecheap nameservers pointing at WP Engine, *not* Cloudflare, so the
-> tunnel cannot write its own CNAME — it has to be added on Namecheap by
-> whoever holds that access. Do **not** migrate the zone to Cloudflare to make
-> this convenient; that is how a website change takes company email down.
+As seen in the dashboard on 2026-11-30 (SDC account):
+
+- The tunnel is named **Service** and is listed under **Networking → Tunnels**
+  (it used to be under Zero Trust). It carries two public hostnames:
+  `service.sdcautomation.com` (this form) and `portal.sdcautomation.com` (the
+  customer portal, `SNAPSHOT_PUBLIC_PORT`).
+- `sdcautomation.com` is an active zone in that account on the **Free** plan.
+  Tunnel, Turnstile and DNS are all free features; nothing this module or the
+  portal uses needs a paid plan.
+- The Turnstile widget is also named **Service** (**Application security →
+  Turnstile**). Its secret key is on the widget's settings page.
+- "Always Use HTTPS" was **off**, so both hostnames also answered over plain
+  `http`. Turn it on under **SSL/TLS → Edge Certificates**; it is zone-wide, so
+  it applies to the main website as well.
+
+> **DNS caution.** `sdcautomation.com` is now a Cloudflare zone, so the tunnel
+> writes its own DNS records and nothing has to be added at another registrar.
+> (This note used to say the zone was on Namecheap nameservers and must not be
+> moved to Cloudflare; that is no longer the case.) The same zone carries the
+> company's mail records — the MX and a six-sender SPF record — so an edit to
+> its DNS in Cloudflare can take company email down. Add or change only the
+> record you came for, and leave the MX and TXT records alone.
 
 ## Website integration
 
