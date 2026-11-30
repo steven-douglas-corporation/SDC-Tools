@@ -4,6 +4,17 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.41',
+    date: '2026-11-30',
+    notes: [
+      'Job sales prices refreshed from the Projects grid.',
+      '',
+      'INVOICING — FINANCIAL MILESTONES:',
+      '   ▸ The sales price behind each job’s milestone dollars was updated for 50 jobs, so the ELT dollar amounts and Left to invoice follow the current numbers.',
+      '   ▸ Job 1169 now carries its total, including the change quote.',
+    ],
+  },
+  {
     version: '13.40',
     date: '2026-11-30',
     notes: [

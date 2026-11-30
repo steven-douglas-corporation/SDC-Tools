@@ -11,7 +11,8 @@
  * Matches on projects.job_number. Templates are skipped. A project that
  * already has a contract_value is left alone unless --overwrite is given, so a
  * price somebody typed by hand is never replaced silently. Change quotes are
- * deliberately not in these numbers: they are their own milestone rows.
+ * deliberately not in these numbers: they are their own milestone rows
+ * (the one exception is 1169, which carries its total on request).
  *
  * Read the dry run before --apply: the NAME column is the project this price
  * would land on, and it has to be the job the grid meant.
@@ -19,18 +20,21 @@
 require('dotenv').config();
 const { getPool } = require('../lib/mysqlDb');
 
+// Refreshed 2026-11-30 from the Projects grid. 1169 is the TOTAL
+// ($495,000 sales price + $155,300 change quote = $650,300), at Dan/Abhi's
+// request. 1126 and 6000 have no price in the grid, so they are not listed.
 const PRICES = {
-  1101: 2692160, 1104: 2089000, 1106: 2690400, 1118: 2026700, 1119: 405000,
-  1122: 1385000, 1125: 407000, 1127: 299400, 1129: 415000, 1130: 2344000,
-  1131: 554000, 1133: 182520, 1135: 524200, 1136: 141350, 1137: 208600,
-  1138: 38250, 1139: 95800, 1140: 35120, 1141: 58100, 1142: 2132000,
-  1143: 2344000, 1144: 197000, 1145: 405200, 1146: 412400, 1147: 1094000,
-  1148: 3130000, 1149: 52600, 1150: 565900, 1151: 1105900, 1152: 466000,
-  1153: 96000, 1156: 89500, 1157: 2745000, 1158: 713300, 1159: 25000,
-  1160: 715000, 1161: 140000, 1162: 620000, 1163: 7067000, 1164: 3976800,
-  1165: 100000, 1166: 192600, 1167: 210000, 1168: 725000, 1169: 495000,
-  1170: 70000, 1171: 137900, 1172: 2747000, 1173: 47200, 1174: 119000,
-  1176: 112100,
+  1101: 2734660, 1104: 2116850, 1106: 5901112, 1118: 2026700, 1119: 409360,
+  1122: 2900000, 1125: 410000, 1127: 291400, 1128: 22400, 1129: 539500,
+  1130: 3516000, 1131: 562200, 1133: 182520, 1135: 540750, 1136: 141350,
+  1137: 208600, 1138: 38250, 1139: 95800, 1140: 35120, 1141: 58100,
+  1142: 2132000, 1143: 2344000, 1144: 197000, 1145: 627807, 1146: 446537,
+  1147: 1094000, 1148: 3159100, 1149: 57550, 1150: 687900, 1151: 1105900,
+  1152: 466000, 1153: 134000, 1156: 89500, 1157: 2745000, 1158: 713300,
+  1159: 48000, 1160: 720000, 1161: 140000, 1162: 620000, 1163: 7067000,
+  1164: 3996800, 1165: 100000, 1166: 192600, 1167: 210000, 1168: 725000,
+  1169: 650300, 1170: 70000, 1171: 137900, 1172: 2747000, 1173: 47200,
+  1174: 119000, 1176: 112100, 1177: 426000, 1178: 600000,
 };
 
 const money = (n) => n == null ? '—' : '$' + Number(n).toLocaleString('en-US');
