@@ -43,6 +43,7 @@ import {
   arrivesAfterRequired,
   datesArriveAfter,
   NO_ADV_FILTERS,
+  shareMeetsPick,
   type AdvCategory,
   type AdvFilters,
 } from "@/lib/open-pos-filters";
@@ -129,6 +130,14 @@ const inTile = (r: OpenPoRow, id: TileId, requiredByLine: ReadonlyMap<string, st
       : id === "leftToInvoice"
         ? hasInvoiceBalance(r.leftToInvoice)
         : r.money[id] > 0;
+// The jobs a PO is listed under on Project cards: under a Basic pick, only those whose own
+// lines meet it (shareMeetsPick), so a job whose share has all arrived isn't pulled in by
+// another job's late lines. `pick` null (Here, Advanced): every job the PO charges.
+const jobsFor = (r: OpenPoRow, pick: TileId | null, today: string, requiredByLine: ReadonlyMap<string, string>) =>
+  pick == null ? r.jobIds : r.jobIds.filter((j) => shareMeetsPick(r, j, pick, today, requiredByLine));
+// The pick a job's share must meet (jobsFor): the Basic pick while showing what's open.
+const sharePickOf = (mode: Mode, filterMode: FilterMode, basicTile: TileId | "here"): TileId | null =>
+  mode === "open" && filterMode === "basic" && basicTile !== "here" ? basicTile : null;
 const sumMoney = (ms: OpenPoMoney[], id: MetricId) => Math.round(ms.reduce((s, m) => s + m[id], 0) * 100) / 100;
 const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
 
@@ -1043,34 +1052,45 @@ export function OpenPosClient({
     () =>
       TILES.map((t) => {
         const rows = data.rows.filter((r) => inTile(r, t.id, required.byLine));
-        return { ...t, value: sumMoney(rows.map((r) => r.money), t.metric), pos: rows.length, jobs: new Set(rows.flatMap((r) => r.jobIds)).size };
+        const jobs = new Set(rows.flatMap((r) => jobsFor(r, t.id, data.asOf, required.byLine))).size;
+        return { ...t, value: sumMoney(rows.map((r) => r.money), t.metric), pos: rows.length, jobs };
       }),
-    [data.rows, required.byLine],
+    [data.rows, data.asOf, required.byLine],
   );
   // The timeline drawing only the rows that arrive after they're required (its Basic pick):
   // on a project row a split PO is dated by that job's lines, so not every row of a listed PO is.
   const onlyAfter = view === "timeline" && filterMode === "basic" && timelineTile === "after";
 
-  // One card per job: its own share of each shown PO, its own lines' counts.
+  // The jobs each shown PO goes under on the project cards (jobsFor), and how many there are.
+  const sharePick = sharePickOf(mode, filterMode, basicTile);
+  const shownShares = useMemo(
+    () => shown.map((row) => ({ row, jobs: new Set(jobsFor(row, sharePick, data.asOf, required.byLine)) })),
+    [shown, sharePick, data.asOf, required.byLine],
+  );
+  const shownJobs = new Set(shownShares.flatMap((x) => [...x.jobs])).size;
+
+  // One card per job: its own share of each shown PO, its own lines' counts. A share goes on
+  // its job's card only when it meets the pick itself (shownShares).
   const projects = useMemo(() => {
     const by = new Map<string, CardPo[]>();
-    for (const row of shown)
+    for (const { row, jobs } of shownShares)
       for (const s of row.shares)
-        by.set(s.jobId, [
-          ...(by.get(s.jobId) ?? []),
-          {
-            row,
-            money: s.money,
-            counts: lineCounts(row.items, s.jobId),
-            dates: poDates(row.items, s.jobId, required.byLine),
-            jobId: s.jobId,
-          },
-        ]);
+        if (jobs.has(s.jobId))
+          by.set(s.jobId, [
+            ...(by.get(s.jobId) ?? []),
+            {
+              row,
+              money: s.money,
+              counts: lineCounts(row.items, s.jobId),
+              dates: poDates(row.items, s.jobId, required.byLine),
+              jobId: s.jobId,
+            },
+          ]);
     return [...by]
       .map(([jobId, pos]) => ({ jobId, name: jobName.get(jobId) ?? "", ...groupCard(pos, metric) }))
       .sort((a, b) => cardOrder(sort, metric, a, b, () => a.jobId.localeCompare(b.jobId, undefined, { numeric: true })));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- data.asOf: without it the React Compiler cannot keep this memo and skips the component (tried 2026-11-16)
-  }, [shown, metric, sort, jobName, data.asOf, required.byLine]);
+  }, [shownShares, metric, sort, jobName, data.asOf, required.byLine]);
 
   // One card per vendor, whole-PO amounts (a vendor's PO is the vendor's, whichever jobs it charges).
   const suppliers = useMemo(() => {
@@ -1187,7 +1207,6 @@ export function OpenPosClient({
   const basicDefault = view === "timeline" ? DEFAULT_TIMELINE_TILE : DEFAULT_TILE;
   const filtered = searching || (filterMode === "basic" ? basicTile !== basicDefault : advActive(adv));
   const total = mode === "here" ? data.here.length : data.rows.length;
-  const shownJobs = new Set(shown.flatMap((r) => r.jobIds)).size;
   const clearFilters = () => {
     setTile(DEFAULT_TILE);
     setTimelineTile(DEFAULT_TIMELINE_TILE);

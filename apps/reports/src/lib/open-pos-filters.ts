@@ -1,5 +1,5 @@
 import { hasInvoiceBalance } from "@/lib/left-to-invoice";
-import { poDates, stateCounts, vsRequired, type OpenPoRow, type PoDates } from "@/lib/open-pos-rules";
+import { poDates, stateCounts, vsRequired, type OpenPoMoney, type OpenPoRow, type PoDates } from "@/lib/open-pos-rules";
 
 // ── Open POs' Advanced filters: checkboxes by category (2026-11-16) ───────────────────────
 //
@@ -127,6 +127,33 @@ export const datesArriveAfter = (d: PoDates) => d.outstanding && vsRequired(d.ex
 export function arrivesAfterRequired(r: OpenPoRow, requiredByLine: ReadonlyMap<string, string>): boolean {
   if (datesArriveAfter(poDates(r.items, undefined, requiredByLine))) return true;
   return r.jobIds.length > 1 && r.jobIds.some((j) => datesArriveAfter(poDates(r.items, j, requiredByLine)));
+}
+
+/**
+ * Does one job's share of a PO meet a Basic pick? (2026-11-30, by request.) A pick tests the
+ * whole PO, and a PO split across jobs went on every job's project card, so a job whose own
+ * lines had all arrived was pulled in under Late with "2/2 received · $0 late". Project cards
+ * (and the "on N jobs" counts) now list a PO under a job only when that job's lines meet the
+ * pick too. All open keeps a job's share while it owes a delivery or an invoice, the same
+ * open rule as the whole PO (open-pos-rules.ts), so a received but not yet invoiced share
+ * stays. A PO on one job is unchanged: its one share is the whole PO.
+ */
+export function shareMeetsPick(
+  r: OpenPoRow,
+  jobId: string,
+  pick: "all" | "after" | keyof OpenPoMoney,
+  today: string,
+  requiredByLine: ReadonlyMap<string, string>,
+): boolean {
+  const share = r.shares.find((s) => s.jobId === jobId);
+  if (!share) return false;
+  if (pick === "after") return datesArriveAfter(poDates(r.items, jobId, requiredByLine));
+  if (pick === "all") {
+    const s = stateCounts(r.items, today, jobId);
+    return s.coming + s.outstanding > 0 || hasInvoiceBalance(share.money.leftToInvoice);
+  }
+  if (pick === "leftToInvoice") return hasInvoiceBalance(share.money.leftToInvoice);
+  return share.money[pick] > 0;
 }
 
 /**
