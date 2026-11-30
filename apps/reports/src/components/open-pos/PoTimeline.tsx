@@ -12,7 +12,7 @@ import { addDays, daysBetween, isChargeLine, lineState, mondayOf, stackLines, ti
 // calendar weeks. "Today" starts a third of the weeks shown in the past (4 of 12), so late POs
 // sit at their real dates left of the line; anything before the first week sits in the Earlier
 // column, anything after the last in Later. Each PO row also says, beside its number, how late
-// it is (or how soon it is due) and the value still to arrive. The key is behind "Key".
+// it is (or how soon it is due) and the value still to arrive. The key starts open; "Key" hides it.
 //
 // One group per project (or supplier), expanded by default into one row per PO. A PO row is
 // two points: a dot at the date it is expected (its next line still to arrive) and a diamond
@@ -168,7 +168,10 @@ export function PoTimeline({
   // no date. Now the recent past is on the track, each late PO at its real date.
   const [weeks, setWeeks] = useState<number>(TIMELINE_WEEKS);
   const [offset, setOffset] = useState(-pastWeeks(TIMELINE_WEEKS));
-  const [showKey, setShowKey] = useState(false);
+  // The key starts open (2026-11-30, by request): the timeline is only drawn while its tab
+  // is showing, so it opens again each time the Timeline tab is picked. Closed, it stays
+  // closed until then.
+  const [showKey, setShowKey] = useState(true);
   // The PO under the pointer: it stands out wherever it appears (a PO split across jobs is
   // on several rows), and the rest dims.
   const [hoverPo, setHoverPo] = useState<string | null>(null);
@@ -543,8 +546,8 @@ export function PoTimeline({
 
         </div>
 
-        {/* The key, over the right of the rows when "Key" is pressed (it took 190px of the
-            weeks' width all the time). Not a drag handle. */}
+        {/* The key, over the right of the rows while "Key" is on (it took 190px of the
+            weeks' width all the time); on when the tab opens. Not a drag handle. */}
         {showKey && (
         <aside
           data-no-pan
