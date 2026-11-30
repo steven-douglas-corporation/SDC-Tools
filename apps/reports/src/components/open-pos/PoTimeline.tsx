@@ -54,11 +54,6 @@ const PO_ROW = 24; // px, one PO row
 const MIN_FILL = 360; // px, the shortest the timeline gets when filling the window
 const FILL_MARGIN = 10; // screen px left between the timeline's bottom edge and the window's
 
-// A landing's light (see PoTimeline's `focus`): set and cleared on the element itself, so
-// it costs no render. The transition fades it out when the attribute goes.
-const FLASH =
-  "transition-[box-shadow,background-color] duration-700 data-[timeline-flash]:bg-sdc-blue-light/50 data-[timeline-flash]:ring-2 data-[timeline-flash]:ring-inset data-[timeline-flash]:ring-sdc-blue";
-
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const md = (day: string) => `${MONTHS[Number(day.slice(5, 7)) - 1]} ${Number(day.slice(8, 10))}`;
 const days = (n: number) => `${n} ${n === 1 ? "day" : "days"}`;
@@ -340,7 +335,9 @@ export function PoTimeline({
 
   // The landing's scroll and light, once per landing. Not before the height above is in: until
   // then the rows' box is as tall as the rows and can't scroll, so a scroll would be lost.
-  // The light is an attribute on the element, cleared by a timer (FLASH): no render.
+  // The light is the app's "this changed" outline (.motion-flash, globals.css §36.6), put on
+  // the element itself and taken off when it has played: no render. data-timeline-flash
+  // marks what is lit while it plays.
   const scrolledFor = useRef(0);
   useLayoutEffect(() => {
     const box = scrollRef.current;
@@ -353,9 +350,19 @@ export function PoTimeline({
     // A third of the way down the box (under the sticky week header), not the page.
     const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top;
     box.scrollTop += top - box.clientHeight / 3;
-    const lit = [group, po].filter((x): x is Element => !!x);
-    lit.forEach((x) => x.setAttribute("data-timeline-flash", ""));
-    setTimeout(() => lit.forEach((x) => x.removeAttribute("data-timeline-flash")), 2200);
+    for (const x of [group, po]) {
+      if (!x) continue;
+      x.setAttribute("data-timeline-flash", "");
+      x.classList.add("motion-flash");
+      x.addEventListener(
+        "animationend",
+        () => {
+          x.classList.remove("motion-flash");
+          x.removeAttribute("data-timeline-flash");
+        },
+        { once: true },
+      );
+    }
   }, [focus, landed, fillHeight]);
 
   const atToday = offset === -pastWeeks(weeks);
@@ -536,7 +543,7 @@ export function PoTimeline({
 
         if (open) {
           return (
-            <div key={r.key} data-timeline-group={r.key} className={`border-b border-sdc-border last:border-b-0 ${FLASH}`}>
+            <div key={r.key} data-timeline-group={r.key} className="border-b border-sdc-border last:border-b-0">
               <div className="grid bg-slate-50" style={{ gridTemplateColumns: grid }} onMouseEnter={() => setHoverPo(null)}>
                 {groupLabel}
                 <div className={sideCell} />
@@ -633,7 +640,7 @@ export function PoTimeline({
           <div
             key={r.key}
             data-timeline-group={r.key}
-            className={`grid border-b border-sdc-border last:border-b-0 ${FLASH}`}
+            className="grid border-b border-sdc-border last:border-b-0"
             style={{ gridTemplateColumns: grid }}
             onMouseEnter={() => setHoverPo(null)}
           >
@@ -887,7 +894,7 @@ function PoRow({
   return (
     <div
       data-timeline-po={mark}
-      className={`grid border-t border-sdc-border-soft/60 motion-timeline-move ${FLASH} ${hover ? "bg-sdc-blue-light/60" : hover === false ? "opacity-35" : ""}`}
+      className={`grid border-t border-sdc-border-soft/60 motion-timeline-move ${hover ? "bg-sdc-blue-light/60" : hover === false ? "opacity-35" : ""}`}
       style={{ gridTemplateColumns: grid, height: PO_ROW }}
       onMouseEnter={() => onHover(p.row.poNumber)}
     >
