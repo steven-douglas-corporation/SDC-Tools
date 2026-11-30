@@ -8,8 +8,9 @@ import { createContext, use, useCallback, useEffect, useImperativeHandle, useLay
 // instead of wrapping to the page.
 //
 //   Drag              pan (a drag that moves never clicks what it started on)
-//   Wheel / trackpad  pan — the browser's own scrolling (Shift+wheel sideways)
-//   Ctrl/⌘ + wheel    zoom around the pointer (a trackpad pinch sends this too)
+//   Wheel             zoom around the pointer (a trackpad pinch too)
+//   Shift + wheel     pan sideways — the browser's own scrolling, as is any
+//                     mostly-sideways scroll (tilt wheel, trackpad swipe)
 //   Click             a [data-canvas-expand-on-click] summary: that card opens, in place
 //   Keys              arrows / Page keys scroll, + / − zoom, 0 goes home, Esc leaves full screen
 //   Buttons           (along the top) Expand all / Collapse all, Home (100%, from the top),
@@ -767,22 +768,24 @@ export function PanZoomCanvas({
     if (gesture.current) settle();
   };
 
-  // Wheel: only Ctrl/⌘ (and a pinch) is ours — plain scrolling is the browser's,
-  // so it is left alone. Non-passive so a zoom can stop the whole app zooming;
-  // browsers block on such a listener only for the first event of a scroll, so
-  // plain scrolling still runs on their own thread. ScrollHandoff (the app's
-  // document-level wheel listener) sees defaultPrevented and leaves zooms alone.
+  // Wheel: zooms around the pointer — a mouse wheel's up/down, a pinch (the
+  // browser sends it as Ctrl+wheel), Ctrl/⌘ + wheel. Moving is a drag. Only
+  // sideways scrolling is left to the browser as a pan: Shift+wheel, a tilt
+  // wheel, a trackpad swipe that is mostly sideways. Non-passive so a zoom can
+  // stop the page (and the app's own zoom) taking it; ScrollHandoff (the app's
+  // document-level wheel listener) sees defaultPrevented and leaves it alone.
   //
-  // (2026-11-19: tried every wheel as a zoom, drag-only panning, and undid it the
-  // same day. A trackpad's two-finger scroll then zoomed too, and no browser API
-  // says whether a wheel event came from a trackpad or a mouse. As it is, a
-  // trackpad pans with two fingers and zooms with a pinch, which the browser
-  // sends as Ctrl+wheel; a mouse zooms with Ctrl held. Figma's default too.)
+  // History: 2026-11-19 every wheel zoomed, undone the same day for trackpads
+  // (two-finger scroll zoomed too, and no browser API says whether a wheel event
+  // came from a trackpad or a mouse); then plain scroll panned and Ctrl zoomed,
+  // Figma's default. 2026-11-30 back to the wheel zooming: most people here use
+  // a mouse, and a mouse's scroll-to-pan only went up and down.
   useEffect(() => {
     const sc = scrollerRef.current;
     if (!sc) return;
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) {
+      const zoomKey = e.ctrlKey || e.metaKey;
+      if (!zoomKey && (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) {
         if (anim.current) cancelAnim();
         return;
       }
@@ -1076,7 +1079,7 @@ export function PanZoomCanvas({
           ref={scrollerRef}
           data-scroll-own=""
           tabIndex={0}
-          aria-label="Chart canvas: scroll or drag to move, plus and minus zoom, 0 goes home"
+          aria-label="Chart canvas: drag or arrow keys to move, scroll or plus and minus to zoom, 0 goes home"
           className="absolute inset-0 cursor-grab touch-pan-x touch-pan-y overflow-auto outline-none [overflow-anchor:none] [scrollbar-width:none] focus-visible:ring-2 focus-visible:ring-sdc-blue focus-visible:ring-inset [&::-webkit-scrollbar]:hidden"
           onScroll={onScroll}
         >
@@ -1109,7 +1112,7 @@ export function PanZoomCanvas({
           onPointerDown={(e) => e.stopPropagation()}
         >
           <span className="hidden rounded-md bg-white/80 px-2 py-1 text-note text-sdc-muted xl:inline">
-            Click a card to show its people · Drag or scroll to move
+            Click a card to show its people · Drag to move · Scroll to zoom
           </span>
           {matchKey && (
             <div className={group}>
