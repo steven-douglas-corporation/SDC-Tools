@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, use, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { createContext, use, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 // A pan-and-zoom viewport (2026-11-16, experimental): whatever is inside is laid
 // out once at its natural size, and the viewer drags, scrolls and zooms around
@@ -10,11 +10,12 @@ import { createContext, use, useCallback, useEffect, useImperativeHandle, useLay
 //   Drag              pan (a drag that moves never clicks what it started on)
 //   Wheel / trackpad  pan — the browser's own scrolling (Shift+wheel sideways)
 //   Ctrl/⌘ + wheel    zoom around the pointer (a trackpad pinch sends this too)
-//   Click             a [data-canvas-expand-on-click] summary: expand all, zoom to it
-//   Double-click      any [data-canvas-item]: zoom to it
-//   Keys              arrows / Page keys scroll, + / − zoom, 0 goes home (fits), Esc leaves full screen
-//   Buttons           (along the top) Collapse / Expand all, zoom out / in, 100%, Home (fits),
+//   Click             a [data-canvas-expand-on-click] summary: that card opens, in place
+//   Keys              arrows / Page keys scroll, + / − zoom, 0 goes home, Esc leaves full screen
+//   Buttons           (along the top) Expand all / Collapse all, Home (100%, from the top),
 //                     Full screen, Save as PDF
+//   Zoom bar          bottom middle: a slider to drag, a magnifying glass at each end
+//                     (out / in a step), and the % (back to 100%)
 //   Overview map      bottom left: where you are; click or drag in it to move
 //
 // It is real DOM, not a <canvas>: the cards' clicks, hover notes and dropdowns
@@ -50,8 +51,8 @@ import { createContext, use, useCallback, useEffect, useImperativeHandle, useLay
 //   bigger than the view:   x ∈ [view − chart − EDGE_ROOM, EDGE_ROOM]  (scroll to each end)
 //   smaller than the view:  x ∈ [EDGE_ROOM, view − chart − EDGE_ROOM] (stays wholly in view)
 //
-// Vertically the top end is TOP_ROOM instead, so the chart's top stops below the
-// controls along the top rather than under them.
+// Vertically the ends are TOP_ROOM and BOTTOM_ROOM instead, so the chart stops
+// clear of the controls along the top and the zoom bar along the bottom.
 //
 // The sizer is that range plus one viewport, the chart sits in it at the range's
 // high end (margin = hi), so the browser's own scroll limits ARE the clamp — a
@@ -61,23 +62,29 @@ import { createContext, use, useCallback, useEffect, useImperativeHandle, useLay
 //
 // ── What the content can mark (data attributes) ─────────────────────────────
 //
-//   data-canvas-item="card"|"panel"  drawn on the overview map; double-click zooms
-//                                    to it (a panel fits whole, a card fits its width)
-//   data-canvas-key="…"              a stable id, so the view can hold a card still
-//                                    while the detail level changes its size
-//   data-canvas-expand-on-click      a plain click expands all and zooms to it (summary cards)
+//   data-canvas-item="card"|"panel"  drawn on the overview map
+//   data-canvas-key="…"              a stable id: what a card is opened by, and how
+//                                    the view holds a card still while it resizes
+//   data-canvas-expand-on-click      a plain click opens this card (summary cards)
 //   data-canvas-match                a search match: the canvas jumps between these
 //                                    and marks the current one data-canvas-current
 //
-// ── Collapse / Expand all (2026-11-20) ──────────────────────────────────────
+// ── Cards open one at a time (2026-11-30) ───────────────────────────────────
 //
-// A button tells the content to draw every card as a summary or in full
-// (useCanvasCompact). Was switched by the zoom (below 60%) from 2026-11-19;
-// now it is the viewer's choice, at any zoom. Collapsing fits the (much
-// shorter) chart; expanding keeps the card nearest the middle where it was on
-// screen, so the chart doesn't jump. Remembered with the view for the session.
-// A search shows every card in full (allowCompact) and hides the button: the
-// matches are people, and summaries have none.
+// Every card starts as a summary (useCanvasCard). A click on one opens just that
+// card, where it is: the card is held still on screen and the chart grows round
+// it. A click on an open card's header closes it again (its `toggle`), and Expand
+// all / Collapse all do every card at once, holding the card nearest the middle
+// still. Which cards are open is remembered with the view for the session.
+//
+// Before: a single Collapse all switch (2026-11-20), and before that the zoom
+// itself switched detail (below 60%, 2026-11-19); the summaries were in large
+// type to read zoomed out, and a click expanded every card and zoomed in. Moving
+// around was mostly zooming. Now it is opening cards and scrolling, at 100%;
+// zooming is there but secondary.
+//
+// A search shows every card in full (allowCompact) and hides the buttons: the
+// matches are people, and summaries draw few.
 //
 // ── Keeping it smooth ───────────────────────────────────────────────────────
 //
@@ -102,14 +109,15 @@ const MAX_SCALE = 1.5;
 const BUTTON_STEP = 1.2;
 // Movement (screen px) before a press becomes a drag, so a click still clicks.
 const DRAG_THRESHOLD = 4;
-// Breathing room around the content when fitting (layout px).
-const FIT_PADDING = 24;
 // How far past its edge the chart can be moved, or how close to the viewport's
 // edge a small one can go (layout px; see "Clamped").
-const EDGE_ROOM = FIT_PADDING;
+const EDGE_ROOM = 24;
 // The controls run along the top: the chart's top edge stops below them, and
 // Home and zoom-to put the top there (layout px: the bar is 12 + 32, plus room).
 const TOP_ROOM = 56;
+// The zoom bar runs along the bottom: the chart's bottom edge stops above it
+// (layout px: the bar is 12 + 36, plus room).
+const BOTTOM_ROOM = 56;
 // The dot grid's spacing at 100% (layout px).
 const GRID_STEP = 20;
 // How long after the last wheel event a zoom counts as over. Long enough that
@@ -130,6 +138,12 @@ type Box = { x: number; y: number; w: number; h: number };
 const clampScale = (s: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
+// The zoom bar's slider runs 0–1 on a log scale, so a drag of the same length
+// zooms by the same ratio anywhere along it (20%→40% as far as 50%→100%).
+const LOG_RANGE = Math.log(MAX_SCALE / MIN_SCALE);
+const scaleToSlider = (s: number) => Math.log(clampScale(s) / MIN_SCALE) / LOG_RANGE;
+const sliderToScale = (t: number) => clampScale(MIN_SCALE * Math.exp(clamp(t, 0, 1) * LOG_RANGE));
+
 // Screen px per layout px inside an element (the app's zoom, and the browser's).
 const layoutRatio = (el: HTMLElement) => (el.offsetWidth ? el.getBoundingClientRect().width / el.offsetWidth : 1);
 
@@ -142,26 +156,61 @@ function boxIn(content: HTMLElement, el: Element): Box {
   return { x: (r.left - c.left) / k, y: (r.top - c.top) / k, w: r.width / k, h: r.height / k };
 }
 
-function readSavedView(key: string | undefined): (View & { collapsed: boolean }) | null {
+// Which cards are open: every one (Expand all), or those in `open`.
+type Detail = { all: boolean; open: ReadonlySet<string> };
+const ALL_CLOSED: Detail = { all: false, open: new Set() };
+const isOpen = (d: Detail, key: string) => d.all || d.open.has(key);
+
+function readSavedView(key: string | undefined): (View & { detail: Detail }) | null {
   if (!key) return null;
   try {
     const v = JSON.parse(sessionStorage.getItem(key) ?? "null");
-    return v && [v.x, v.y, v.scale].every((n) => typeof n === "number" && Number.isFinite(n))
-      ? { x: v.x, y: v.y, scale: clampScale(v.scale), collapsed: v.collapsed === true }
-      : null;
+    if (!v || ![v.x, v.y, v.scale].every((n) => typeof n === "number" && Number.isFinite(n))) return null;
+    const open = Array.isArray(v.open) ? v.open.filter((k: unknown): k is string => typeof k === "string") : [];
+    return { x: v.x, y: v.y, scale: clampScale(v.scale), detail: { all: v.all === true, open: new Set(open) } };
   } catch {
     return null;
   }
 }
 
 export type PanZoomHandle = {
-  /** Jumps to the first element matching `selector` (brings full detail back first if needed). False if there is none. */
-  focus: (selector: string) => boolean;
+  /**
+   * Jumps to the first element matching `selector`. If it isn't drawn (it is on
+   * a closed card), the card matching `holder` is opened first. False if neither is there.
+   */
+  focus: (selector: string, holder?: string) => boolean;
 };
 
-const CompactContext = createContext(false);
-/** True while the viewer has collapsed the cards: the content should draw summaries. */
-export const useCanvasCompact = () => use(CompactContext);
+type CardContextValue = {
+  isCompact: (key: string) => boolean;
+  /** Null where cards can't be opened or closed (outside a canvas, or while searching). */
+  setOpen: ((key: string, open: boolean) => void) | null;
+};
+const CardContext = createContext<CardContextValue>({ isCompact: () => false, setOpen: null });
+/**
+ * A card on the canvas: `compact` while it is closed (draw a summary), and
+ * `toggle`, which opens or closes it (its header's click). Outside a canvas, or
+ * while searching: always full, and no toggle.
+ */
+export function useCanvasCard(key: string) {
+  const c = use(CardContext);
+  const compact = c.isCompact(key);
+  const setOpen = c.setOpen;
+  return { compact, toggle: setOpen ? () => setOpen(key, compact) : undefined };
+}
+/** Changes whenever a card opens or closes, for content that measures the cards. */
+export const useCanvasDetailVersion = () => use(CardContext);
+
+// The zoom bar's ends: a magnifying glass with − or + in the lens.
+function MagnifierIcon({ plus }: { plus: boolean }) {
+  return (
+    <svg aria-hidden viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round">
+      <circle cx="6.75" cy="6.75" r="4.75" />
+      <path d="M10.25 10.25 14 14M4.75 6.75h4" />
+      {plus && <path d="M6.75 4.75v4" />}
+    </svg>
+  );
+}
 
 const escapeHtml = (s: string) =>
   s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
@@ -200,14 +249,18 @@ export function PanZoomCanvas({
   const sizerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const labelRef = useRef<HTMLButtonElement>(null);
+  const sliderRef = useRef<HTMLInputElement>(null);
+  // The zoom bar's slider is being dragged: it moves itself, so place() leaves it be.
+  const sliding = useRef(false);
   const mapViewRef = useRef<SVGRectElement>(null);
   const [fitted, setFitted] = useState(false);
   const fittedRef = useRef(false);
   const [dragging, setDragging] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  // Collapse all: the viewer's choice (see "Collapse / Expand all").
-  const [collapsed, setCollapsed] = useState(false);
-  const compactRef = useRef(false);
+  // Which cards are open (see "Cards open one at a time"); the ref is what the
+  // event handlers read, always current.
+  const [detail, setDetailState] = useState<Detail>(ALL_CLOSED);
+  const detailRef = useRef<Detail>(ALL_CLOSED);
   // The props the frame-by-frame code reads, kept current after each render.
   const allowCompactRef = useRef(allowCompact);
   const storageKeyRef = useRef(storageKey);
@@ -215,13 +268,10 @@ export function PanZoomCanvas({
     allowCompactRef.current = allowCompact;
     storageKeyRef.current = storageKey;
   }, [allowCompact, storageKey]);
-  const compact = allowCompact && collapsed;
 
   // What to do once a change of detail is laid out: hold a card still where it
-  // was on screen, fit the new layout, zoom to a card, or put a saved view back.
+  // was on screen, or put a saved view back.
   const anchor = useRef<{ key: string; px: number; py: number } | null>(null);
-  const refitPending = useRef(false);
-  const pendingZoom = useRef<string | null>(null);
   const pendingView = useRef<View | null>(null);
 
   // ── Geometry (see "Panning is native scrolling") ───────────────────────────
@@ -278,7 +328,10 @@ export function PanZoomCanvas({
     saveTimer.current = setTimeout(() => {
       try {
         if (storageKeyRef.current && fittedRef.current)
-          sessionStorage.setItem(storageKeyRef.current, JSON.stringify({ ...readView(), collapsed: compactRef.current }));
+          sessionStorage.setItem(
+            storageKeyRef.current,
+            JSON.stringify({ ...readView(), all: detailRef.current.all, open: [...detailRef.current.open] }),
+          );
       } catch {
         // Storage off (private window, blocked): the view just isn't remembered.
       }
@@ -286,23 +339,31 @@ export function PanZoomCanvas({
   }, [readView]);
   useEffect(() => () => clearTimeout(saveTimer.current), []);
 
-  // The card nearest the middle of the view, and where it is on screen: held
-  // there while the detail level changes its size.
-  const middleCard = useCallback((v: View) => {
+  // A card and where it is on screen: held there while opening or closing
+  // cards changes the layout.
+  const anchorFor = useCallback((el: Element, v: View) => {
     const content = contentRef.current;
-    const sc = scrollerRef.current;
-    if (!content || !sc) return null;
-    let best: Element | null = null;
-    let bestD = Infinity;
-    for (const el of content.querySelectorAll('[data-canvas-item="card"][data-canvas-key]')) {
-      const b = boxIn(content, el);
-      const d = Math.hypot(v.x + (b.x + b.w / 2) * v.scale - sc.clientWidth / 2, v.y + b.y * v.scale - sc.clientHeight / 2);
-      if (d < bestD) [best, bestD] = [el, d];
-    }
-    if (!best) return null;
-    const b = boxIn(content, best);
-    return { key: best.getAttribute("data-canvas-key")!, px: v.x + b.x * v.scale, py: v.y + b.y * v.scale };
+    if (!content) return null;
+    const b = boxIn(content, el);
+    return { key: el.getAttribute("data-canvas-key")!, px: v.x + b.x * v.scale, py: v.y + b.y * v.scale };
   }, []);
+  // …the card nearest the middle of the view (Expand all / Collapse all).
+  const middleCard = useCallback(
+    (v: View) => {
+      const content = contentRef.current;
+      const sc = scrollerRef.current;
+      if (!content || !sc) return null;
+      let best: Element | null = null;
+      let bestD = Infinity;
+      for (const el of content.querySelectorAll('[data-canvas-item="card"][data-canvas-key]')) {
+        const b = boxIn(content, el);
+        const d = Math.hypot(v.x + (b.x + b.w / 2) * v.scale - sc.clientWidth / 2, v.y + b.y * v.scale - sc.clientHeight / 2);
+        if (d < bestD) [best, bestD] = [el, d];
+      }
+      return best ? anchorFor(best, v) : null;
+    },
+    [anchorFor],
+  );
 
   // Where the chart's top-left may go at zoom `s` (see "Clamped"); null with no
   // size to go by (hidden, or not laid out yet).
@@ -310,14 +371,14 @@ export function PanZoomCanvas({
     const sc = scrollerRef.current;
     const content = contentRef.current;
     if (!sc || !content || !sc.clientWidth || !content.offsetWidth) return null;
-    // `near`: the room at the top/left end (the top keeps clear of the controls).
-    const axis = (view: number, size: number, near: number) => {
-      const [a, b] = [near, view - size - EDGE_ROOM];
+    // `near` / `far`: the room at each end (top and bottom keep clear of the controls).
+    const axis = (view: number, size: number, near: number, far: number) => {
+      const [a, b] = [near, view - size - far];
       return { lo: Math.min(a, b), hi: Math.max(a, b) };
     };
     return {
-      x: axis(sc.clientWidth, content.offsetWidth * s, EDGE_ROOM),
-      y: axis(sc.clientHeight, content.offsetHeight * s, TOP_ROOM),
+      x: axis(sc.clientWidth, content.offsetWidth * s, EDGE_ROOM, EDGE_ROOM),
+      y: axis(sc.clientHeight, content.offsetHeight * s, TOP_ROOM, BOTTOM_ROOM),
     };
   }, []);
   const clampView = useCallback(
@@ -385,6 +446,11 @@ export function PanZoomCanvas({
       // Only when it changes: new text means a layout.
       const label = `${Math.round(s * 100)}%`;
       if (labelRef.current && labelRef.current.textContent !== label) labelRef.current.textContent = label;
+      const slider = sliderRef.current;
+      if (slider && !sliding.current) {
+        const t = String(scaleToSlider(s));
+        if (slider.value !== t) slider.value = t;
+      }
       updateMap();
       if (!gesture.current) committed.current = readView();
       if (!gesture.current && fittedRef.current) saveSoon();
@@ -495,24 +561,6 @@ export function PanZoomCanvas({
     [latest, place, setView, clampView],
   );
 
-  // Zooms so an element fills the view: a card by its width (it may be taller
-  // than the screen), a panel whole. Lands with its top near the top.
-  const zoomToElement = useCallback(
-    (el: Element, how: "card" | "panel") => {
-      const content = contentRef.current;
-      const sc = scrollerRef.current;
-      if (!content || !sc) return;
-      const b = boxIn(content, el);
-      const [vw, vh] = [sc.clientWidth, sc.clientHeight];
-      const pad = FIT_PADDING * 2;
-      let s = Math.min(1, (vw - 2 * pad) / b.w);
-      if (how === "panel") s = Math.min(s, (vh - TOP_ROOM - pad) / b.h);
-      s = clampScale(s);
-      animateTo({ scale: s, x: vw / 2 - (b.x + b.w / 2) * s, y: TOP_ROOM - b.y * s });
-    },
-    [animateTo],
-  );
-
   // To one element (a search match, a person picked from a list): marked
   // data-canvas-current, a third of the way down, close enough in to read.
   const jumpTo = useCallback(
@@ -529,53 +577,83 @@ export function PanZoomCanvas({
     [animateTo, latest],
   );
 
-  // Collapse or expand every card (see "Collapse / Expand all"). Expanding
-  // holds the middle card still, or zooms to the card keyed `zoomTo` (a click
-  // on a summary). The rest happens once the new layout is in (the detail
-  // effect below).
-  const setDetail = useCallback(
-    (want: boolean, zoomTo?: string | null) => {
-      if (want === compactRef.current || !allowCompactRef.current) return;
+  // Opening and closing cards (see "Cards open one at a time"). What follows
+  // the new layout — holding a card still, jumping to a person — is left in
+  // `anchor` / `pendingFocus` for the detail effect below.
+  const pendingFocus = useRef<string | null>(null);
+  const changeDetail = useCallback(
+    (next: Detail, after: { anchor?: ReturnType<typeof anchorFor>; focus?: string }) => {
       cancelAnim();
-      compactRef.current = want;
-      anchor.current = null;
-      refitPending.current = false;
-      pendingZoom.current = null;
+      anchor.current = after.anchor ?? null;
+      pendingFocus.current = after.focus ?? null;
       pendingView.current = null;
-      if (want) refitPending.current = true;
-      else if (zoomTo) pendingZoom.current = zoomTo;
-      else anchor.current = middleCard(readView());
-      setCollapsed(want);
+      detailRef.current = next;
+      setDetailState(next);
       saveSoon();
     },
-    [cancelAnim, middleCard, readView, saveSoon],
+    [cancelAnim, saveSoon],
   );
+  // One card, held still where it is on screen.
+  const setCardOpen = useCallback(
+    (key: string, open: boolean) => {
+      const d = detailRef.current;
+      const content = contentRef.current;
+      if (!content || !allowCompactRef.current || isOpen(d, key) === open) return;
+      const el = content.querySelector(`[data-canvas-key="${CSS.escape(key)}"]`);
+      // From Expand all, "open" is every card but this one.
+      const everyCard = () =>
+        [...content.querySelectorAll('[data-canvas-item="card"][data-canvas-key]')].map((c) => c.getAttribute("data-canvas-key")!);
+      const keep = new Set(d.all ? everyCard() : d.open);
+      if (open) keep.add(key);
+      else keep.delete(key);
+      changeDetail({ all: false, open: keep }, { anchor: el ? anchorFor(el, readView()) : null });
+    },
+    [changeDetail, anchorFor, readView],
+  );
+  // Every card, holding the one nearest the middle still.
+  const setAllOpen = (all: boolean) => {
+    const d = detailRef.current;
+    if (!allowCompactRef.current || (d.all === all && d.open.size === 0)) return;
+    changeDetail(all ? { all: true, open: new Set() } : ALL_CLOSED, { anchor: middleCard(readView()) });
+  };
 
-  // focus() from outside (the handle): summaries don't draw people, so when
-  // they are showing, the cards are expanded first and the jump waits for it
-  // (the detail effect below picks it up).
-  const pendingFocus = useRef<string | null>(null);
+  // focus() from outside (the handle): a person on a closed card isn't drawn,
+  // so their card (`holder`) is opened first and the jump waits for it.
   const focus = useCallback(
-    (selector: string) => {
+    (selector: string, holder?: string) => {
       const content = contentRef.current;
       if (!content) return false;
-      if (compactRef.current && allowCompactRef.current) {
-        setDetail(false);
-        anchor.current = null;
-        pendingFocus.current = selector;
+      const el = content.querySelector(selector);
+      if (el) {
+        jumpTo(el);
         return true;
       }
-      const el = content.querySelector(selector);
-      if (el) jumpTo(el);
-      return !!el;
+      const key = holder ? content.querySelector(holder)?.closest("[data-canvas-key]")?.getAttribute("data-canvas-key") : null;
+      const d = detailRef.current;
+      if (!key || !allowCompactRef.current || isOpen(d, key)) return false;
+      changeDetail({ all: false, open: new Set([...d.open, key]) }, { focus: selector });
+      return true;
     },
-    [jumpTo, setDetail],
+    [jumpTo, changeDetail],
   );
   useImperativeHandle(ref, () => ({ focus }), [focus]);
 
-  // ── Fit ────────────────────────────────────────────────────────────────────
+  const cardContext = useMemo<CardContextValue>(
+    () => ({
+      isCompact: (key) => allowCompact && !isOpen(detail, key),
+      setOpen: allowCompact ? setCardOpen : null,
+    }),
+    [allowCompact, detail, setCardOpen],
+  );
 
-  const fit = useCallback(() => {
+  // ── Home ───────────────────────────────────────────────────────────────────
+  //
+  // Where the chart starts and Home goes: 100%, centred sideways, from the top,
+  // so the summaries read at once and the chart's head is where the eye lands.
+  // (Until 2026-11-30 Home fitted the whole chart, which on the Org chart meant
+  // ~50%: reading it was a matter of zooming.)
+
+  const home = useCallback(() => {
     const sc = scrollerRef.current;
     const content = contentRef.current;
     if (!sc || !content) return;
@@ -586,12 +664,9 @@ export function PanZoomCanvas({
     frame.current = 0;
     target.current = null;
     gesture.current = false;
-    const [vw, vh] = [sc.clientWidth, sc.clientHeight];
-    const [cw, ch] = [content.offsetWidth, content.offsetHeight];
-    if (!cw || !ch) return;
-    const s = clampScale(Math.min(1, (vw - 2 * FIT_PADDING) / cw, (vh - TOP_ROOM - FIT_PADDING) / ch));
-    // Centred sideways; from the top, so the chart's head is where the eye lands.
-    place({ x: (vw - cw * s) / 2, y: TOP_ROOM, scale: s });
+    const cw = content.offsetWidth;
+    if (!cw || !content.offsetHeight) return;
+    place({ x: (sc.clientWidth - cw) / 2, y: TOP_ROOM, scale: 1 });
   }, [place]);
 
   // First placement, once there is a size — where the viewer left it this
@@ -611,16 +686,16 @@ export function PanZoomCanvas({
         fittedRef.current = true;
         const saved = readSavedView(storageKeyRef.current);
         if (saved) {
-          const { collapsed: wasCollapsed, ...view } = saved;
-          // Collapsed when the viewer left: collapse again, and put the view
-          // back once the summaries are laid out (it was saved against them).
-          if (wasCollapsed && allowCompactRef.current) {
-            compactRef.current = true;
+          const { detail: wasOpen, ...view } = saved;
+          // Cards open when the viewer left: open them again, and put the view
+          // back once they are laid out (it was saved against them).
+          if ((wasOpen.all || wasOpen.open.size > 0) && allowCompactRef.current) {
+            detailRef.current = wasOpen;
             pendingView.current = view;
-            setCollapsed(true);
+            setDetailState(wasOpen);
           }
           place(view);
-        } else fit();
+        } else home();
         // After the placement is written, so the content is never shown unplaced.
         requestAnimationFrame(() => setFitted(true));
         return;
@@ -632,42 +707,29 @@ export function PanZoomCanvas({
     ro.observe(content);
     ro.observe(sc);
     return () => ro.disconnect();
-  }, [fit, place, latest]);
+  }, [home, place, latest]);
 
-  // The detail level changed and the new layout is in: do what setDetail (or
+  // Cards opened or closed and the new layout is in: do what changeDetail (or
   // the first placement) left to do.
   useLayoutEffect(() => {
     const content = contentRef.current;
-    const [focusSel, zoomKey, view, refit, a] = [
-      pendingFocus.current,
-      pendingZoom.current,
-      pendingView.current,
-      refitPending.current,
-      anchor.current,
-    ];
-    pendingFocus.current = pendingZoom.current = pendingView.current = anchor.current = null;
-    refitPending.current = false;
+    const [focusSel, view, a] = [pendingFocus.current, pendingView.current, anchor.current];
+    pendingFocus.current = pendingView.current = anchor.current = null;
     if (!content) return;
-    const byKey = (key: string) => content.querySelector(`[data-canvas-key="${CSS.escape(key)}"]`);
-    // A focus() that needed full detail: it is drawn now.
+    // A focus() that needed its card open: the person is drawn now.
     if (focusSel) {
       const el = content.querySelector(focusSel);
       if (el) jumpTo(el);
-    } else if (zoomKey) {
-      const el = byKey(zoomKey);
-      if (el) zoomToElement(el, "card");
     } else if (view) {
       place(view);
-    } else if (refit) {
-      fit();
     } else if (a) {
-      const el = byKey(a.key);
+      const el = content.querySelector(`[data-canvas-key="${CSS.escape(a.key)}"]`);
       if (!el) return;
       const b = boxIn(content, el);
       const v = readView();
       place({ ...v, x: a.px - b.x * v.scale, y: a.py - b.y * v.scale });
     }
-  }, [compact, fit, place, readView, jumpTo, zoomToElement]);
+  }, [detail, allowCompact, place, readView, jumpTo]);
 
   // ── Zoom ───────────────────────────────────────────────────────────────────
 
@@ -686,6 +748,23 @@ export function PanZoomCanvas({
     const sc = scrollerRef.current;
     cancelAnim();
     if (sc) zoomAt(factor, sc.clientWidth / 2, sc.clientHeight / 2);
+  };
+
+  // The zoom bar's slider: zooms around the middle. A drag is a gesture like a
+  // pinch (stretched while it moves, redrawn sharp once it is let go); the
+  // slider's own arrow keys are single steps, committed as they come.
+  const onSlide = (e: React.FormEvent<HTMLInputElement>) => {
+    const sc = scrollerRef.current;
+    if (!sc) return;
+    cancelAnim();
+    if (sliding.current) moving(SETTLE_MS);
+    const s = sliderToScale(Number(e.currentTarget.value));
+    zoomAt(s / latest().scale, sc.clientWidth / 2, sc.clientHeight / 2);
+  };
+  const endSlide = () => {
+    if (!sliding.current) return;
+    sliding.current = false;
+    if (gesture.current) settle();
   };
 
   // Wheel: only Ctrl/⌘ (and a pinch) is ours — plain scrolling is the browser's,
@@ -802,22 +881,15 @@ export function PanZoomCanvas({
     e.preventDefault();
   };
 
-  // Clicks the chart itself doesn't claim: a summary card expands all and zooms
-  // to itself on a click, any card or panel zooms on a double-click.
-  const ownClick = (e: React.MouseEvent) => {
-    const t = e.target as HTMLElement;
-    if (t.closest("button, a, summary, input, select, textarea, label, [data-no-pan]")) return null;
-    return contentRef.current?.contains(t) ? t : null;
-  };
+  // A click the chart itself doesn't claim: on a summary card, it opens that
+  // card. (No double-click zoom since 2026-11-30: two quick clicks on a summary
+  // would open it and zoom too.)
   const onClick = (e: React.MouseEvent) => {
-    const el = ownClick(e)?.closest("[data-canvas-expand-on-click]");
-    if (el) setDetail(false, el.getAttribute("data-canvas-key"));
-  };
-  const onDoubleClick = (e: React.MouseEvent) => {
-    const el = ownClick(e)?.closest("[data-canvas-item]");
-    if (!el) return;
-    document.getSelection()?.removeAllRanges();
-    zoomToElement(el, el.getAttribute("data-canvas-item") === "panel" ? "panel" : "card");
+    const t = e.target as HTMLElement;
+    if (t.closest("button, a, summary, input, select, textarea, label, [data-no-pan]")) return;
+    if (!contentRef.current?.contains(t)) return;
+    const key = t.closest("[data-canvas-expand-on-click]")?.getAttribute("data-canvas-key");
+    if (key) setCardOpen(key, true);
   };
 
   // ── Keyboard ───────────────────────────────────────────────────────────────
@@ -838,7 +910,7 @@ export function PanZoomCanvas({
         zoomCentre(1 / BUTTON_STEP);
         break;
       case "0":
-        fit();
+        home();
         break;
       case "Escape":
         if (!expanded) return;
@@ -978,6 +1050,8 @@ export function PanZoomCanvas({
   const btn =
     "flex h-8 min-w-8 items-center justify-center px-2 text-sm font-semibold text-sdc-gray-600 motion-interactive hover:bg-sdc-gray-50 hover:text-sdc-navy not-first:border-l not-first:border-sdc-border";
   const group = "flex overflow-hidden rounded-lg border border-sdc-border bg-white shadow-sm";
+  const glass =
+    "flex size-7 items-center justify-center rounded-md text-sdc-gray-600 motion-interactive hover:bg-sdc-gray-50 hover:text-sdc-navy";
 
   return (
     <div
@@ -993,7 +1067,6 @@ export function PanZoomCanvas({
       onPointerCancel={endPress}
       onClickCapture={onClickCapture}
       onClick={onClick}
-      onDoubleClick={onDoubleClick}
       onKeyDown={onKeyDown}
     >
       {/* The chart's own area: the scroll box and everything floating over it. */}
@@ -1021,7 +1094,7 @@ export function PanZoomCanvas({
               className="absolute left-0 top-0 w-max origin-top-left"
               style={{ visibility: fitted ? undefined : "hidden" }}
             >
-              <CompactContext value={compact}>{children}</CompactContext>
+              <CardContext value={cardContext}>{children}</CardContext>
             </div>
           </div>
         </div>
@@ -1036,7 +1109,7 @@ export function PanZoomCanvas({
           onPointerDown={(e) => e.stopPropagation()}
         >
           <span className="hidden rounded-md bg-white/80 px-2 py-1 text-note text-sdc-muted xl:inline">
-            Drag or scroll to move · Ctrl + scroll or pinch to zoom · Double-click a card to zoom to it
+            Click a card to show its people · Drag or scroll to move
           </span>
           {matchKey && (
             <div className={group}>
@@ -1063,15 +1136,21 @@ export function PanZoomCanvas({
             <div className={group}>
               <button
                 type="button"
-                className={`${btn} text-xs`}
-                onClick={() => setDetail(!collapsed)}
-                title={
-                  collapsed
-                    ? "Show every card in full, with its people"
-                    : "Show every card as a summary: name, head count and hiring"
-                }
+                className={`${btn} text-xs disabled:pointer-events-none disabled:text-sdc-gray-400`}
+                disabled={detail.all}
+                onClick={() => setAllOpen(true)}
+                title="Open every card, with its people"
               >
-                {collapsed ? "Expand all" : "Collapse all"}
+                Expand all
+              </button>
+              <button
+                type="button"
+                className={`${btn} text-xs disabled:pointer-events-none disabled:text-sdc-gray-400`}
+                disabled={!detail.all && detail.open.size === 0}
+                onClick={() => setAllOpen(false)}
+                title="Close every card back to its summary: name, head count and hiring"
+              >
+                Collapse all
               </button>
             </div>
           )}
@@ -1085,27 +1164,66 @@ export function PanZoomCanvas({
             </button>
           </div>
           <div className={group}>
-            <button type="button" className={btn} onClick={() => zoomCentre(1 / BUTTON_STEP)} aria-label="Zoom out">
-              −
-            </button>
-            <button
-              ref={labelRef}
-              type="button"
-              className={`${btn} w-14 text-xs tabular-nums`}
-              onClick={() => zoomCentre(1 / latest().scale)}
-              title="Zoom to 100%"
-            >
-              100%
-            </button>
-            <button type="button" className={btn} onClick={() => zoomCentre(BUTTON_STEP)} aria-label="Zoom in">
-              +
-            </button>
             {/* Home: the whole chart in view, from the top (what Fit did; the 0 key too). */}
-            <button type="button" className={`${btn} gap-1 text-xs`} onClick={fit} title="Back to the whole chart (0)">
+            <button type="button" className={`${btn} gap-1 text-xs`} onClick={home} title="Back to the top of the chart, at 100% (0)">
               <svg aria-hidden viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" strokeLinecap="round">
                 <path d="M2.5 7.5 8 3l5.5 4.5M4 6.5V13h3V9.5h2V13h3V6.5" />
               </svg>
               Home
+            </button>
+          </div>
+        </div>
+
+        {/* The zoom bar, along the bottom (2026-11-30; the zoom was − 100% + in the
+            top row). The row lets presses through like the top one. */}
+        <div
+          className="pointer-events-none absolute inset-x-3 bottom-3 flex justify-center *:pointer-events-auto"
+          data-no-pan
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="flex h-9 items-center gap-1 rounded-lg border border-sdc-border bg-white px-1 shadow-sm">
+            <button
+              type="button"
+              className={glass}
+              onClick={() => zoomCentre(1 / BUTTON_STEP)}
+              aria-label="Zoom out"
+              title="Zoom out (−)"
+            >
+              <MagnifierIcon plus={false} />
+            </button>
+            <input
+              ref={sliderRef}
+              type="range"
+              min={0}
+              max={1}
+              step="any"
+              defaultValue={scaleToSlider(1)}
+              aria-label="Zoom"
+              className="w-32 cursor-pointer accent-sdc-blue sm:w-48"
+              onPointerDown={() => (sliding.current = true)}
+              onPointerUp={endSlide}
+              onPointerCancel={endSlide}
+              onLostPointerCapture={endSlide}
+              onInput={onSlide}
+            />
+            <button
+              type="button"
+              className={glass}
+              onClick={() => zoomCentre(BUTTON_STEP)}
+              aria-label="Zoom in"
+              title="Zoom in (+)"
+            >
+              <MagnifierIcon plus />
+            </button>
+            <span aria-hidden className="h-5 w-px bg-sdc-border" />
+            <button
+              ref={labelRef}
+              type="button"
+              className="flex h-7 w-12 items-center justify-center rounded-md text-xs font-semibold tabular-nums text-sdc-gray-600 motion-interactive hover:bg-sdc-gray-50 hover:text-sdc-navy"
+              onClick={() => zoomCentre(1 / latest().scale)}
+              title="Zoom to 100%"
+            >
+              100%
             </button>
           </div>
         </div>

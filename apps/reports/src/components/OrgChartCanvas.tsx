@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { PanZoomCanvas, useCanvasCompact, type PanZoomHandle } from "@/components/PanZoomCanvas";
+import { PanZoomCanvas, useCanvasDetailVersion, type PanZoomHandle } from "@/components/PanZoomCanvas";
 import type { RosterGroup } from "@/lib/org-chart-roster";
 import type { OrgBand, OrgNode, OrgTeamCard } from "@/lib/org-chart";
 import { sectionActive, type FunctionGroups } from "@/lib/org-chart-groups";
@@ -26,9 +26,11 @@ import { countOrgNodes } from "@/lib/org-chart-search";
 // builds them and hands them over.
 //
 // What the canvas adds (2026-11-19):
-//   - Collapse all (a button; was by zoom until 2026-11-20): every card is a
-//     summary in large type (TeamCard `compact`), and a click on one expands
-//     all and zooms to it. A search keeps full detail.
+//   - Cards open one at a time (2026-11-30): every card starts as a summary
+//     (TeamCard, through useCanvasCard), a click opens that one in place, and
+//     an open card has Hide people. Expand all / Collapse all do the lot. A
+//     search keeps full detail. (Was Collapse all with large-type summaries
+//     and a click that expanded all and zoomed in.)
 //   - A search doesn't remove anyone (that would move every card): non-matches
 //     dim, and the canvas jumps between the matches.
 //   - Reporting lines: the lines above only say which FUNCTION a card is in;
@@ -38,13 +40,7 @@ import { countOrgNodes } from "@/lib/org-chart-search";
 
 type Item = { card: OrgTeamCard; heads: OrgNode[] };
 type Placed = { band: OrgBand; item: Item };
-export type TeamCardFn = (
-  b: OrgBand,
-  c: OrgTeamCard,
-  heads: OrgNode[],
-  reportsTo: string | null,
-  compact: boolean,
-) => React.ReactNode;
+export type TeamCardFn = (b: OrgBand, c: OrgTeamCard, heads: OrgNode[], reportsTo: string | null) => React.ReactNode;
 
 const CANVAS_COL = "flex w-[20rem] flex-col gap-3";
 // Connectors, the classic CSS tree: each branch draws its share of the bar
@@ -91,7 +87,6 @@ function CanvasPanel({
   dashed?: boolean;
   children: React.ReactNode;
 }) {
-  const compact = useCanvasCompact();
   return (
     <section
       data-canvas-item="panel"
@@ -101,8 +96,8 @@ function CanvasPanel({
       }`}
     >
       <header className="mb-3 text-center">
-        <h3 className={`font-heading font-bold text-sdc-navy ${compact ? "text-3xl" : "text-base"}`}>{title}</h3>
-        <p className={`text-sdc-muted ${compact ? "text-2xl" : "text-xs"}`}>
+        <h3 className="font-heading text-base font-bold text-sdc-navy">{title}</h3>
+        <p className="text-xs text-sdc-muted">
           {blurb}
           {blurb && active != null && " · "}
           {active != null && `${active} active`}
@@ -114,10 +109,9 @@ function CanvasPanel({
 }
 
 function CanvasLayout({ leadership, functions, sections, teamCard, others, notPlaced }: OrgChartCanvasProps) {
-  const compact = useCanvasCompact();
-  const card = ({ band: b, item }: Placed) => teamCard(b, item.card, item.heads, b.leader.name, compact);
+  const card = ({ band: b, item }: Placed) => teamCard(b, item.card, item.heads, b.leader.name);
   const parts = (["engineering", "operations"] as const).filter((k) => sections[k].cards.length > 0);
-  const leadershipCard = leadership(compact);
+  const leadershipCard = leadership();
   return (
     <div className="p-6">
       {leadershipCard && (
@@ -156,9 +150,7 @@ function CanvasLayout({ leadership, functions, sections, teamCard, others, notPl
                   <div className={`flex items-start gap-4 ${sections.pm.cards.length ? "mt-4" : ""}`}>
                     {parts.map((k) => (
                       <div key={k}>
-                        <h4
-                          className={`mb-2 text-center font-semibold text-sdc-navy ${compact ? "text-2xl" : "text-xs"}`}
-                        >
+                        <h4 className="mb-2 text-center text-xs font-semibold text-sdc-navy">
                           {PART_LABEL[k]}
                           <span className="ml-2 font-normal text-sdc-gray-400">
                             {sectionActive(sections[k])} active
@@ -195,7 +187,7 @@ function CanvasLayout({ leadership, functions, sections, teamCard, others, notPl
               active={cards.reduce((n, x) => n + x.card.active, 0)}
             >
               <div className={CANVAS_COL}>
-                {cards.map(({ card: c, heads }) => teamCard(b, c, heads, null, compact))}
+                {cards.map(({ card: c, heads }) => teamCard(b, c, heads, null))}
               </div>
             </CanvasPanel>
           ))}
@@ -224,7 +216,7 @@ function CanvasLayout({ leadership, functions, sections, teamCard, others, notPl
 // hover: the chart is `children`, the same element each time.
 function ReportingLines({ showAll, children }: { showAll: boolean; children: React.ReactNode }) {
   const wrap = useRef<HTMLDivElement>(null);
-  const compact = useCanvasCompact();
+  const detail = useCanvasDetailVersion();
   const [hover, setHover] = useState<number | null>(null);
   const [lines, setLines] = useState<{ key: string; d: string; lit: boolean }[]>([]);
 
@@ -262,8 +254,8 @@ function ReportingLines({ showAll, children }: { showAll: boolean; children: Rea
     setLines(out);
   }, [hover, showAll]);
 
-  // On a hover, a toggle, or a change of detail (the cards change size).
-  useLayoutEffect(measure, [measure, compact]);
+  // On a hover, a toggle, or a card opening or closing (the cards move).
+  useLayoutEffect(measure, [measure, detail]);
   // While every line is shown, follow the layout (a search, Show inactive).
   useEffect(() => {
     const w = wrap.current;
@@ -458,8 +450,8 @@ function PeopleSidebar({
 }
 
 export type OrgChartCanvasProps = {
-  /** The Leadership card, as a summary or in full; null when a search leaves no one on it. */
-  leadership: (compact: boolean) => React.ReactNode;
+  /** The Leadership card; null when a search leaves no one on it. */
+  leadership: () => React.ReactNode;
   functions: { key: string; title: string; blurb: string; active: number; cards: Placed[] }[];
   sections: FunctionGroups<Item>["sections"];
   teamCard: TeamCardFn;
@@ -483,7 +475,9 @@ export function OrgChartCanvas({
   const selected = picked && picked.needle === needle ? picked.id : null;
   const onPick = (id: number) => {
     setPicked({ id, needle });
-    canvas.current?.focus(`[data-canvas-person="${id}"]`);
+    // On a closed card they aren't drawn: their card (data-canvas-holds lists
+    // everyone on it) is opened first.
+    canvas.current?.focus(`[data-canvas-person="${id}"]`, `[data-canvas-holds~="${id}"]`);
   };
   return (
     <PanZoomCanvas
@@ -492,7 +486,9 @@ export function OrgChartCanvas({
         <PeopleSidebar roster={roster} open={peopleOpen} searching={!!needle} selected={selected} onPick={onPick} />
       }
       className="h-[max(30rem,calc(var(--app-vh)-16rem))]"
-      storageKey="sdc-org-canvas-view-v1"
+      // v2 (2026-11-30): which cards are open, not one Collapse all; and a v1
+      // view was saved against the old zoomed-out start.
+      storageKey="sdc-org-canvas-view-v2"
       allowCompact={!needle}
       matchKey={needle}
       exportTitle="Org chart"

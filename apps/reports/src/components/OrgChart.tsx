@@ -1,10 +1,20 @@
+"use client";
+
 import { Fragment } from "react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { card } from "@/components/ui/classnames";
 import { resolveEmployeeGroup } from "@/lib/employee-card-theme";
 import type { OrgBand, OrgChart as OrgChartData, OrgNode, OrgTeamCard } from "@/lib/org-chart";
 import { groupByFunction, sectionActive, type SectionKey } from "@/lib/org-chart-groups";
-import { DepartmentCardHeader, EmployeePersonRow, HandPlacedSection, TempsSection } from "@/components/EmployeePersonRow";
+import {
+  CARD_TOGGLE_CLASS,
+  CardToggleChevron,
+  cardToggleProps,
+  DepartmentCardHeader,
+  EmployeePersonRow,
+  HandPlacedSection,
+  TempsSection,
+} from "@/components/EmployeePersonRow";
 import { isPaylocityId, comparePositionCode, rowMatchesSearch, type EmployeeRow } from "@/lib/employee-row";
 import { filterOrgNodes, countOrgNodes } from "@/lib/org-chart-search";
 import { employeeCapacityHours, hiringCapacityHours } from "@/lib/workforce-capacity";
@@ -16,6 +26,7 @@ import type { HiringPosition } from "@/lib/hiring-positions";
 import { countOpenings } from "@/lib/hiring-openings";
 import { cardId, LEADERS_CARD, placeHiringOnChart } from "@/lib/org-chart-hiring";
 import { OrgChartCanvas } from "@/components/OrgChartCanvas";
+import { useCanvasCard } from "@/components/PanZoomCanvas";
 import { buildRoster } from "@/lib/org-chart-roster";
 
 // The Employees page's Org chart view (2026-10-02): the same department cards
@@ -145,6 +156,69 @@ function Tree({ nodes, cardTitle, ctx, nested }: { nodes: OrgNode[]; cardTitle: 
 // The Cards view's card, with its open positions as a dropdown at the foot
 // (the positions placed on THIS card by lib/org-chart-hiring.ts).
 // Not overflow-hidden like Cards': a hover note on the first row would be clipped.
+// The people with no Leadership above them, and open positions whose hiring
+// manager isn't on the chart. On the Canvas view it opens and closes like a team
+// card (2026-11-30), its grey top bar standing in for a header.
+const NOT_PLACED_CARD = "not-placed";
+function NotPlacedCard({ unplaced, hiring, ctx }: { unplaced: OrgChartData["unplaced"]; hiring: HiringPosition[]; ctx: Ctx }) {
+  const { compact, toggle } = useCanvasCard(NOT_PLACED_CARD);
+  const note =
+    unplaced.length > 0
+      ? "No Leadership above them — their team is left as it is"
+      : "Open positions whose hiring manager isn't on the chart — open one to place it";
+  const bar = "rounded-t-[11px] border-b border-sdc-border bg-sdc-gray-50 px-3.5 py-1.5 text-xs text-sdc-muted";
+  const marks = { "data-canvas-item": "card", "data-canvas-key": NOT_PLACED_CARD };
+  const toggleBar = (open: boolean) =>
+    toggle ? (
+      <div
+        className={`flex items-center gap-2 ${bar} ${CARD_TOGGLE_CLASS}`}
+        {...cardToggleProps({ open, onToggle: toggle, title: open ? "Click to hide these people" : "Click to show these people" })}
+      >
+        <p className="min-w-0 flex-1">{note}</p>
+        <CardToggleChevron open={open} />
+      </div>
+    ) : (
+      <p className={bar}>{note}</p>
+    );
+  if (compact) {
+    const openings = countOpenings(hiring.filter((p) => p.isOpen));
+    return (
+      <section
+        {...marks}
+        data-canvas-expand-on-click=""
+        data-canvas-holds={unplaced.map((u) => u.id).join(" ")}
+        title="Click to show these people"
+        className="group/summary flex cursor-pointer flex-col rounded-xl border border-dashed border-sdc-border bg-white motion-interactive hover:border-sdc-gray-400 hover:shadow-md"
+      >
+        {toggleBar(false)}
+        <div className="flex items-baseline gap-2 px-3.5 py-2 text-sm text-sdc-muted">
+          <span>
+            <span className="font-bold tabular-nums text-sdc-navy">{unplaced.filter((u) => u.active).length}</span> active
+            {openings > 0 && <span className="ml-2 font-semibold text-sdc-green-text">+{openings} hiring</span>}
+          </span>
+          <span className="ml-auto text-xs font-semibold text-sdc-blue group-hover/summary:underline">Show people</span>
+        </div>
+      </section>
+    );
+  }
+  return (
+    <section {...marks} className="flex flex-col rounded-xl border border-dashed border-sdc-border bg-white">
+      {toggleBar(true)}
+      <ul className="p-1.5">
+        {unplaced.map((u) => {
+          const row = ctx.people.get(u.id);
+          return row ? (
+            <li key={u.id} data-canvas-person={u.id} className={PERSON_MARK}>
+              <EmployeePersonRow p={row} cardTitle="" onSelect={ctx.onSelect} note={u.detail} />
+            </li>
+          ) : null;
+        })}
+      </ul>
+      <OpenPositionsDropdown positions={hiring} onSelect={ctx.onSelectHiring} />
+    </section>
+  );
+}
+
 function TeamCard({
   id,
   team,
@@ -155,7 +229,6 @@ function TeamCard({
   ctx,
   reportsTo = null,
   leaderId,
-  compact = false,
   compactPeople,
   children,
 }: {
@@ -163,8 +236,6 @@ function TeamCard({
   reportsTo?: string | null;
   /** The band's leader: the Canvas view draws the reporting line from them. */
   leaderId?: number;
-  /** The Canvas view zoomed out: a summary in large type, and a click zooms in. */
-  compact?: boolean;
   /** People a summary still names (the Leadership card's few). */
   compactPeople?: OrgNode[];
   /** cardId() — which positions are placed here. */
@@ -181,6 +252,7 @@ function TeamCard({
   ctx: Ctx;
   children: (title: string) => React.ReactNode;
 }) {
+  const canvas = useCanvasCard(id);
   const group = team ? resolveEmployeeGroup({ team }) : null;
   const title = teamTitle(team);
   // The same "current hrs/yr" line a Cards card carries: active people × the
@@ -200,39 +272,58 @@ function TeamCard({
   // Marks for the Canvas view (PanZoomCanvas.tsx): on its overview map, held
   // still across a change of detail, and the far end of a reporting line.
   const canvasMarks = { "data-canvas-item": "card", "data-canvas-key": id, "data-canvas-card-leader": leaderId };
+  // On the Canvas view a card starts closed, and opens on a click (PanZoomCanvas
+  // "Cards open one at a time"); a click on its header closes it again.
+  // Everywhere else it is always in full.
+  const { compact, toggle } = canvas;
+  const headerToggle = (open: boolean) =>
+    toggle && {
+      open,
+      onToggle: toggle,
+      title: open ? "Click to hide this team's people" : "Click to show this team's people",
+    };
   if (compact) {
-    // Collapsed (the canvas's Collapse all): large type, so the summary reads
-    // zoomed right out. A click expands all and zooms to this card.
+    // A summary at the card's normal size: name, who they report to, head
+    // count and hiring. data-canvas-holds: everyone on the card, so the People
+    // list can open the card that has someone.
     return (
       <section
         {...canvasMarks}
         data-canvas-expand-on-click=""
-        title="Click to expand all cards and zoom to this one"
-        className="flex cursor-zoom-in flex-col overflow-hidden rounded-xl border border-sdc-border bg-white shadow-sm data-canvas-lit:ring-4 data-canvas-lit:ring-sdc-blue"
+        data-canvas-holds={flattenNodes(nodes)
+          .map((n) => n.id)
+          .join(" ")}
+        title="Click to show this team's people"
+        className="group/summary flex cursor-pointer flex-col rounded-xl border border-sdc-border bg-white shadow-sm motion-interactive hover:border-sdc-gray-400 hover:shadow-md data-canvas-lit:ring-2 data-canvas-lit:ring-sdc-blue"
       >
-        <h3 className="px-4 py-3 font-heading text-3xl font-bold" style={{ background: colors.bg, color: colors.text }}>
-          {title}
-        </h3>
-        <div className="flex flex-col gap-1 px-4 py-3">
-          {reportsTo && (
-            <p data-canvas-reports-to="" className="text-2xl text-sdc-muted">
-              Reports to {reportsTo}
-            </p>
-          )}
-          <p className="text-3xl font-bold text-sdc-navy">
-            {count} <span className="text-2xl font-normal text-sdc-muted">active</span>
-            {hiringOpenings > 0 && <span className="ml-3 text-2xl font-semibold text-sdc-green-text">+{hiringOpenings} hiring</span>}
+        <DepartmentCardHeader
+          title={title}
+          colors={colors}
+          isAi={group?.key === "ai"}
+          className="rounded-t-[11px]"
+          toggle={headerToggle(false)}
+        />
+        {reportsTo && (
+          <p data-canvas-reports-to="" className="px-3.5 pt-1.5 text-xs text-sdc-muted">
+            Reports to {reportsTo}
           </p>
-          {compactPeople && compactPeople.length > 0 && (
-            <ul className="mt-1 flex flex-col gap-0.5">
-              {compactPeople.map((n) => (
-                <li key={n.id} data-canvas-person={n.id} className={`px-1 text-2xl text-sdc-navy ${PERSON_MARK}`}>
-                  {n.name}
-                </li>
-              ))}
-            </ul>
-          )}
+        )}
+        <div className="flex items-baseline gap-2 px-3.5 py-2 text-sm text-sdc-muted">
+          <span>
+            <span className="font-bold tabular-nums text-sdc-navy">{count}</span> active
+            {hiringOpenings > 0 && <span className="ml-2 font-semibold text-sdc-green-text">+{hiringOpenings} hiring</span>}
+          </span>
+          <span className="ml-auto text-xs font-semibold text-sdc-blue group-hover/summary:underline">Show people</span>
         </div>
+        {compactPeople && compactPeople.length > 0 && (
+          <ul className="flex flex-col gap-0.5 px-3.5 pb-2.5">
+            {compactPeople.map((n) => (
+              <li key={n.id} data-canvas-person={n.id} className={`px-1 text-sm text-sdc-navy ${PERSON_MARK}`}>
+                {n.name}
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
     );
   }
@@ -243,6 +334,7 @@ function TeamCard({
         colors={colors}
         isAi={group?.key === "ai"}
         className="rounded-t-[11px]"
+        toggle={headerToggle(true)}
       />
       {/* data-canvas-reports-to: on the Canvas view, pointing here draws the line to them. */}
       {reportsTo && (
@@ -454,7 +546,7 @@ export function OrgChart({
     cards: f.sections.flatMap((k) => sections[k].cards),
     active: f.sections.reduce((n, k) => n + sectionActive(sections[k]), 0),
   })).filter((f) => f.cards.length > 0);
-  const teamCard = (b: OrgBand, c: OrgTeamCard, heads: OrgNode[], reportsTo: string | null, compact = false) => (
+  const teamCard = (b: OrgBand, c: OrgTeamCard, heads: OrgNode[], reportsTo: string | null) => (
     <TeamCard
       key={cardId(b.leader.id, c.team)}
       id={cardId(b.leader.id, c.team)}
@@ -466,7 +558,6 @@ export function OrgChart({
       ctx={ctx}
       reportsTo={reportsTo}
       leaderId={b.leader.id}
-      compact={compact}
     >
       {(title) => <CardBody nodes={heads} cardTitle={title} ctx={ctx} />}
     </TeamCard>
@@ -482,10 +573,9 @@ export function OrgChart({
 
   // The Leadership card and the Not placed card, shared by both layouts.
   const showLeaders = !narrowing || leaders.length > 0;
-  const leadershipCard = (compact = false) =>
+  const leadershipCard = () =>
     showLeaders ? (
     <TeamCard
-      compact={compact}
       compactPeople={flattenNodes(chart.leaders)}
       id={LEADERS_CARD}
       team="exec"
@@ -500,24 +590,7 @@ export function OrgChart({
     ) : null;
   const notPlacedCard =
     unplaced.length > 0 || unplacedHiring.length > 0 ? (
-      <section className="flex flex-col rounded-xl border border-dashed border-sdc-border bg-white">
-        <p className="rounded-t-[11px] border-b border-sdc-border bg-sdc-gray-50 px-3.5 py-1.5 text-xs text-sdc-muted">
-          {unplaced.length > 0
-            ? "No Leadership above them — their team is left as it is"
-            : "Open positions whose hiring manager isn't on the chart — open one to place it"}
-        </p>
-        <ul className="p-1.5">
-          {unplaced.map((u) => {
-            const row = people.get(u.id);
-            return row ? (
-              <li key={u.id} data-canvas-person={u.id} className={PERSON_MARK}>
-                <EmployeePersonRow p={row} cardTitle="" onSelect={onSelectPerson} note={u.detail} />
-              </li>
-            ) : null;
-          })}
-        </ul>
-        <OpenPositionsDropdown positions={unplacedHiring} onSelect={ctx.onSelectHiring} />
-      </section>
+      <NotPlacedCard unplaced={unplaced} hiring={unplacedHiring} ctx={ctx} />
     ) : null;
 
   if (groupBy === "canvas") {
