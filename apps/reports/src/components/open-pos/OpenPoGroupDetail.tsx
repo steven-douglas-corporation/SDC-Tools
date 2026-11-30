@@ -4,6 +4,7 @@ import { Fragment } from "react";
 import { BuildReadinessDrawer, type DrawerBadge } from "@/components/build-readiness/BuildReadinessDrawer";
 import { Stat } from "@/components/procurement/PoDetailPanel";
 import { usd, usdExact } from "@/components/ui/format";
+import { TOOLBAR_BTN_COMPACT, TOOLBAR_BTN_NEUTRAL } from "@/components/ui/classnames";
 import { fmtDate } from "@/lib/po-detail";
 import { isChargeLine, lineState, stateCounts, vsRequired, type DeliveryState, type OpenPoLine, type OpenPoMoney, type OpenPoRow, type StateCounts } from "@/lib/open-pos-rules";
 
@@ -40,8 +41,11 @@ export function OpenPoGroupDetail({
   requiredByLine,
   bySupplier,
   onOpenPo,
+  onSeeOnTimeline,
   onClose,
 }: {
+  /** Switches Open POs to its Timeline, landed on this card's group (absent on the Timeline itself). */
+  onSeeOnTimeline?: () => void;
   title: string;
   subtitle: string;
   badge?: DrawerBadge;
@@ -106,6 +110,16 @@ export function OpenPoGroupDetail({
               {counts[s]} {STATE_LABEL[s].toLowerCase()}
             </span>
           ))}
+          {onSeeOnTimeline && (
+            <button
+              type="button"
+              onClick={onSeeOnTimeline}
+              title="Switch to the Timeline, scrolled to these POs: when each is expected against when the BOM needs it"
+              className={`ml-auto ${TOOLBAR_BTN_COMPACT} ${TOOLBAR_BTN_NEUTRAL}`}
+            >
+              See on timeline
+            </button>
+          )}
         </div>
 
         {sections.map((sec) => (

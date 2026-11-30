@@ -28,8 +28,11 @@ export function OpenPoDetail({
   badge,
   jobName,
   schedulerVendorPosUrl,
+  onSeeOnTimeline,
   onClose,
 }: {
+  /** Switches Open POs to its Timeline, landed on this PO (absent on the Timeline itself). */
+  onSeeOnTimeline?: () => void;
   row: OpenPoRow;
   jobId: string;
   /** For the fallback panel. */
@@ -76,8 +79,28 @@ export function OpenPoDetail({
     );
   }
 
+  const timelineButton = onSeeOnTimeline && (
+    <button
+      type="button"
+      onClick={onSeeOnTimeline}
+      title="Switch to the Timeline, scrolled to this PO: when it is expected against when the BOM needs it"
+      className={`${TOOLBAR_BTN_COMPACT} ${TOOLBAR_BTN_NEUTRAL}`}
+    >
+      See on timeline
+    </button>
+  );
+
   if (!state.ok) {
-    return <OpenPoPanel row={row} badge={badge} jobName={jobName} schedulerVendorPosUrl={schedulerVendorPosUrl} onClose={onClose} />;
+    return (
+      <OpenPoPanel
+        row={row}
+        badge={badge}
+        jobName={jobName}
+        schedulerVendorPosUrl={schedulerVendorPosUrl}
+        extraActions={timelineButton}
+        onClose={onClose}
+      />
+    );
   }
 
   const others = row.jobIds.filter((j) => j !== jobId);
@@ -107,6 +130,7 @@ export function OpenPoDetail({
               {jobName(j) ? ` · ${jobName(j)}` : ""} in Job Details
             </a>
           ))}
+          {timelineButton}
         </>
       }
     />

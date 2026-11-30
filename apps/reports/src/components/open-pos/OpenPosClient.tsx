@@ -75,7 +75,22 @@ type View = OpenPosView;
 type GroupBy = "projects" | "suppliers";
 type CardSort = "next" | "amount" | "name";
 
-const NO_COUNTS: LineCounts = { lines: 0, received: 0, pieces: 0, piecesReceived: 0 };
+/** What the Timeline lands on: the group by either grouping, and a PO in it. See OpenPosClient. */
+type Focus = { job?: string; supplier?: string; po?: string; seq: number };
+/** A PO's supplier group's key, as the supplier cards and timeline groups name it. */
+const supplierKey = (row: OpenPoRow) => row.suppliers.join(", ") || "No supplier";
+
+// The URL's landing (lib/open-pos-url.ts) as a Focus. A PO names its supplier (and, alone,
+// its first job) from the PO itself; a PO that isn't on the page lands on nothing but its job.
+function focusFromUrl(f: OpenPosFocus | null, rows: OpenPoRow[]): Focus | null {
+  if (!f) return null;
+  const row = f.po ? rows.find((r) => r.poNumber === f.po) : undefined;
+  if (f.kind === "po") return row ? { job: row.jobIds[0], supplier: supplierKey(row), po: row.poNumber, seq: 1 } : null;
+  if (f.kind === "suppliers") return { supplier: f.key, po: row?.poNumber, seq: 1 };
+  return { job: f.key, supplier: row ? supplierKey(row) : undefined, po: row?.poNumber, seq: 1 };
+}
+
+const NO_COUNTS: LineCounts ={ lines: 0, received: 0, pieces: 0, piecesReceived: 0 };
 const countsText = (c: LineCounts) => `${c.received} of ${c.lines} ${c.lines === 1 ? "line" : "lines"} received`;
 const countsTip = (c: LineCounts) =>
   `${c.received} of ${c.lines} PO lines fully received (${c.piecesReceived} of ${c.pieces} pieces). A line counts once all of it has arrived`;
@@ -872,15 +887,30 @@ export function OpenPosClient({
       return { ...a, [cat]: n };
     });
   const [query, setQuery] = useState("");
-  const [groupBy, setGroupBy] = useState<GroupBy>("projects");
+  // What the Timeline lands on (2026-11-30): the last card or PO opened elsewhere, a "See on
+  // timeline" click, or the URL's job / supplier / po. Held by both its keys, so it lands
+  // whichever way the groups are: by project (`job`) or by supplier (`supplier`). `seq` makes
+  // each new landing a new one, even on the same group.
+  const [focus, setFocus] = useState<Focus | null>(() => focusFromUrl(initial?.focus ?? null, data.rows));
+  const focusOn = (f: Omit<Focus, "seq">) => setFocus((cur) => ({ ...f, seq: (cur?.seq ?? 0) + 1 }));
+  const [groupBy, setGroupBy] = useState<GroupBy>(initial?.focus?.kind === "suppliers" ? "suppliers" : "projects");
   // The PO open in the panel, and which of its jobs' BOM the panel shows (the card's job on a
-  // project card or timeline row, otherwise the PO's first job).
+  // project card or timeline row, otherwise the PO's first job). Opened from Cards or the
+  // Table, it is also where the Timeline lands next (not from the Timeline itself: it is there).
   const [openPo, setOpenPo] = useState<{ row: OpenPoRow; jobId: string } | null>(null);
-  const openRow = (row: OpenPoRow, jobId?: string) => setOpenPo({ row, jobId: jobId ?? row.jobIds[0] });
+  const openRow = (row: OpenPoRow, jobId?: string) => {
+    const job = jobId ?? row.jobIds[0];
+    setOpenPo({ row, jobId: job });
+    if (view !== "timeline") focusOn({ job, supplier: supplierKey(row), po: row.poNumber });
+  };
   // The card open in the details panel, by its key (job number or supplier name). Looked up in
   // the current cards each render, so it follows the filters. Hidden while a PO panel is open
   // on top of it (two drawers would both close on Escape), and back when that one closes.
-  const [openCard, setOpenCard] = useState<{ kind: GroupBy; key: string } | null>(null);
+  const [openCard, setOpenCardState] = useState<{ kind: GroupBy; key: string } | null>(null);
+  const setOpenCard = (c: { kind: GroupBy; key: string } | null) => {
+    setOpenCardState(c);
+    if (c) focusOn(c.kind === "projects" ? { job: c.key } : { supplier: c.key });
+  };
   const [sort, setSort] = useState<CardSort>("name");
   // One PO order for every card: clicking a column header in any card sorts them all.
   const [poSort, setPoSort] = useState<ListCardSort | null>(DEFAULT_PO_SORT);
@@ -1098,6 +1128,35 @@ export function OpenPosClient({
     return rows.filter((r) => r.pos.length > 0);
   }, [groupBy, projects, suppliers, data.asOf, receivedByLine, onlyAfter]);
 
+  // ── Landing on the Timeline (2026-11-30) ─────────────────────────────────────────────
+  // The focused group by the current grouping. When the Timeline's pick leaves it out (job
+  // 1118 has nothing that arrives after it's required), the pick widens once to Not yet
+  // received, and the bar says why. Not while the required dates load: "after" is empty then.
+  const focusKey = focus ? (groupBy === "projects" ? focus.job : focus.supplier) : undefined;
+  const focusName = focusKey ? (groupBy === "projects" ? `Job ${focusKey}` : focusKey) : "";
+  const focusMissing =
+    view === "timeline" && !!focus && !!focusKey && required.state !== "loading" && !timelineRows.some((r) => r.key === focusKey);
+  const [widened, setWidened] = useState<{ seq: number; from: TileId } | null>(null);
+  if (focusMissing && focus && widened?.seq !== focus.seq) {
+    // Adjusting state while rendering (React's pattern for a change of input): once per landing.
+    setWidened({ seq: focus.seq, from: timelineTile });
+    if (filterMode === "basic" && timelineTile !== "notReceived") setTimelineTile("notReceived");
+  }
+  const focusNotice = !focus || !focusKey || view !== "timeline"
+    ? undefined
+    : focusMissing && widened?.seq === focus.seq
+      ? `${focusName} has nothing still to arrive among the POs shown.`
+      : widened?.seq === focus.seq && widened.from !== "notReceived" && filterMode === "basic" && timelineTile === "notReceived"
+        ? `${focusName} has no POs that ${widened.from === "late" ? "are late" : "arrive after they're required"}, so this shows every PO still to arrive.`
+        : undefined;
+  // "See on timeline" (a card's drawer, a PO's panel): close it, switch, and land there.
+  const seeOnTimeline = (f: Omit<Focus, "seq">) => {
+    focusOn(f);
+    setOpenCardState(null);
+    setOpenPo(null);
+    setView("timeline");
+  };
+
 
   if (data.rows.length === 0 && data.here.length === 0) {
     return <div className={card()}>No open purchase orders on Active or HeadStart projects as of {fmtDate(data.asOf)}.</div>;
@@ -1224,6 +1283,8 @@ export function OpenPosClient({
       }
       dotsBy={dotsBy}
       requiredState={required.state}
+      focus={focus && focusKey ? { key: focusKey, po: focus.po, seq: focus.seq } : null}
+      notice={focusNotice}
       subgroups={groupBy === "projects" && bySupplier}
       requiredByLine={required.byLine}
       receivedByLine={receivedByLine}
@@ -1601,6 +1662,11 @@ export function OpenPosClient({
           })()}
           jobName={(j) => jobName.get(j) ?? ""}
           schedulerVendorPosUrl={schedulerVendorPosUrl}
+          onSeeOnTimeline={
+            view === "timeline"
+              ? undefined
+              : () => seeOnTimeline({ job: openPo.jobId, supplier: supplierKey(openPo.row), po: openPo.row.poNumber })
+          }
           onClose={() => setOpenPo(null)}
         />
       )}
@@ -1615,6 +1681,11 @@ export function OpenPosClient({
           requiredByLine={required.byLine}
           bySupplier={openCard?.kind === "projects" && bySupplier}
           onOpenPo={(r) => openRow(r, cardDetail.jobId)}
+          onSeeOnTimeline={
+            view === "timeline" || !openCard
+              ? undefined
+              : () => seeOnTimeline(openCard.kind === "projects" ? { job: openCard.key } : { supplier: openCard.key })
+          }
           onClose={() => setOpenCard(null)}
         />
       )}

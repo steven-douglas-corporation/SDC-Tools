@@ -53,6 +53,11 @@ const PO_ROW = 24; // px, one PO row
 const MIN_FILL = 360; // px, the shortest the timeline gets when filling the window
 const FILL_MARGIN = 10; // screen px left between the timeline's bottom edge and the window's
 
+// A landing's light (see PoTimeline's `focus`): set and cleared on the element itself, so
+// it costs no render. The transition fades it out when the attribute goes.
+const FLASH =
+  "transition-[box-shadow,background-color] duration-700 data-[timeline-flash]:bg-sdc-blue-light/50 data-[timeline-flash]:ring-2 data-[timeline-flash]:ring-inset data-[timeline-flash]:ring-sdc-blue";
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const md = (day: string) => `${MONTHS[Number(day.slice(5, 7)) - 1]} ${Number(day.slice(8, 10))}`;
 const days = (n: number) => `${n} ${n === 1 ? "day" : "days"}`;
@@ -141,7 +146,18 @@ export function PoTimeline({
   subgroups,
   requiredByLine,
   receivedByLine,
+  focus = null,
+  notice,
 }: {
+  /**
+   * Where to land (2026-11-30): a group by its row key, and a PO in it. Landed once per `seq`
+   * (and again each time the timeline is drawn, i.e. each switch to the tab): the group is
+   * expanded and scrolled into view, the weeks move so the PO's dates are on the track, and
+   * both are lit for a moment.
+   */
+  focus?: { key: string; po?: string; seq: number } | null;
+  /** One line in the bar, e.g. why the pick widened to show the landing. */
+  notice?: string;
   /** The BOM's required date per line (`pod:<id>`), for the part rows of an opened PO. */
   requiredByLine: ReadonlyMap<string, string>;
   /** When each line last had something received (the receiver log), for the part rows' ticks. */
@@ -185,6 +201,32 @@ export function PoTimeline({
       return n;
     });
   const thisMonday = mondayOf(asOf);
+
+  // ── Landing (see `focus`) ──────────────────────────────────────────────────────────
+  // Once the group is among the rows (they can arrive late: the required dates load after
+  // the page), adjusted while rendering, once per landing: expand the group, and move the
+  // weeks so the PO's expected and required dates are on the track. The scroll and the
+  // light are DOM work after paint (the layout effect below), with no state.
+  const [landed, setLanded] = useState(0);
+  const target = focus ? rows.find((r) => r.key === focus.key) : undefined;
+  if (focus && target && landed !== focus.seq) {
+    setLanded(focus.seq);
+    if (collapsed.has(focus.key)) {
+      const next = new Set(collapsed);
+      next.delete(focus.key);
+      setCollapsed(next);
+    }
+    const p = focus.po ? target.pos.find((x) => x.row.poNumber === focus.po) : undefined;
+    const ds = p ? [p.dates.expected, p.dates.required].filter((d): d is string => !!d).sort() : [];
+    if (ds.length) {
+      const first = addDays(thisMonday, offset * 7);
+      const last = addDays(first, weeks * 7 - 1);
+      // Off the track: start a week before the earlier of the two.
+      if (ds[0] < first || ds[ds.length - 1] > last) setOffset(Math.round(daysBetween(thisMonday, mondayOf(ds[0])) / 7) - 1);
+    }
+  }
+  const scrollRef = useRef<HTMLDivElement>(null);
+
   const start = addDays(thisMonday, offset * 7);
   const end = addDays(start, weeks * 7 - 1);
   const slot = (day: string | null) => timelineSlot(day, start, weeks);
@@ -274,6 +316,26 @@ export function PoTimeline({
   // (2026-11-16: nothing sits under the timeline any more, the note and badge moved up).
   const fillHeight = useFillHeight(sectionRef, true, true);
 
+  // The landing's scroll and light, once per landing. Not before the height above is in: until
+  // then the rows' box is as tall as the rows and can't scroll, so a scroll would be lost.
+  // The light is an attribute on the element, cleared by a timer (FLASH): no render.
+  const scrolledFor = useRef(0);
+  useLayoutEffect(() => {
+    const box = scrollRef.current;
+    if (!box || !focus || landed !== focus.seq || scrolledFor.current === focus.seq || fillHeight == null) return;
+    const group = box.querySelector(`[data-timeline-group="${CSS.escape(focus.key)}"]`);
+    const po = focus.po ? box.querySelector(`[data-timeline-po="${CSS.escape(`${focus.key}::${focus.po}`)}"]`) : null;
+    const el = po ?? group;
+    if (!el) return;
+    scrolledFor.current = focus.seq;
+    // A third of the way down the box (under the sticky week header), not the page.
+    const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    box.scrollTop += top - box.clientHeight / 3;
+    const lit = [group, po].filter((x): x is Element => !!x);
+    lit.forEach((x) => x.setAttribute("data-timeline-flash", ""));
+    setTimeout(() => lit.forEach((x) => x.removeAttribute("data-timeline-flash")), 2200);
+  }, [focus, landed, fillHeight]);
+
   const atToday = offset === -pastWeeks(weeks);
   const stillToArrive = rows.reduce((s, r) => s + r.pos.reduce((a, p) => a + p.money.notReceived, 0), 0);
   const ctl = `${TOOLBAR_BTN_COMPACT} !h-7 !px-2`;
@@ -310,6 +372,11 @@ export function PoTimeline({
             <span aria-hidden className="hidden h-6 w-px bg-sdc-border sm:block" />
             <span className="flex flex-wrap items-center gap-x-4 gap-y-2">{controls}</span>
           </>
+        )}
+        {notice && (
+          <span role="status" className="basis-full text-note text-sdc-gray-600 xl:basis-auto">
+            {notice}
+          </span>
         )}
         <span className="ml-auto flex items-center gap-1" role="group" aria-label="Move the weeks shown">
           <button type="button" onClick={() => setOffset((o) => o - Math.max(1, Math.floor(weeks / 4)))} title="Earlier weeks (or drag the timeline to the right)" aria-label="Earlier weeks" className={`${ctl} ${TOOLBAR_BTN_NEUTRAL}`}>
@@ -358,7 +425,7 @@ export function PoTimeline({
 
       {/* Below the controls: the weeks and rows (scrolling under a sticky header), then the key. */}
       <div className="relative flex min-h-0 flex-1">
-        <div className="min-w-0 flex-1 overflow-y-auto styled-scrollbar">
+        <div ref={scrollRef} className="min-w-0 flex-1 overflow-y-auto styled-scrollbar">
       {/* Header: months, then the week each column starts. */}
       <div className="sticky top-0 z-[5] grid border-b border-sdc-border bg-slate-100 text-note text-sdc-gray-600" style={{ gridTemplateColumns: grid }}>
         <span className="self-center px-3 text-label text-sdc-gray-400" title="Drag the timeline sideways to move through the weeks">
@@ -429,7 +496,7 @@ export function PoTimeline({
 
         if (open) {
           return (
-            <div key={r.key} className="border-b border-sdc-border last:border-b-0">
+            <div key={r.key} data-timeline-group={r.key} className={`border-b border-sdc-border last:border-b-0 ${FLASH}`}>
               <div className="grid bg-slate-50" style={{ gridTemplateColumns: grid }} onMouseEnter={() => setHoverPo(null)}>
                 {groupLabel}
                 <div className={sideCell} />
@@ -460,6 +527,7 @@ export function PoTimeline({
                     return (
                       <Fragment key={p.row.poNumber}>
                         <PoRow
+                          mark={poKey}
                           p={p}
                           asOf={asOf}
                           slot={slot}
@@ -522,7 +590,13 @@ export function PoTimeline({
           </div>
         );
         return (
-          <div key={r.key} className="grid border-b border-sdc-border last:border-b-0" style={{ gridTemplateColumns: grid }} onMouseEnter={() => setHoverPo(null)}>
+          <div
+            key={r.key}
+            data-timeline-group={r.key}
+            className={`grid border-b border-sdc-border last:border-b-0 ${FLASH}`}
+            style={{ gridTemplateColumns: grid }}
+            onMouseEnter={() => setHoverPo(null)}
+          >
             {groupLabel}
             {side(late)}
             <div className="relative" style={{ ...weekLines, height }}>
@@ -724,6 +798,7 @@ function RowMarks({ m, expected, asOf, received, receivedTip, requiredTip, hover
 // on the row (or its ▸) opens it into one row per part line (PartRow); the PO number opens the
 // PO panel, as on the cards.
 function PoRow({
+  mark,
   p,
   asOf,
   slot,
@@ -740,6 +815,8 @@ function PoRow({
   open,
   onToggle,
 }: {
+  /** `group::po`, so a landing can find (and light) this row. */
+  mark: string;
   /** Under a supplier heading: one step further in. */
   indent?: boolean;
   p: TimelinePo;
@@ -764,7 +841,8 @@ function PoRow({
   const due = dueText(expected, asOf);
   return (
     <div
-      className={`grid border-t border-sdc-border-soft/60 motion-timeline-move ${hover ? "bg-sdc-blue-light/60" : hover === false ? "opacity-35" : ""}`}
+      data-timeline-po={mark}
+      className={`grid border-t border-sdc-border-soft/60 motion-timeline-move ${FLASH} ${hover ? "bg-sdc-blue-light/60" : hover === false ? "opacity-35" : ""}`}
       style={{ gridTemplateColumns: grid, height: PO_ROW }}
       onMouseEnter={() => onHover(p.row.poNumber)}
     >
