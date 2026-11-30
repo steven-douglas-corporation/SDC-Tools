@@ -4,14 +4,15 @@ import { Fragment, useLayoutEffect, useRef, useState, type CSSProperties, type M
 import { card, TOOLBAR_BTN_ACTIVE, TOOLBAR_BTN_COMPACT, TOOLBAR_BTN_NEUTRAL } from "@/components/ui/classnames";
 import { usd, usdExact } from "@/components/ui/format";
 import { fmtDate } from "@/lib/po-detail";
-import { addDays, daysBetween, isChargeLine, lineState, mondayOf, stackLines, timelinePoOrder, timelineSlot, vsRequired, type OpenPoLine, type OpenPoMoney, type OpenPoRow, type PoDates, type TimelineSlot } from "@/lib/open-pos-rules";
+import { addDays, daysBetween, fitWeeks, TIMELINE_ZOOMS, isChargeLine, lineState, mondayOf, stackLines, timelinePoOrder, timelineSlot, vsRequired, type OpenPoLine, type OpenPoMoney, type OpenPoRow, type PoDates, type TimelineSlot } from "@/lib/open-pos-rules";
 
 // ── Open POs timeline: when each PO is expected, against when the BOM needs it ─────────────
 //
 // Laid out like the Scheduler's timelines: a month and week header, a dashed Today line,
-// calendar weeks. "Today" starts a third of the weeks shown in the past (4 of 12), so late POs
-// sit at their real dates left of the line; anything before the first week sits in the Earlier
-// column, anything after the last in Later. Each PO row also says, beside its number, how late
+// calendar weeks. It opens fitted to the POs shown (fitWeeks, 2026-11-30: the smallest zoom
+// that holds their expected and required dates, up to 26 weeks; "Fit" does it again), so late
+// POs sit at their real dates. "Today" puts today a third of the way in. Anything before the
+// first week sits in the Earlier column, anything after the last in Later. Each PO row also says, beside its number, how late
 // it is (or how soon it is due) and the value still to arrive. The key starts open; "Key" hides it.
 //
 // One group per project (or supplier), expanded by default into one row per PO. A PO row is
@@ -210,8 +211,19 @@ export function PoTimeline({
   // the page), adjusted while rendering, once per landing: expand the group, and move the
   // weeks so the PO's expected and required dates are on the track. The scroll and the
   // light are DOM work after paint (the layout effect below), with no state.
+  //
+  // Before it, the weeks fit the POs (fitWeeks, 2026-11-30): the first time there are rows,
+  // which is each switch to the tab, or once the required dates are in. "Fit" does it again.
+  const [fitted, setFitted] = useState(false);
   const [landed, setLanded] = useState(0);
   const target = focus ? rows.find((r) => r.key === focus.key) : undefined;
+  let win = { weeks, offset };
+  let moved = false;
+  if (!fitted && rows.length) {
+    setFitted(true);
+    win = fitWeeks(allDates(rows), asOf);
+    moved = true;
+  }
   if (focus && target && landed !== focus.seq) {
     setLanded(focus.seq);
     if (collapsed.has(focus.key)) {
@@ -222,11 +234,18 @@ export function PoTimeline({
     const p = focus.po ? target.pos.find((x) => x.row.poNumber === focus.po) : undefined;
     const ds = p ? [p.dates.expected, p.dates.required].filter((d): d is string => !!d).sort() : [];
     if (ds.length) {
-      const first = addDays(thisMonday, offset * 7);
-      const last = addDays(first, weeks * 7 - 1);
+      const first = addDays(thisMonday, win.offset * 7);
+      const last = addDays(first, win.weeks * 7 - 1);
       // Off the track: start a week before the earlier of the two.
-      if (ds[0] < first || ds[ds.length - 1] > last) setOffset(Math.round(daysBetween(thisMonday, mondayOf(ds[0])) / 7) - 1);
+      if (ds[0] < first || ds[ds.length - 1] > last) {
+        win = { ...win, offset: Math.round(daysBetween(thisMonday, mondayOf(ds[0])) / 7) - 1 };
+        moved = true;
+      }
     }
+  }
+  if (moved) {
+    setWeeks(win.weeks);
+    setOffset(win.offset);
   }
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -340,6 +359,8 @@ export function PoTimeline({
   }, [focus, landed, fillHeight]);
 
   const atToday = offset === -pastWeeks(weeks);
+  const fit = fitWeeks(allDates(rows), asOf);
+  const atFit = fit.weeks === weeks && fit.offset === offset;
   const stillToArrive = rows.reduce((s, r) => s + r.pos.reduce((a, p) => a + p.money.notReceived, 0), 0);
   const ctl = `${TOOLBAR_BTN_COMPACT} !h-7 !px-2`;
 
@@ -397,12 +418,28 @@ export function PoTimeline({
           <button type="button" onClick={() => setOffset((o) => o + Math.max(1, Math.floor(weeks / 4)))} title="Later weeks (or drag the timeline to the left)" aria-label="Later weeks" className={`${ctl} ${TOOLBAR_BTN_NEUTRAL}`}>
             ▸
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setWeeks(fit.weeks);
+              setOffset(fit.offset);
+            }}
+            disabled={atFit}
+            title={
+              atFit
+                ? "Already showing every PO shown at its dates (as far as 26 weeks reach)"
+                : "Fit the weeks to the POs shown: from the earliest expected or required date to the latest, today included, up to 26 weeks"
+            }
+            className={`${ctl} ${TOOLBAR_BTN_NEUTRAL} disabled:opacity-50`}
+          >
+            Fit
+          </button>
           <span className="ml-1 tabular-nums text-sdc-gray-400" title="The weeks shown">
             {md(start)} – {md(end)}
           </span>
         </span>
         <span className="flex items-center gap-1" role="group" aria-label="Weeks shown">
-          {[4, 8, 12, 26].map((n) => (
+          {TIMELINE_ZOOMS.map((n) => (
             <button
               key={n}
               type="button"
@@ -698,6 +735,7 @@ export function PoTimeline({
           </KeyGroup>
           <KeyGroup title="Using it" tip="How to move around the timeline">
             <span>Drag sideways to move through the weeks</span>
+            <span>Fit shows every PO at its dates again</span>
             <span>Hover a PO to pick it out</span>
             <span>Click a PO&apos;s row to show its parts, one row each</span>
             <span>Click a circle or PO number to open the PO</span>
@@ -1050,6 +1088,11 @@ function dueText(expected: string | null, today: string): { text: string; cls: s
   if (d < 0) return { text: `${-d}d late`, cls: "font-semibold text-red-700" };
   if (d === 0) return { text: "Due today", cls: "font-semibold text-sdc-navy" };
   return { text: `in ${d}d`, cls: "text-sdc-gray-600" };
+}
+
+/** Every expected and required date on the rows: what Fit fits (fitWeeks). */
+function allDates(rows: TimelineRow[]): (string | null)[] {
+  return rows.flatMap((r) => r.pos.flatMap((p) => [p.dates.expected, p.dates.required]));
 }
 
 /** Weeks before this one that "Today" shows: a third of the weeks on screen, at least one. */

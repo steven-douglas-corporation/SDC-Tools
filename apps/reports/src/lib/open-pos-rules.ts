@@ -353,6 +353,35 @@ export function timelinePoOrder(by: "needed" | "expected", a: PoDates, b: PoDate
   return (by === "needed" ? day(a.required, b.required) : 0) || day(a.expected, b.expected);
 }
 
+/** The timeline's zoom steps, in weeks shown. */
+export const TIMELINE_ZOOMS = [4, 8, 12, 26] as const;
+
+/**
+ * The weeks to show so the timeline's POs sit at their real dates (2026-11-30), not piled in
+ * the Earlier / Later columns: the smallest zoom step that holds today and every date given
+ * (the POs' expected and required dates), with a week of room each side, starting a week
+ * before the earliest. When even the widest can't, the widest, starting as early as it can
+ * while a third of it stays after today (so today isn't under the Key, which opens over the
+ * right of the weeks); what's left over stays in Earlier / Later.
+ * No dates: 12 weeks with today a third of the way in, the timeline's old start.
+ * `offset` is in weeks from the Monday of `asOf`'s week.
+ */
+export function fitWeeks(days: readonly (string | null | undefined)[], asOf: string): { weeks: number; offset: number } {
+  const thisMonday = mondayOf(asOf);
+  const ds = days.filter((d): d is string => !!d);
+  if (!ds.length) return { weeks: 12, offset: -4 };
+  const lo = earliestDay([...ds, asOf])!;
+  const hi = ds.reduce((a, b) => (b > a ? b : a), asOf);
+  const start = addDays(mondayOf(lo), -7);
+  const end = addDays(mondayOf(hi), 7);
+  const need = daysBetween(start, end) / 7 + 1;
+  const startOffset = daysBetween(thisMonday, start) / 7;
+  const fits = TIMELINE_ZOOMS.find((w) => w >= need);
+  if (fits) return { weeks: fits, offset: startOffset };
+  const widest = TIMELINE_ZOOMS[TIMELINE_ZOOMS.length - 1];
+  return { weeks: widest, offset: Math.max(startOffset, -(widest - Math.ceil(widest / 3))) };
+}
+
 export type TimelineSlot = { lane: "late" | "track" | "later" | "none"; pct: number };
 
 /**
