@@ -600,7 +600,7 @@ function OpenPoCard({
       header: "PO #",
       headerTitle: TIP.po,
       // Fits its text. With a Supplier column, that column takes the leftover width; without
-      // one, the leftover is shared evenly by PO #, Received, Expected and Needed (all "auto"),
+      // one, the leftover is shared evenly by PO #, Received, Required and Expected (all "auto"),
       // instead of all of it opening a gap after the PO number.
       width: "auto",
       sortValue: ({ row }) => row.poNumber,
@@ -647,6 +647,19 @@ function OpenPoCard({
         </span>
       ),
     },
+    // Required before Expected (2026-11-30, by request): when the BOM needs it, then when it's
+    // coming, read left to right.
+    {
+      id: "needed",
+      header: "Required",
+      headerTitle:
+        "The BOM's required date for the part in the Expected column. Hover a date to see how Expected compares with it. Sorts most late against it first",
+      align: "right",
+      // Days late (negative when early), so the latest against the BOM can lead.
+      sortValue: ({ dates }) => (dates.outstanding ? gapOf(dates.expected, dates.required).sort : null),
+      render: ({ dates }) =>
+        dates.outstanding ? <RequiredCell expected={dates.expected} required={dates.required} state={requiredState} /> : <span className="text-sdc-gray-400">–</span>,
+    },
     {
       id: "expected",
       header: "Expected",
@@ -671,17 +684,6 @@ function OpenPoCard({
           {dates.revised && <span className="text-sdc-blue"> ↻</span>}
         </span>
       ),
-    },
-    {
-      id: "needed",
-      header: "Required",
-      headerTitle:
-        "The BOM's required date for the part in the Expected column. Hover a date to see how Expected compares with it. Sorts most late against it first",
-      align: "right",
-      // Days late (negative when early), so the latest against the BOM can lead.
-      sortValue: ({ dates }) => (dates.outstanding ? gapOf(dates.expected, dates.required).sort : null),
-      render: ({ dates }) =>
-        dates.outstanding ? <RequiredCell expected={dates.expected} required={dates.required} state={requiredState} /> : <span className="text-sdc-gray-400">–</span>,
     },
     // The amount the POs are ordered by, shown only while they are (by the left column's
     // "Biggest amount first", this header, or the cards' own order when nothing is picked).
