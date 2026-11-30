@@ -1,0 +1,5 @@
+# The staged copy carries SDC's Reports address and Microsoft IDs as install defaults,
+# and the packed extension is built from it. Neither is committed.
+mcp-server/staged/
+*.dxt
+*.mcpb

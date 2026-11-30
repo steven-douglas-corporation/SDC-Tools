@@ -2,9 +2,9 @@
   "dxt_version": "0.1",
   "name": "totaleto-sdc",
   "display_name": "TotalETO SDC Database",
-  "version": "1.1.0",
-  "description": "Read-only MCP server for the TotalETO SDC (production) SQL Server database — active projects, costing, purchase orders, invoicing, and more. Writes are rejected and every query runs in a rolled-back transaction.",
-  "long_description": "Provides pre-built tools for the TotalETO ERP system: list active jobs, compare actuals vs estimates, view section-level costing, check open purchase orders and delivery status, review payment/invoicing schedules, and run custom read-only SQL queries against the SDC production database. The ad-hoc query tool (query_sdc) enforces a single read-only statement, executed inside a transaction that is always rolled back, with a row cap and a sensitive-column blocklist — the same protections used by every other database-access tool in this codebase. Configure your SQL Server connection on install; nothing is hardcoded in the extension itself.",
+  "version": "2.0.0",
+  "description": "Read-only Total ETO data for Claude: projects, specs, costing, purchase orders and receiving. You sign in with your SDC Microsoft account; what you can see follows your SDC Reports role.",
+  "long_description": "Forwards Total ETO questions to the Total ETO service in SDC Reports. The extension holds no database login or password. On first use it opens a browser window to sign you in with your SDC Microsoft account; the service then looks up your SDC Reports role and decides what you may see. Sales price, margin and customer invoicing are limited to the ELT role.",
   "author": { "name": "SDC Automation" },
   "server": {
     "type": "node",
@@ -13,32 +13,30 @@
       "command": "node",
       "args": ["${__dirname}/index.js"],
       "env": {
-        "SQL_HOST": "${user_config.sql_host}",
-        "SQL_PORT": "${user_config.sql_port}",
-        "SQL_DATABASE": "${user_config.sql_database}",
-        "SQL_USER": "${user_config.sql_user}",
-        "SQL_PASSWORD": "${user_config.sql_password}"
+        "SDC_REPORTS_URL": "${user_config.reports_url}",
+        "AZURE_TENANT_ID": "${user_config.azure_tenant_id}",
+        "AZURE_CLIENT_ID": "${user_config.azure_client_id}"
       }
     }
   },
   "user_config": {
-    "sql_host": { "type": "string", "title": "SQL Server host", "description": "Hostname or IP of the TotalETO SQL Server", "default": "SERVER-APP1.stevendouglas.local", "required": true },
-    "sql_port": { "type": "number", "title": "SQL Server port", "description": "SQL Server port (usually 1433)", "default": 1433, "required": true },
-    "sql_database": { "type": "string", "title": "Database name", "description": "The TotalETO database name", "default": "SDC", "required": true },
-    "sql_user": { "type": "string", "title": "SQL login", "description": "A SQL Server login with read (SELECT) access only — today this is the shared TETO_ReadOnly account; per-user Windows Auth is the planned replacement, not yet rolled out.", "default": "TETO_ReadOnly", "required": true },
-    "sql_password": { "type": "string", "title": "SQL login password", "description": "Password for the SQL login above. Stored by Claude Desktop's own secure credential storage, never written to a file in this extension.", "sensitive": true, "required": true }
+    "reports_url": { "type": "string", "title": "SDC Reports address", "description": "Where SDC Reports is served on the SDC network, for example http://<reports-server>:4006. Pre-filled by IT; leave as is.", "required": true },
+    "azure_tenant_id": { "type": "string", "title": "Microsoft tenant ID", "description": "SDC's Microsoft tenant. Pre-filled by IT; leave as is.", "required": true },
+    "azure_client_id": { "type": "string", "title": "Microsoft application ID", "description": "The SDC Tools app registration used for sign-in. Pre-filled by IT; leave as is.", "required": true }
   },
   "tools": [
-    { "name": "query_sdc",                "description": "Run a single read-only SQL SELECT/WITH query against the SDC database. Rejected if it isn't read-only, contains more than one statement, or references a sensitive column. Runs inside a transaction that is always rolled back, and results are row-capped." },
-    { "name": "get_unpaid_amounts",       "description": "Get purchase orders not yet fully invoiced — money still owed to suppliers" },
-    { "name": "list_active_projects",     "description": "List all active (Sold) projects with customer, delivery, and team" },
-    { "name": "get_project_costing",      "description": "Actuals vs estimates — hours, labour cost, materials, margin" },
-    { "name": "get_project_specs",        "description": "All sections/machines on a job with engineer, dates, and billing status" },
-    { "name": "get_payment_schedule",     "description": "Invoicing and payment schedule — invoiced vs outstanding per job" },
-    { "name": "get_open_purchase_orders", "description": "Open POs with qty ordered vs received, date required, and outstanding value" },
-    { "name": "get_receiver_log",         "description": "Recent material receipts — what arrived, when, from which supplier" },
-    { "name": "get_spec_costing",         "description": "Actual costs broken down by section — labour, materials, margin" }
+    { "name": "list_active_projects",     "description": "Projects with customer, delivery date and team" },
+    { "name": "get_project_costing",      "description": "Actuals vs estimates: hours, labor and material cost (sales price and margin for ELT only)" },
+    { "name": "get_project_specs",        "description": "Specs on a project with engineer, dates and percent complete" },
+    { "name": "get_spec_costing",         "description": "Actual cost by spec: labor and materials (margin for ELT only)" },
+    { "name": "get_payment_schedule",     "description": "Customer invoicing and payment schedule (ELT only)" },
+    { "name": "get_open_purchase_orders", "description": "Open POs with quantity ordered vs received and date required" },
+    { "name": "get_receiver_log",         "description": "Recent material receipts" },
+    { "name": "get_unpaid_amounts",       "description": "Purchase orders not yet fully invoiced by the supplier" },
+    { "name": "query_sdc",                "description": "One read-only SQL query (not available to every role)" },
+    { "name": "total_eto_access",         "description": "Who is signed in and what they may see" }
   ],
-  "keywords": ["totaleto", "erp", "manufacturing", "sql-server", "purchasing", "costing"],
+  "tools_generated": true,
+  "keywords": ["totaleto", "erp", "manufacturing", "purchasing", "costing"],
   "license": "UNLICENSED"
 }
