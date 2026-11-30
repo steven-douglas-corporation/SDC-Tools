@@ -23,6 +23,7 @@ import { ScrollIntoView } from "@/components/ScrollIntoView";
 import { requirePagePermission } from "@/lib/require-permission";
 import { restrictedSectionPermission, RESTRICTED_SECTION_CODES } from "@/lib/sections";
 import { hasPermission } from "@/lib/permissions";
+import { openPosHref } from "@/lib/open-pos-url";
 import { cookies } from "next/headers";
 import { JOB_HOURS_SELECTION_COOKIE, parseSelectionCookie } from "@/lib/job-hours-selection";
 
@@ -347,6 +348,19 @@ export async function JobHoursView({ params }: { params: { jobs?: string; job?: 
             <p className="mb-3 font-heading text-lg font-bold tracking-tight text-sdc-navy">Procurement</p>
             <p className="mb-4 text-sm text-sdc-gray-600">
               Assembly readiness and the full parts buy-list — assemblies, parts, PO status, suppliers and material cost, pulled live from Total ETO.
+              {/* Into Open POs' Timeline, landed on this job (2026-11-30), for roles that can open it. */}
+              {singleJobId && hasPermission(role, "open-pos:view") && (
+                <>
+                  {" "}
+                  <a
+                    href={openPosHref({ view: "timeline", job: singleJobId })}
+                    title="Open POs' Timeline, scrolled to this job: when each PO is expected against when the BOM needs it"
+                    className="font-semibold text-sdc-blue hover:underline"
+                  >
+                    See its POs on the Open POs timeline
+                  </a>
+                </>
+              )}
             </p>
             {!singleJobId ? (
               <EmptyState title="Select a single job" message="Procurement is per job — pick one job above to see its assemblies and parts list." />

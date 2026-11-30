@@ -274,16 +274,39 @@ export function UpcomingRowsTable({ rows, push, showJobColumn }: { rows: Upcomin
 
 // ── Missing / Past Due / Due≤7d / On Order (job-scoped) ──────────────────────
 
-export function PartsDrillView({ job, filter, push }: { job: JobSnapshotRow; filter: "missing" | "pastDue" | "dueSoon" | "onOrder"; push: (f: DrillFrame) => void }) {
+export function PartsDrillView({
+  job,
+  filter,
+  push,
+  timelineHref,
+}: {
+  job: JobSnapshotRow;
+  filter: "missing" | "pastDue" | "dueSoon" | "onOrder";
+  push: (f: DrillFrame) => void;
+  /** Open POs' Timeline landed on this job (2026-11-30); absent when the role can't open it. */
+  timelineHref?: string;
+}) {
   // Called unconditionally, before the early return below, per the Rules of
   // Hooks -- unused by the missing/pastDue branch, but still one frozen
   // value for the component's lifetime rather than a fresh Date.now() read
   // on every render.
   const now = useStableNow();
+  const timelineLink = timelineHref && (
+    <p className="mb-3 text-note">
+      <a
+        href={timelineHref}
+        title="Open POs' Timeline, scrolled to this job: when each PO is expected against when the BOM needs it"
+        className="font-semibold text-sdc-blue hover:underline"
+      >
+        See this job&apos;s POs on the Open POs timeline
+      </a>
+    </p>
+  );
   if (filter === "missing" || filter === "pastDue") {
     const rows = job.detail.blockers.filter((b) => (filter === "missing" ? b.reason === "no_po" : b.reason === "past_due" || b.reason === "supplier_delay"));
     return (
       <div className="p-4">
+        {timelineLink}
         <BlockerRowsTable rows={rows} push={push} showJobColumn={false} />
       </div>
     );
@@ -296,6 +319,7 @@ export function PartsDrillView({ job, filter, push }: { job: JobSnapshotRow; fil
   });
   return (
     <div className="p-4">
+      {timelineLink}
       <UpcomingRowsTable rows={rows} push={push} showJobColumn={false} />
     </div>
   );

@@ -4,6 +4,7 @@ import { getBuildReadinessData, triggerBuildReadinessRefresh } from "@/lib/build
 import { listBuildReadinessViews } from "@/lib/build-readiness-views-actions";
 import { BuildReadinessDashboard } from "@/components/build-readiness/BuildReadinessDashboard";
 import { requirePagePermission } from "@/lib/require-permission";
+import { hasPermission } from "@/lib/permissions";
 
 // "Build Readiness" — cross-project view of what can actually be built right
 // now, across every active billable job, backed by the exact same
@@ -18,7 +19,9 @@ import { requirePagePermission } from "@/lib/require-permission";
 // client then polls for progress. This starts it BEFORE the first paint so a
 // cold cache doesn't wait an extra client round-trip to begin.
 export async function BuildReadinessView() {
-  await requirePagePermission("build-readiness:view");
+  const session = await requirePagePermission("build-readiness:view");
+  // A project's parts drill links into Open POs' Timeline (2026-11-30), for roles that can open it.
+  const openPosTimeline = hasPermission(session.user.role, "open-pos:view");
   await triggerBuildReadinessRefresh(false);
   const [data, views] = await Promise.all([getBuildReadinessData(), listBuildReadinessViews()]);
 
@@ -33,7 +36,7 @@ export async function BuildReadinessView() {
         <p className="-mt-2 text-note text-sdc-gray-400">
           What can be built right now, what&apos;s blocked and why, and what upcoming deliveries unlock next — across every active billable project.
         </p>
-        <BuildReadinessDashboard initialData={data} initialViews={views} />
+        <BuildReadinessDashboard initialData={data} initialViews={views} openPosTimeline={openPosTimeline} />
       </div>
     </div>
   );
