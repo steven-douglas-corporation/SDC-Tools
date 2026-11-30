@@ -1,4 +1,4 @@
-# ADR 0007 — MySQL for app databases, PostgreSQL for the data warehouse
+# ADR 0008 — MySQL for app databases, PostgreSQL for the data warehouse
 
 **Status:** Accepted, 2026-11-24
 
