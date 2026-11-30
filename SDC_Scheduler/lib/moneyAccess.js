@@ -74,7 +74,10 @@ function hideMoney(rows) {
 }
 
 // Total ETO costing (routes/eto.js): sales price, both margins and every cost
-// figure go. Hours are not money and stay.
+// figure go. Hours are not money and stay. money_hidden tells the page the
+// figures were withheld, so it says so instead of showing "no costing".
+// test/moneyHide.test.js fails if a new money column is added to the costing
+// query without being listed here.
 const COSTING_MONEY_KEYS = [
   'SalesPrice', 'BudgetMargin', 'ActualMargin',
   'EstEngLabor', 'ActEngLabor', 'EstMfgLabor', 'ActMfgLabor',
@@ -83,32 +86,47 @@ const COSTING_MONEY_KEYS = [
 function hideCosting(c) {
   if (!c) return c;
   COSTING_MONEY_KEYS.forEach(k => { if (k in c) c[k] = null; });
+  c.money_hidden = true;
   return c;
 }
 
 // Service Log (routes/service.js): the PO value on a request, the amount on a
-// quote, and the dollar figures the history lines quote back.
+// quote, and the dollar figures the history lines quote back. money_hidden
+// lets the page lock those fields and say why, instead of letting someone type
+// a value the server will ignore.
 function hideServiceRequest(rows) {
   (Array.isArray(rows) ? rows : [rows]).forEach(r => {
     if (!r) return;
     if ('po_amount' in r) r.po_amount = null;
     if ('quote_amount' in r) r.quote_amount = null;
+    r.money_hidden = true;
   });
   return rows;
 }
 function hideServiceQuote(rows) {
-  (Array.isArray(rows) ? rows : [rows]).forEach(q => { if (q && 'amount' in q) q.amount = null; });
+  (Array.isArray(rows) ? rows : [rows]).forEach(q => {
+    if (!q) return;
+    if ('amount' in q) q.amount = null;
+    q.money_hidden = true;
+  });
   return rows;
 }
-// History lines are text ("PO value: "$172,000" → "$180,000"", "Quote Q-1 ($4,200)").
+// History lines are text. Only the two money parts are masked — the PO value
+// and the quote value in an "old → new" pair, and the "($4,200)" after a quote
+// number — so a dollar figure in ordinary text (service details) is left alone.
+//   Updated PO value: "$172,000" → "$180,000"   →   PO value: (withheld) → (withheld)
+//   Quote Q-1 ($4,200) logged                    →   Quote Q-1 logged
 function hideServiceHistory(rows) {
   (Array.isArray(rows) ? rows : [rows]).forEach(h => {
-    if (h && typeof h.detail === 'string') h.detail = h.detail.replace(/\$\s?[\d,]+(?:\.\d+)?/g, () => '$•••');
+    if (!h || typeof h.detail !== 'string') return;
+    h.detail = h.detail
+      .replace(/((?:PO value|value): )("[^"]*"|\(empty\)) → ("[^"]*"|\(empty\))/g, '$1(withheld) → (withheld)')
+      .replace(/(\bQuote [^(;]*?) \(\$[\d,]+(?:\.\d+)?\)/g, '$1');
   });
   return rows;
 }
 
 module.exports = {
   canSeeMoney, hideMoney, forgetMoneyAccess,
-  hideCosting, hideServiceRequest, hideServiceQuote, hideServiceHistory,
+  COSTING_MONEY_KEYS, hideCosting, hideServiceRequest, hideServiceQuote, hideServiceHistory,
 };

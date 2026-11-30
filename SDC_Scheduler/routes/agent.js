@@ -1,5 +1,6 @@
 'use strict';
 const { Router } = require('express');
+const { canSeeMoney } = require('../lib/moneyAccess');
 
 module.exports = function createRouter(deps) {
   const { pool, requireRole, agent, etoDb } = deps;
@@ -15,7 +16,7 @@ module.exports = function createRouter(deps) {
     const context = req.body && req.body.context ? String(req.body.context) : '';
     const history = (req.body && Array.isArray(req.body.history)) ? req.body.history : [];
     if (!question.trim()) return res.status(400).json({ error: 'question required' });
-    try { res.json(await agent.ask({ pool, etoDb, question, context, history })); }
+    try { res.json(await agent.ask({ pool, etoDb, question, context, history, seesMoney: await canSeeMoney(req, pool) })); }
     catch (e) { console.error('[agent] ask failed:', e.message); res.status(503).json({ error: e.message }); }
   });
 
@@ -54,7 +55,8 @@ module.exports = function createRouter(deps) {
     let aborted = false;
     req.on('close', () => { aborted = true; });
     try {
-      await agent.askStream({ pool, etoDb, question, context, history, onEvent: (ev) => { if (!aborted) send(ev); } });
+      const seesMoney = await canSeeMoney(req, pool);
+      await agent.askStream({ pool, etoDb, question, context, history, seesMoney, onEvent: (ev) => { if (!aborted) send(ev); } });
     } catch (e) {
       send({ type: 'error', error: e.message });
     } finally {

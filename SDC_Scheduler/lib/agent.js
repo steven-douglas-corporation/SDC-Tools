@@ -87,6 +87,29 @@ function assertReadOnly(sql) {
   if (m) throw new Error(`Query references a sensitive column ("${m[0]}") — blocked.`);
   return s;
 }
+// Dollars the assistant must not hand to a non-ELT account: the Scheduler
+// columns that hold a price or a PO / quote / milestone amount, and the two
+// tables that exist for them. A bare "SELECT *" on the tables that carry them
+// is refused too, since it would pull them in without naming them.
+// (Vendor PO prices and the Total ETO part-cost tool are a separate decision.)
+const MONEY_IDENT = /\b(contract_value|po_amount|quote_amount|amount|project_financials|service_quotes)\b/i;
+const MONEY_COLUMNS = ['contract_value', 'po_amount', 'quote_amount', 'amount'];
+function assertNoMoney(sql) {
+  const s = String(sql || '');
+  const m = s.match(MONEY_IDENT);
+  if (m) throw new Error(`Sales price, PO and quote amounts are ELT-only — ("${m[0]}") is not available to your account.`);
+  const noCounts = s.replace(/count\s*\(\s*\*\s*\)/gi, '');
+  if (/\*/.test(noCounts) && /\b(projects|service_requests)\b/i.test(noCounts)) {
+    throw new Error('SELECT * on projects or service_requests is not available to your account (it includes sales price and PO amounts). Name the columns you need.');
+  }
+  return s;
+}
+// Belt and braces: whatever the query was, money keys never leave in a row.
+function stripMoneyKeys(result) {
+  const clean = (r) => { if (r && typeof r === 'object') MONEY_COLUMNS.forEach(k => { if (k in r) delete r[k]; }); return r; };
+  if (result && Array.isArray(result.rows)) result.rows.forEach(clean);
+  return result;
+}
 async function runReadOnly(pool, sql) {
   const conn = await pool.getConnection();
   try {
@@ -131,7 +154,8 @@ async function findProject(pool, query) {
   return { query, jobNumber: num, matchCount: matches.length, matches };
 }
 
-async function execTool(name, args, pool, etoDb) {
+// seesMoney is false unless the caller proved the account is ELT — fail closed.
+async function execTool(name, args, pool, etoDb, seesMoney = false) {
   args = args || {};
   switch (name) {
     case 'find_project':
@@ -147,8 +171,12 @@ async function execTool(name, args, pool, etoDb) {
         return cols.length ? { table: args.table, columns: cols } : { error: `Table "${args.table}" not found.` };
       } finally { try { await conn.query('ROLLBACK'); } catch (_) {} conn.release(); }
     }
-    case 'run_select':
-      return runReadOnly(pool, assertReadOnly(args.sql));
+    case 'run_select': {
+      const sql = assertReadOnly(args.sql);
+      if (!seesMoney) assertNoMoney(sql);
+      const out = await runReadOnly(pool, sql);
+      return seesMoney ? out : stripMoneyKeys(out);
+    }
     case 'eto_readiness':
       if (!etoDb || !etoDb.CONFIGURED) return { error: 'Total ETO is not configured on this server.' };
       return etoReadinessSummary(etoDb, parseInt(args.job, 10));
@@ -212,7 +240,7 @@ function _buildMessages(history, context, question) {
  * Returns { answer, tools, history, usage }. `history` is the updated array
  * the client should send next turn for continuity.
  */
-async function ask({ pool, etoDb, question, context, history }) {
+async function ask({ pool, etoDb, question, context, history, seesMoney = false }) {
   if (!question || !String(question).trim()) throw new Error('Ask a question.');
   const client = _getClient();
   const messages = _buildMessages(history, context, question);
@@ -239,7 +267,7 @@ async function ask({ pool, etoDb, question, context, history }) {
     const toolResults = [];
     for (const tu of toolUses) {
       let result;
-      try { result = await execTool(tu.name, tu.input || {}, pool, etoDb); }
+      try { result = await execTool(tu.name, tu.input || {}, pool, etoDb, seesMoney); }
       catch (e) { result = { error: e.message }; }
       toolLog.push({ name: tu.name, args: tu.input || {}, ok: !(result && result.error) });
       toolResults.push({
@@ -282,7 +310,7 @@ function _sumUsage(a, b) {
  *   onEvent({type:'done', tools, usage, history})
  *   onEvent({type:'error', error})
  */
-async function askStream({ pool, etoDb, question, context, history, onEvent }) {
+async function askStream({ pool, etoDb, question, context, history, onEvent, seesMoney = false }) {
   if (!question || !String(question).trim()) { onEvent({ type: 'error', error: 'Ask a question.' }); return; }
   let client;
   try { client = _getClient(); }
@@ -311,7 +339,7 @@ async function askStream({ pool, etoDb, question, context, history, onEvent }) {
       for (const tu of toolUses) {
         onEvent({ type: 'tool_start', name: tu.name, args: tu.input || {} });
         let result;
-        try { result = await execTool(tu.name, tu.input || {}, pool, etoDb); }
+        try { result = await execTool(tu.name, tu.input || {}, pool, etoDb, seesMoney); }
         catch (e) { result = { error: e.message }; }
         toolLog.push({ name: tu.name, args: tu.input || {}, ok: !(result && result.error) });
         onEvent({ type: 'tool_done', name: tu.name, ok: !(result && result.error) });
@@ -365,4 +393,4 @@ async function extractBudgetImage({ image, mediaType } = {}) {
   return { budget };
 }
 
-module.exports = { ask, askStream, status, MODEL, extractBudgetImage };
+module.exports = { assertNoMoney, stripMoneyKeys, ask, askStream, status, MODEL, extractBudgetImage };
