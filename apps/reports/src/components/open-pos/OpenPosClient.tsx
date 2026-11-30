@@ -30,6 +30,8 @@ import {
   type OpenPosResult,
 } from "@/lib/open-pos-rules";
 import { DataTable, type DataTableColumn } from "@/components/ui/DataTable";
+import { usePaneUrl } from "@/components/PaneUrlProvider";
+import { openPosViewParams, type OpenPosFocus, type OpenPosView } from "@/lib/open-pos-url";
 import {
   ADV_OPTIONS,
   advActive,
@@ -69,7 +71,7 @@ type TileId = "all" | "after" | MetricId;
 // Sorting belongs to the view it sorts and sits in that view's own bar.
 type Mode = "open" | "here";
 type FilterMode = "basic" | "advanced";
-type View = "cards" | "timeline" | "table";
+type View = OpenPosView;
 type GroupBy = "projects" | "suppliers";
 type CardSort = "next" | "amount" | "name";
 
@@ -830,7 +832,16 @@ function CheckList({
   );
 }
 
-export function OpenPosClient({ data, schedulerVendorPosUrl }: { data: OpenPosResult; schedulerVendorPosUrl?: string }) {
+export function OpenPosClient({
+  data,
+  schedulerVendorPosUrl,
+  initial,
+}: {
+  data: OpenPosResult;
+  schedulerVendorPosUrl?: string;
+  /** From the URL (lib/open-pos-url.ts): the view to open on, and what to land on. */
+  initial?: { view: View; focus: OpenPosFocus | null };
+}) {
   // Basic: one pick, by what the POs still owe or "Here" (POs with parts that have arrived,
   // closed ones included: parts on the shelf whether or not the PO is done). Advanced: checkboxes
   // by category (open-pos-filters.ts), over open POs only, as the page's name says. Each keeps its own picks; only the one showing applies. (2026-11-16: Open /
@@ -840,7 +851,15 @@ export function OpenPosClient({ data, schedulerVendorPosUrl }: { data: OpenPosRe
   const [timelineTile, setTimelineTile] = useState<TileId>(DEFAULT_TIMELINE_TILE);
   const [filterMode, setFilterMode] = useState<FilterMode>("basic");
   const [adv, setAdv] = useState<AdvFilters>(NO_ADV_FILTERS);
-  const [view, setView] = useState<View>("cards");
+  const [view, setViewState] = useState<View>(initial?.view ?? "cards");
+  // The view goes into the URL as it changes (no navigation), so a reload or a shared link
+  // comes back to it. Writing only `view` drops a landing's job / supplier / po: they were a
+  // one-time jump.
+  const url = usePaneUrl();
+  const setView = (v: View) => {
+    setViewState(v);
+    url.replaceState(openPosViewParams(v));
+  };
   // The Basic pick that applies: the Timeline's on the timeline, else Cards' and Table's.
   const basicTile: TileId | "here" = view === "timeline" ? timelineTile : tile;
   // "here": Basic's Here pick, which lists the Here POs (Cards and Table only; amounts are value received).
