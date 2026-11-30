@@ -73,4 +73,42 @@ function hideMoney(rows) {
   return rows;
 }
 
-module.exports = { canSeeMoney, hideMoney, forgetMoneyAccess };
+// Total ETO costing (routes/eto.js): sales price, both margins and every cost
+// figure go. Hours are not money and stay.
+const COSTING_MONEY_KEYS = [
+  'SalesPrice', 'BudgetMargin', 'ActualMargin',
+  'EstEngLabor', 'ActEngLabor', 'EstMfgLabor', 'ActMfgLabor',
+  'EstMaterials', 'ActMaterials', 'TotalEstimate', 'TotalActualCost',
+];
+function hideCosting(c) {
+  if (!c) return c;
+  COSTING_MONEY_KEYS.forEach(k => { if (k in c) c[k] = null; });
+  return c;
+}
+
+// Service Log (routes/service.js): the PO value on a request, the amount on a
+// quote, and the dollar figures the history lines quote back.
+function hideServiceRequest(rows) {
+  (Array.isArray(rows) ? rows : [rows]).forEach(r => {
+    if (!r) return;
+    if ('po_amount' in r) r.po_amount = null;
+    if ('quote_amount' in r) r.quote_amount = null;
+  });
+  return rows;
+}
+function hideServiceQuote(rows) {
+  (Array.isArray(rows) ? rows : [rows]).forEach(q => { if (q && 'amount' in q) q.amount = null; });
+  return rows;
+}
+// History lines are text ("PO value: "$172,000" → "$180,000"", "Quote Q-1 ($4,200)").
+function hideServiceHistory(rows) {
+  (Array.isArray(rows) ? rows : [rows]).forEach(h => {
+    if (h && typeof h.detail === 'string') h.detail = h.detail.replace(/\$\s?[\d,]+(?:\.\d+)?/g, () => '$•••');
+  });
+  return rows;
+}
+
+module.exports = {
+  canSeeMoney, hideMoney, forgetMoneyAccess,
+  hideCosting, hideServiceRequest, hideServiceQuote, hideServiceHistory,
+};

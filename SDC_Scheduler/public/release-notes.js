@@ -4,6 +4,20 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.41',
+    date: '2026-11-30',
+    notes: [
+      'Sales price, margin, cost and PO dollars are ELT-only everywhere, not just the Invoicing grid.',
+      '',
+      'TOTAL ETO ACTUALS (PROJECT QUOTE VS SCHEDULE):',
+      '   ▸ Materials, total cost and margin in the "Total ETO actuals" strip show only for the ELT. Everyone else still sees engineering and manufacturing hours. The sales price and margins are also no longer sent to anyone else.',
+      '',
+      'SERVICE LOG:',
+      '   ▸ The PO value on a request, the quote amount in the log, the amount on each quote and the dollar figures in a request’s history show only for the ELT. Everyone else sees them blank.',
+      '   ▸ A person who cannot see a PO value or quote amount cannot change it either, so saving a request or quote never wipes a stored amount.',
+    ],
+  },
+  {
     version: '13.40',
     date: '2026-11-30',
     notes: [
