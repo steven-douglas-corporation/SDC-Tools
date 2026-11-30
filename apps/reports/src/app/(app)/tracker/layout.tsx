@@ -4,6 +4,8 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { requirePagePermission } from "@/lib/require-permission";
 import { trackerConfigured, trackerDb } from "@/modules/tracker/db";
 import { getSchemaStatus, schemaBehindDetail } from "@/modules/tracker/service/schema-status";
+import { assistantConfigured } from "@/modules/tracker/assistant/chat";
+import { Assistant } from "@/modules/tracker/components/Assistant";
 
 // Wraps every tracker page. Its one job: when the app has been deployed ahead of its database,
 // say so here instead of letting each page fail on whichever column it happens to need. The
@@ -14,7 +16,16 @@ export default async function TrackerLayout({ children }: { children: React.Reac
   await requirePagePermission("tracker:view");
 
   const status = await getSchemaStatus(trackerDb);
-  if (status.current) return children;
+  // Healthy: render the pages, and the read-only assistant when the app has an Anthropic key.
+  // The panel is self-contained, so when the assistant becomes app-wide it moves to the app layout.
+  if (status.current) {
+    return (
+      <>
+        {children}
+        {assistantConfigured() && <Assistant />}
+      </>
+    );
+  }
 
   return (
     <div className={PAGE_SHELL}>
