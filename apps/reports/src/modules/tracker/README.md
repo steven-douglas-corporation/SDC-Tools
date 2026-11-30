@@ -80,6 +80,9 @@ read what that person could read on the screens. The Anthropic key lives in `ANT
 the server and nothing confidential leaves the process. Without the key the panel does not appear.
 Built self-contained so it can become a whole-app panel later by moving to the app layout.
 
+For local development the key is the shared dev key in Azure Key Vault: `npm run dev:secrets` pulls
+it into `.env` (see [docs/DEV-ASSISTANT-KEY.md](../../../../../docs/DEV-ASSISTANT-KEY.md)).
+
 ## Rules worth knowing before changing anything
 
 - All effort is in hours of project work. "1 Day" is 6 hours, the global project day.
