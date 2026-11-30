@@ -12,7 +12,7 @@ Five of these six ports were **not renumbered** as part of the 2026-08 monorepo 
 |-----:|-----|-------------|--------------|-------|
 | 4001 | Assemblies Library | `sdc-assemblies` | `GET /health` | |
 | 4002 | Build Readiness Report | `sdc-readiness` | `GET /health` | |
-| 4003 | SDC Scheduler | `sdc-scheduler` | `GET /health` | Own git repo, external collaborator (Dan) |
+| 4003 | SDC Scheduler | `sdc-scheduler` | `GET /health` | External collaborator (Dan); tracked here since ADR 0007 |
 | 4004 | State Logic Builder | `sdc-statelogic` | `GET /health` | |
 | 4005 | SDC Calendar | `sdc-calendar` | `GET /api/health` | |
 | 4006 | SDC Reports (ETC Planner) | `sdc-reports` | `GET /api/health` | Own git repo (`sdc-sheets`), separate Next.js deploy. Renumbered from 3010 — see above. |
@@ -26,11 +26,11 @@ The Electron shell itself is a desktop client, not a server — it has no produc
 | Port | Purpose | Owner |
 |-----:|---------|-------|
 | 4100 | Read-only MCP database server | `SDC_Scheduler/mcp/sdc-db-server.mjs` |
-| 4013 | Manual trigger — `POST /trigger` re-checks SDC Scheduler's external repo immediately | `SDC_Scheduler/scripts/server-auto-update.js` (runs inside `sdc-updater-hub`) |
+| 4013 | Retired (ADR 0007) — was the Scheduler's own updater trigger; nothing listens. The desktop shell's "update" action for the Scheduler still targets it and fails | — |
 | 4014 | Manual trigger — `POST /trigger` re-checks State Logic Builder's external repo immediately | `apps/state-logic/scripts/server-auto-update.js` (runs inside `sdc-updater-hub`) |
 | 4015 | Desktop shell update feed — read-only HTTP for `latest.yml`, the installer and its blockmap; **open this port to the LAN** in Windows Firewall | `scripts/sdc-shell-feed.js` (runs inside `sdc-updater-hub`) |
 
-All four updaters (monorepo, Build Readiness, Scheduler, State Logic) run inside one PM2 process, `sdc-updater-hub` — see [DEPLOYMENT.md](../ARCHITECTURE.md#auto-update-pipeline) for what each one watches and how often.
+Two updaters (the monorepo one, which also deploys the Scheduler, and State Logic) run inside one PM2 process, `sdc-updater-hub` — see [DEPLOYMENT.md](../ARCHITECTURE.md#auto-update-pipeline) for what each one watches and how often.
 
 ## Reserved
 
