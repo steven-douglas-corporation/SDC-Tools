@@ -17,7 +17,10 @@ import { fmtDate } from "@/lib/po-detail";
 import { hasInvoiceBalance } from "@/lib/left-to-invoice";
 import {
   addCounts,
+  earliestDay,
   isChargeLine,
+  timelineGroupOrder,
+  type TimelineGroupSort,
   lastReceived,
   lineCounts,
   lineState,
@@ -427,6 +430,8 @@ function PoParts({ po, today, requiredByLine }: { po: CardPo; today: string; req
 // Labels and hover text depend on what the cards are and the Money pick: sortLabel / sortTip.
 // "name" (Job number / Supplier A–Z) is first and the default (2026-11-18, by request).
 const SORTS: { id: CardSort }[] = [{ id: "name" }, { id: "next" }, { id: "amount" }];
+// The Timeline's own (2026-11-30): Needed soonest first and its default, then the cards' three.
+const TIMELINE_SORTS: TimelineGroupSort[] = ["needed", "name", "next", "amount"];
 type CardOrderable = { totals: Record<MetricId, number>; next: string | null };
 const byDay = (a: string | null, b: string | null) => (a ?? "9999").localeCompare(b ?? "9999");
 
@@ -912,6 +917,9 @@ export function OpenPosClient({
     if (c) focusOn(c.kind === "projects" ? { job: c.key } : { supplier: c.key });
   };
   const [sort, setSort] = useState<CardSort>("name");
+  // The Timeline's own group order (2026-11-30): Needed soonest first, so what the build needs
+  // next is on top. Cards keep theirs (Job number, by request 2026-11-18).
+  const [timelineSort, setTimelineSort] = useState<TimelineGroupSort>("needed");
   // One PO order for every card: clicking a column header in any card sorts them all.
   const [poSort, setPoSort] = useState<ListCardSort | null>(DEFAULT_PO_SORT);
   // Card size (Cards view), this browser's own: lib/open-pos-card-size.ts.
@@ -1087,7 +1095,8 @@ export function OpenPosClient({
   const timelineRows = useMemo((): TimelineRow[] => {
     const sub = (pos: TimelinePo[]) => {
       const late = pos.filter((p) => p.dates.expected && p.dates.expected < data.asOf).length;
-      return `${pos.length} ${pos.length === 1 ? "PO" : "POs"} to arrive${late ? ` · ${late} late` : ""}`;
+      const pastNeeded = pos.filter((p) => datesArriveAfter(p.dates)).length;
+      return `${pos.length} ${pos.length === 1 ? "PO" : "POs"} to arrive${late ? ` · ${late} late` : ""}${pastNeeded ? ` · ${pastNeeded} past needed` : ""}`;
     };
     const rows: TimelineRow[] =
       groupBy === "projects"
@@ -1125,8 +1134,20 @@ export function OpenPosClient({
               .filter((x) => (onlyAfter ? datesArriveAfter(x.dates) : x.dates.outstanding));
             return { key: s.name, label: s.name, sublabel: sub(pos), title: s.name, pos };
           });
-    return rows.filter((r) => r.pos.length > 0);
-  }, [groupBy, projects, suppliers, data.asOf, receivedByLine, onlyAfter]);
+    // In the Timeline's own order (timelineSort), not the cards'. Its amount is the value still
+    // to arrive, as its bar and rows show, whatever the cards' Money pick.
+    const facts = (r: TimelineRow) => ({
+      name: r.key,
+      needed: earliestDay(r.pos.map((p) => p.dates.required)),
+      next: earliestDay(r.pos.map((p) => p.dates.expected)),
+      amount: r.pos.reduce((s, p) => s + p.money.notReceived, 0),
+    });
+    return rows
+      .filter((r) => r.pos.length > 0)
+      .map((r) => ({ r, f: facts(r) }))
+      .sort((a, b) => timelineGroupOrder(timelineSort, a.f, b.f))
+      .map((x) => x.r);
+  }, [groupBy, projects, suppliers, data.asOf, receivedByLine, onlyAfter, timelineSort]);
 
   // ── Landing on the Timeline (2026-11-30) ─────────────────────────────────────────────
   // The focused group by the current grouping. When the Timeline's pick leaves it out (job
@@ -1189,10 +1210,20 @@ export function OpenPosClient({
   // The amount the "Biggest amount first" choices sort by: the Money pick (Open), or the value
   // that has arrived (Here).
   const amountName = mode === "here" ? "value here (received, at PO price)" : `${cur.short.toLowerCase()}, the amount picked under Money`;
-  const sortLabel = (id: CardSort) =>
-    id === "next" ? "Most overdue first" : id === "amount" ? "Biggest amount first" : groupBy === "projects" ? "Job number" : "Supplier A–Z";
-  const sortTip = (id: CardSort) =>
-    id === "next"
+  const sortLabel = (id: TimelineGroupSort) =>
+    id === "needed"
+      ? "Needed soonest"
+      : id === "next"
+        ? "Most overdue first"
+        : id === "amount"
+          ? "Biggest amount first"
+          : groupBy === "projects"
+            ? "Job number"
+            : "Supplier A–Z";
+  const sortTip = (id: TimelineGroupSort) =>
+    id === "needed"
+      ? "The groups whose earliest BOM required date, among their POs still to arrive, comes soonest go first: what the build needs next. Inside each, the PO needed soonest first. Groups with no required date go last"
+      : id === "next"
       ? `The ${things} whose oldest undelivered line was due longest ago come first, then those with the soonest delivery still to come. Those with everything here go last`
       : id === "amount"
         ? `Largest ${amountName} first`
@@ -1285,6 +1316,7 @@ export function OpenPosClient({
       requiredState={required.state}
       focus={focus && focusKey ? { key: focusKey, po: focus.po, seq: focus.seq } : null}
       notice={focusNotice}
+      poOrder={timelineSort === "needed" ? "needed" : "expected"}
       subgroups={groupBy === "projects" && bySupplier}
       requiredByLine={required.byLine}
       receivedByLine={receivedByLine}
@@ -1454,12 +1486,21 @@ export function OpenPosClient({
               title={shownView === "timeline" ? "Order groups" : "Order cards"}
               tip={`Which ${shownView === "timeline" ? "timeline group" : "card"} comes first`}
             >
-              <OptionList
-                label={shownView === "timeline" ? "Order groups" : "Order cards"}
-                value={sort}
-                onChange={setSort}
-                options={SORTS.map((s) => ({ value: s.id, label: sortLabel(s.id), title: sortTip(s.id) }))}
-              />
+              {shownView === "timeline" ? (
+                <OptionList
+                  label="Order groups"
+                  value={timelineSort}
+                  onChange={setTimelineSort}
+                  options={TIMELINE_SORTS.map((id) => ({ value: id, label: sortLabel(id), title: sortTip(id) }))}
+                />
+              ) : (
+                <OptionList
+                  label="Order cards"
+                  value={sort}
+                  onChange={setSort}
+                  options={SORTS.map((s) => ({ value: s.id, label: sortLabel(s.id), title: sortTip(s.id) }))}
+                />
+              )}
             </SideGroup>
           )}
 

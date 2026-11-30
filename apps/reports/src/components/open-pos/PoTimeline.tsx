@@ -4,7 +4,7 @@ import { Fragment, useLayoutEffect, useRef, useState, type CSSProperties, type M
 import { card, TOOLBAR_BTN_ACTIVE, TOOLBAR_BTN_COMPACT, TOOLBAR_BTN_NEUTRAL } from "@/components/ui/classnames";
 import { usd, usdExact } from "@/components/ui/format";
 import { fmtDate } from "@/lib/po-detail";
-import { addDays, daysBetween, isChargeLine, lineState, mondayOf, stackLines, timelineSlot, vsRequired, type OpenPoLine, type OpenPoMoney, type OpenPoRow, type PoDates, type TimelineSlot } from "@/lib/open-pos-rules";
+import { addDays, daysBetween, isChargeLine, lineState, mondayOf, stackLines, timelinePoOrder, timelineSlot, vsRequired, type OpenPoLine, type OpenPoMoney, type OpenPoRow, type PoDates, type TimelineSlot } from "@/lib/open-pos-rules";
 
 // ── Open POs timeline: when each PO is expected, against when the BOM needs it ─────────────
 //
@@ -148,7 +148,10 @@ export function PoTimeline({
   receivedByLine,
   focus = null,
   notice,
+  poOrder = "expected",
 }: {
+  /** The POs inside each group: soonest required first ("needed"), or soonest expected. */
+  poOrder?: "needed" | "expected";
   /**
    * Where to land (2026-11-30): a group by its row key, and a PO in it. Landed once per `seq`
    * (and again each time the timeline is drawn, i.e. each switch to the tab): the group is
@@ -301,7 +304,7 @@ export function PoTimeline({
       else next.add(key);
       return next;
     });
-  const byExpected = (a: TimelinePo, b: TimelinePo) => (a.dates.expected ?? "9999").localeCompare(b.dates.expected ?? "9999");
+  const poInOrder = (a: TimelinePo, b: TimelinePo) => timelinePoOrder(poOrder, a.dates, b.dates);
 
   // ── Reach the bottom of the window ──────────────────────────────────────────────
   // The timeline takes the height from where it starts down to the bottom of the window
@@ -505,7 +508,7 @@ export function PoTimeline({
                 </div>
                 <div className={sideCell} />
               </div>
-              {subgroupsOf([...r.pos].sort(byExpected), subgroups).map((g) => (
+              {subgroupsOf([...r.pos].sort(poInOrder), subgroups).map((g) => (
                 <Fragment key={`g:${g.key}`}>
                   {g.key != null && (
                     <div className="grid border-t border-sdc-border-soft/60 bg-white" style={{ gridTemplateColumns: grid }} onMouseEnter={() => setHoverPo(null)}>
@@ -838,7 +841,11 @@ function PoRow({
 }) {
   const { expected, required } = p.dates;
   const m = placeMarks({ expected, required, received: p.received ?? null, outstanding: true }, slot, asOf);
-  const due = dueText(expected, asOf);
+  // The question the timeline is for, beside the PO (2026-11-30): when it arrives after the
+  // BOM needs it, by how many days, as its red line says. Otherwise how late it is, or how soon.
+  const after = requiredState === "ok" ? vsRequired(expected, required) : null;
+  const due =
+    after && !after.onTime && after.days > 0 ? { text: `${after.days}d past needed`, cls: "font-semibold text-red-700" } : dueText(expected, asOf);
   return (
     <div
       data-timeline-po={mark}

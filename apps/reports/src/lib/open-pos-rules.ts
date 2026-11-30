@@ -318,6 +318,41 @@ export function vsRequired(expected: string | null, required: string | null): { 
   return { onTime: d <= 0, days: Math.abs(d) };
 }
 
+/** The earliest of some `YYYY-MM-DD` dates; null when none is given. */
+export function earliestDay(days: readonly (string | null | undefined)[]): string | null {
+  let first: string | null = null;
+  for (const d of days) if (d && (!first || d < first)) first = d;
+  return first;
+}
+
+/**
+ * How the timeline's groups are ordered (2026-11-30). "needed" (Needed soonest, the Timeline's
+ * default): the group whose earliest BOM required date, among its POs still to arrive, comes
+ * soonest, so what the build needs next is on top; no required date goes last. "next": the
+ * earliest expected date first (the longest overdue). "amount": the biggest amount first.
+ * "name": job number / supplier A–Z. Ties go to the bigger amount, then the name.
+ */
+export type TimelineGroupSort = "needed" | "name" | "next" | "amount";
+export type TimelineGroupFacts = { name: string; needed: string | null; next: string | null; amount: number };
+export function timelineGroupOrder(by: TimelineGroupSort, a: TimelineGroupFacts, b: TimelineGroupFacts): number {
+  const name = a.name.localeCompare(b.name, undefined, { numeric: true });
+  if (by === "name") return name;
+  const amount = b.amount - a.amount;
+  const day = (x: string | null, y: string | null) => (x ?? "9999").localeCompare(y ?? "9999");
+  if (by === "needed") return day(a.needed, b.needed) || amount || name;
+  if (by === "next") return day(a.next, b.next) || amount || name;
+  return amount || name;
+}
+
+/**
+ * The POs inside a timeline group: under Needed soonest, the earliest required date first (no
+ * required date last), then expected; otherwise by expected date (no date last).
+ */
+export function timelinePoOrder(by: "needed" | "expected", a: PoDates, b: PoDates): number {
+  const day = (x: string | null, y: string | null) => (x ?? "9999").localeCompare(y ?? "9999");
+  return (by === "needed" ? day(a.required, b.required) : 0) || day(a.expected, b.expected);
+}
+
 export type TimelineSlot = { lane: "late" | "track" | "later" | "none"; pct: number };
 
 /**
