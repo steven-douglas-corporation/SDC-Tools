@@ -335,9 +335,10 @@ export function PoTimeline({
 
   // The landing's scroll and light, once per landing. Not before the height above is in: until
   // then the rows' box is as tall as the rows and can't scroll, so a scroll would be lost.
-  // The light is the app's "this changed" outline (.motion-flash, globals.css §36.6), put on
-  // the element itself and taken off when it has played: no render. data-timeline-flash
-  // marks what is lit while it plays.
+  // The light is the app's "here it is" yellow blink (.motion-locate, globals.css; was the
+  // thin .motion-flash outline until 2026-11-30, too easy to miss), on the landing's own row
+  // (the PO when there is one, else the group, not both: the tint would double), put on the
+  // element itself and taken off when it has played: no render.
   const scrolledFor = useRef(0);
   useLayoutEffect(() => {
     const box = scrollRef.current;
@@ -350,19 +351,9 @@ export function PoTimeline({
     // A third of the way down the box (under the sticky week header), not the page.
     const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top;
     box.scrollTop += top - box.clientHeight / 3;
-    for (const x of [group, po]) {
-      if (!x) continue;
-      x.setAttribute("data-timeline-flash", "");
-      x.classList.add("motion-flash");
-      x.addEventListener(
-        "animationend",
-        () => {
-          x.classList.remove("motion-flash");
-          x.removeAttribute("data-timeline-flash");
-        },
-        { once: true },
-      );
-    }
+    // An attribute, not a class: a hover re-renders the row's className (see globals.css).
+    el.setAttribute("data-motion-locate", "");
+    el.addEventListener("animationend", () => el.removeAttribute("data-motion-locate"), { once: true });
   }, [focus, landed, fillHeight]);
 
   const atToday = offset === -pastWeeks(weeks);

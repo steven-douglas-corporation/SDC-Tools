@@ -100,6 +100,7 @@
   --motion-menu: 150ms;   /* dropdowns, filter panels       (§36.2: 120–180ms) */
   --motion-panel: 200ms;  /* tabs, cards, modals, banners   (§36.2: 150–250ms) */
   --motion-flash: 600ms;  /* "this value changed" highlight (§36.6, §36.8) */
+  --motion-locate: 700ms; /* "here it is" blink, one of two (.motion-locate) */
   /* How long a loading state waits before it is allowed to paint (§36.9). Applied
    * as an animation-delay on an element that starts invisible, so a fast
    * navigation never flashes a skeleton and no JS timer is involved. */
@@ -1279,6 +1280,55 @@ table[data-grid] textarea:disabled {
   outline: 2px solid rgb(21 116 196 / 0);
   outline-offset: -2px;
   animation: motion-flash var(--motion-flash) var(--ease-out) 1;
+}
+
+/* ── "Here it is" (2026-11-30, by request) ───────────────────────────────── */
+/* Guides the eye to something the page just jumped to: Open POs' Timeline
+ * landing on a group or PO ("See on timeline"). A yellow blink, twice, then
+ * gone; .motion-flash's thin outline was too easy to miss on a long, busy
+ * timeline. Drawn as an overlay that MULTIPLIES, not a background: the rows
+ * inside carry their own fills (header bands, supplier headings), which would
+ * hide a background behind them, and multiply tints white yellow while leaving
+ * the dots, lines and text readable through it. Above the row's marks, below
+ * the timeline's sticky header and Key. Whoever adds it takes it off on
+ * animationend (it fires on the element for its ::after). As an ATTRIBUTE
+ * (data-motion-locate) as well as a class: React rewrites a row's className when
+ * its hover state changes, which would cut the blink short; it never touches an
+ * attribute it didn't set. Written `*[data-motion-locate]`: a selector that STARTS
+ * with a bare `[data-…]` was dropped from the served CSS (seen 2026-11-30, Next
+ * 16.2.9 Turbopack + Tailwind 4), the `*` keeps it. Reduced motion: one slow
+ * fade, no blinking. */
+@keyframes motion-locate {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  45% {
+    opacity: 0.7;
+  }
+}
+.motion-locate,
+*[data-motion-locate] {
+  position: relative;
+}
+.motion-locate::after,
+*[data-motion-locate]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  background: var(--sdc-yellow);
+  mix-blend-mode: multiply;
+  opacity: 0;
+  animation: motion-locate var(--motion-locate) var(--ease-out) 2;
+}
+@media (prefers-reduced-motion: reduce) {
+  .motion-locate::after,
+  *[data-motion-locate]::after {
+    animation-duration: calc(var(--motion-locate) * 2);
+    animation-iteration-count: 1;
+  }
 }
 
 /* ── Loading states (§36.9) ──────────────────────────────────────────────── */
