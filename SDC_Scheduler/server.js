@@ -95,12 +95,17 @@ app.use(express.static(path.join(__dirname, 'public'), { etag: true, lastModifie
 app.use(express.static(path.join(__dirname, 'custom-public'), { etag: true, lastModified: true }));
 
 // ─── Public auth routes (BEFORE global requireAuth guard) ──────────────────
-app.use(require('./routes/auth')({ pool, io, requireAuth, signToken, bcrypt, AUTH_ENABLED, plannerClient }));
+// An account newly linked to its Reports account (lib/accountLink.js) has a
+// new token_version and may have a new answer to "may see dollars" — drop
+// what is cached about it. _activeCache is declared further down; this only
+// runs at a sign-in, long after it exists.
+const onAccountLinked = (id) => { _activeCache.delete(id); require('./lib/moneyAccess').forgetMoneyAccess(id); };
+app.use(require('./routes/auth')({ pool, io, requireAuth, signToken, bcrypt, AUTH_ENABLED, plannerClient, onAccountLinked }));
 
 // SDC Tools centralized login — the shell calls this once after its own
 // Azure AD login; it IS the authentication step, same reasoning as the
 // SSO route just above.
-app.use(require('./routes/ssoCentral')({ pool, io, signToken, bcrypt }));
+app.use(require('./routes/ssoCentral')({ pool, io, signToken, bcrypt, onAccountLinked }));
 
 // Server-to-server integration API for other SDC apps (bearer-token auth,
 // not a signed-in session) — also BEFORE the global requireAuth guard.
