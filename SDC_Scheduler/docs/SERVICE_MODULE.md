@@ -104,22 +104,33 @@ As seen in the dashboard on 2026-11-30 (SDC account):
   (it used to be under Zero Trust). It carries two public hostnames:
   `service.sdcautomation.com` (this form) and `portal.sdcautomation.com` (the
   customer portal, `SNAPSHOT_PUBLIC_PORT`).
-- `sdcautomation.com` is an active zone in that account on the **Free** plan.
-  Tunnel, Turnstile and DNS are all free features; nothing this module or the
-  portal uses needs a paid plan.
+- `sdcautomation.com` is listed in that account as Active on the **Free** plan,
+  but as a **partial (CNAME) setup**: see the DNS caution below. Tunnel and
+  Turnstile are free features. The partial setup is not; Cloudflare offers it
+  on Business and Enterprise only.
 - The Turnstile widget is also named **Service** (**Application security →
   Turnstile**). Its secret key is on the widget's settings page.
 - "Always Use HTTPS" was **off**, so both hostnames also answered over plain
   `http`. Turn it on under **SSL/TLS → Edge Certificates**; it is zone-wide, so
   it applies to the main website as well.
 
-> **DNS caution.** `sdcautomation.com` is now a Cloudflare zone, so the tunnel
-> writes its own DNS records and nothing has to be added at another registrar.
-> (This note used to say the zone was on Namecheap nameservers and must not be
-> moved to Cloudflare; that is no longer the case.) The same zone carries the
-> company's mail records — the MX and a six-sender SPF record — so an edit to
-> its DNS in Cloudflare can take company email down. Add or change only the
-> record you came for, and leave the MX and TXT records alone.
+> **DNS caution.** A hostname under `sdcautomation.com` means a record in the
+> zone that carries the Proofpoint MX and a six-sender SPF record. The zone's
+> nameservers are Namecheap's (`pdns1/pdns2.registrar-servers.com`), *not*
+> Cloudflare's, and the main website points at WP Engine. Cloudflare holds the
+> domain only as a partial (CNAME) setup: `portal` and `service` are CNAME
+> records on Namecheap pointing at `<hostname>.cdn.cloudflare.net` (public DNS,
+> checked 2026-11-30). So the tunnel cannot write its own CNAME — a new
+> hostname has to be added on Namecheap by whoever holds that access. Do
+> **not** migrate the zone to Cloudflare to make this convenient without a
+> plan for the mail records; that is how a website change takes company email
+> down.
+>
+> **Plan dependency.** Partial setup is a Business-plan feature and the account
+> was downgraded to Free in November 2026. Both hostnames still resolved and
+> loaded on 2026-11-30, but Cloudflare does not document how long a partial
+> zone keeps working on a lower plan. If the portal and the form both stop
+> resolving at once, look here first.
 
 ## Website integration
 
