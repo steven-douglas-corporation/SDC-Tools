@@ -1,6 +1,7 @@
 'use strict';
 const { customerScope } = require('../lib/customerScope');
 const { Router } = require('express');
+const { durationLinkUpdateFor } = require('../lib/scheduleEngine');
 
 const FIELDS = ['name', 'project', 'phase', 'phase_group', 'department', 'sub_department', 'assignee', 'start_date', 'end_date', 'duration_days', 'predecessors', 'is_milestone', 'progress', 'allocation', 'priority', 'notes', 'sort_order', 'anchor_key', 'baseline_start_date', 'baseline_end_date', 'duration_link_task_id', 'is_action', 'dates_locked', 'completed_on', 'machine', 'join_prev'];
 
@@ -64,20 +65,11 @@ module.exports = function createRouter(deps) {
     } catch (_) { /* non-critical */ }
   })();
 
+  // The copy rule (and the business-day math it uses) is
+  // lib/scheduleEngine.js durationLinkUpdateFor; this loop only reads and
+  // writes. The source's duration is re-read per dependent, so a write earlier
+  // in a pass is seen by later dependents.
   async function cascadeDurationLinks() {
-    function addBusinessDaysISO(dateStr, n) {
-      if (!dateStr) return null;
-      if (n === 0) return dateStr;
-      const d = new Date(dateStr + 'T00:00:00Z');
-      let remaining = Math.abs(n);
-      const dir = n >= 0 ? 1 : -1;
-      while (remaining > 0) {
-        d.setUTCDate(d.getUTCDate() + dir);
-        const day = d.getUTCDay();
-        if (day !== 0 && day !== 6) remaining--;
-      }
-      return d.toISOString().slice(0, 10);
-    }
     for (let iter = 0; iter < 20; iter++) {
       const [linked] = await pool.query(
         'SELECT id, duration_days, duration_link_task_id, start_date, end_date FROM tasks WHERE duration_link_task_id IS NOT NULL AND COALESCE(dates_locked, 0) = 0'
@@ -85,20 +77,11 @@ module.exports = function createRouter(deps) {
       let changed = false;
       for (const dep of linked) {
         const [srcRows] = await pool.query('SELECT duration_days FROM tasks WHERE id = ?', [dep.duration_link_task_id]);
-        const src = srcRows[0] || null;
-        if (!src || dep.duration_link_task_id === dep.id) continue;
-        const newDur = Number(src.duration_days) || 0;
-        if (newDur === dep.duration_days) continue;
-        const newMilestone = newDur === 0 ? 1 : 0;
-        let newEnd = dep.end_date;
-        if (newDur === 0) {
-          newEnd = dep.start_date;
-        } else if (dep.start_date) {
-          newEnd = addBusinessDaysISO(dep.start_date, newDur - 1);
-        }
+        const u = durationLinkUpdateFor(dep, srcRows[0] || null);
+        if (!u) continue;
         await pool.query(
           'UPDATE tasks SET duration_days = ?, end_date = ?, is_milestone = ? WHERE id = ?',
-          [newDur, newEnd, newMilestone, dep.id]
+          [u.duration_days, u.end_date, u.is_milestone, u.id]
         );
         changed = true;
       }

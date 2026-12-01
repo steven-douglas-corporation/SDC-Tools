@@ -321,83 +321,11 @@ app.use(async (req, res, next) => {
 });
 
 // ---------- Schedule auto-computation (FS/SS/FF/SF + lag) ----------
-// All scheduling is done in BUSINESS DAYS (Mon–Fri).
-function parsePredecessorRef(s) {
-  // Accepts half-week decimals too, e.g. "5FF -5.5w" (27.5 bd → rounds to 28).
-  const m = String(s || '').trim().match(/^(\d+)\s*(FS|SS|FF|SF)?\s*([+-]\s*\d+(?:\.\d+)?)?\s*([wd])?$/i);
-  if (!m) return null;
-  const id = Number(m[1]);
-  const type = (m[2] || 'FS').toUpperCase();
-  let lagDays = 0;
-  if (m[3]) {
-    const n = Number(m[3].replace(/\s+/g, ''));
-    lagDays = Math.round((m[4] || 'd').toLowerCase() === 'w' ? n * 5 : n);
-  }
-  return { id, type, lagDays };
-}
-
-function isWeekend(d) {
-  const day = d.getUTCDay();
-  return day === 0 || day === 6;
-}
-
-function addBusinessDaysISO(dateStr, n) {
-  if (!dateStr) return null;
-  if (n === 0) return dateStr;
-  const d = new Date(dateStr + 'T00:00:00Z');
-  let remaining = Math.abs(n);
-  const dir = n >= 0 ? 1 : -1;
-  while (remaining > 0) {
-    d.setUTCDate(d.getUTCDate() + dir);
-    if (!isWeekend(d)) remaining--;
-  }
-  return d.toISOString().slice(0, 10);
-}
-
-function businessDaysSpanInclusive(start, end) {
-  if (!start || !end) return 0;
-  const s = new Date(start + 'T00:00:00Z');
-  const e = new Date(end + 'T00:00:00Z');
-  if (e < s) return 0;
-  let count = 0;
-  const cur = new Date(s);
-  while (cur <= e) {
-    if (!isWeekend(cur)) count++;
-    cur.setUTCDate(cur.getUTCDate() + 1);
-  }
-  return count;
-}
-
-function computeDatesFromPreds(task, tasksById) {
-  if (!task.predecessors) return null;
-  const preds = String(task.predecessors).split(',').map(s => parsePredecessorRef(s.trim())).filter(Boolean);
-  if (preds.length === 0) return null;
-
-  let start = null, end = null;
-  for (const p of preds) {
-    const pred = tasksById[p.id];
-    if (!pred || !pred.start_date || !pred.end_date) continue;
-    let cStart = null, cEnd = null;
-    switch (p.type) {
-      case 'FS': cStart = addBusinessDaysISO(pred.end_date,   1 + p.lagDays); break;
-      case 'SS': cStart = addBusinessDaysISO(pred.start_date, p.lagDays);     break;
-      case 'FF': cEnd   = addBusinessDaysISO(pred.end_date,   p.lagDays);     break;
-      case 'SF': cEnd   = addBusinessDaysISO(pred.start_date, p.lagDays);     break;
-    }
-    if (cStart && (!start || cStart > start)) start = cStart;
-    if (cEnd   && (!end   || cEnd   > end))   end   = cEnd;
-  }
-
-  const dur = task.is_milestone ? 1 : Math.max(1,
-    task.duration_days != null
-      ? Number(task.duration_days)
-      : (businessDaysSpanInclusive(task.start_date, task.end_date) || 1)
-  );
-  if (start && !end) end   = task.is_milestone ? start : addBusinessDaysISO(start, dur - 1);
-  if (end   && !start) start = task.is_milestone ? end   : addBusinessDaysISO(end,   -(dur - 1));
-  if (start && end) return { start_date: start, end_date: end };
-  return null;
-}
+// All scheduling is done in BUSINESS DAYS (Mon–Fri). The rules themselves
+// (parsePredecessorRef, addBusinessDaysISO, computeDatesFromPreds, …) live in
+// lib/scheduleEngine.js so the Reports Scheduler module can test its port
+// against them; this loop only reads and writes the database.
+const { cascadeUpdateFor } = require('./lib/scheduleEngine');
 
 async function cascadeSchedule() {
   for (let iter = 0; iter < 50; iter++) {
@@ -405,28 +333,16 @@ async function cascadeSchedule() {
     const byId = Object.fromEntries(all.map(t => [t.id, t]));
     let changed = false;
     for (const t of all) {
-      // Manually pinned dates win over the graph: skip recomputing this task's
-      // own dates. Its successors still schedule FROM these frozen dates (they
-      // read t via byId), so the downstream chain stays consistent.
-      if (t.dates_locked) continue;
-      if (t.predecessors) {
-        const next = computeDatesFromPreds(t, byId);
-        if (next && (next.start_date !== t.start_date || next.end_date !== t.end_date)) {
-          await pool.query('UPDATE tasks SET start_date = ?, end_date = ? WHERE id = ?',
-            [next.start_date, next.end_date, t.id]);
-          changed = true;
-        }
-      } else if (
-        t.start_date && !t.is_milestone &&
-        t.duration_days != null && Number(t.duration_days) > 0
-      ) {
-        const dur = Number(t.duration_days);
-        const wantedEnd = addBusinessDaysISO(t.start_date, dur - 1);
-        if (wantedEnd !== t.end_date) {
-          await pool.query('UPDATE tasks SET end_date = ? WHERE id = ?', [wantedEnd, t.id]);
-          changed = true;
-        }
+      // Locked tasks keep their dates but still drive successors (byId).
+      const u = cascadeUpdateFor(t, byId);
+      if (!u) continue;
+      if ('start_date' in u) {
+        await pool.query('UPDATE tasks SET start_date = ?, end_date = ? WHERE id = ?',
+          [u.start_date, u.end_date, u.id]);
+      } else {
+        await pool.query('UPDATE tasks SET end_date = ? WHERE id = ?', [u.end_date, u.id]);
       }
+      changed = true;
     }
     if (!changed) break;
   }
