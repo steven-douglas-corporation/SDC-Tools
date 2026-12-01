@@ -95,15 +95,45 @@ real client through a Cloudflare Tunnel. No `trust proxy` setting needed.
 ### Cloudflare Tunnel
 
 `cloudflared` runs on the app server as a token (dashboard-managed) tunnel, so
-its ingress config is in Cloudflare Zero Trust, not on disk. Add a Public
+its ingress config is in the Cloudflare dashboard, not on disk. Add a Public
 Hostname routing to `HTTP → localhost:<SERVICE_PUBLIC_PORT>`.
 
+As seen in the dashboard on 2026-11-30 (SDC account):
+
+- The tunnel is named **Service** and is listed under **Networking → Tunnels**
+  (it used to be under Zero Trust). It carries two public hostnames:
+  `service.sdcautomation.com` (this form) and `portal.sdcautomation.com` (the
+  customer portal, `SNAPSHOT_PUBLIC_PORT`).
+- `sdcautomation.com` is listed in that account as Active on the **Free** plan,
+  but as a **partial (CNAME) setup**: see the DNS caution below. Tunnel and
+  Turnstile are free features. The partial setup is not; Cloudflare offers it
+  on Business and Enterprise only.
+- The Turnstile widget is also named **Service** (**Application security →
+  Turnstile**). Its secret key is on the widget's settings page.
+- "Always Use HTTPS" was **off**, so both hostnames also answered over plain
+  `http`. Turn it on under **SSL/TLS → Edge Certificates**. It covers only the
+  hostnames that go through Cloudflare (`portal` and `service`); the main
+  website does not, so it is unaffected.
+
 > **DNS caution.** A hostname under `sdcautomation.com` means a record in the
-> zone that carries the Proofpoint MX and a six-sender SPF record. The zone is
-> on Namecheap nameservers pointing at WP Engine, *not* Cloudflare, so the
-> tunnel cannot write its own CNAME — it has to be added on Namecheap by
-> whoever holds that access. Do **not** migrate the zone to Cloudflare to make
-> this convenient; that is how a website change takes company email down.
+> zone that carries the Proofpoint MX and a six-sender SPF record. The zone's
+> nameservers are Namecheap's (`pdns1/pdns2.registrar-servers.com`), *not*
+> Cloudflare's, and the main website points at WP Engine. Cloudflare holds the
+> domain only as a partial (CNAME) setup: `portal` and `service` are CNAME
+> records on Namecheap pointing at `<hostname>.cdn.cloudflare.net` (public DNS,
+> checked 2026-11-30). So adding a Public Hostname in Cloudflare is not enough
+> by itself — the matching CNAME has to be added on Namecheap by whoever holds
+> that access. Do
+> **not** migrate the zone to Cloudflare to make this convenient without a
+> plan for the mail records; that is how a website change takes company email
+> down.
+>
+> **Plan dependency.** Partial setup is a Business-plan feature, and the domain
+> was on the Free plan as of 2026-11-30 after a downgrade (date of the
+> downgrade not recorded here). Both hostnames still resolved and
+> loaded on 2026-11-30, but Cloudflare does not document how long a partial
+> zone keeps working on a lower plan. If the portal and the form both stop
+> resolving at once, look here first.
 
 ## Website integration
 
