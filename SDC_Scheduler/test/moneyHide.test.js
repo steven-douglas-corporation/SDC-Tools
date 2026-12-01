@@ -240,7 +240,8 @@ test('assistant: history text through run_select is masked', () => {
 
 test('assistant: harmless queries that merely mention a star, projects or the word "amount" pass', () => {
   for (const sql of [
-    'SELECT t.* FROM tasks t JOIN projects p ON p.name = t.project',
+    'SELECT t.id, t.name FROM tasks t JOIN projects p ON p.name = t.project',
+    'SELECT COUNT(*) AS n FROM projects',
     'SELECT progress * 100 AS pct FROM tasks t JOIN projects p ON p.name = t.project',
     "SELECT id FROM tasks WHERE name = 'amount due'",
     'SELECT name FROM projects',
@@ -255,6 +256,10 @@ test('assistant: stars that really reach projects / service_requests are still r
     'SELECT s.* FROM service_requests AS s',
     'SELECT projects.* FROM projects',
     'SELECT * FROM tasks t JOIN projects p ON p.name = t.project',
+    'SELECT 1 AS a, 2 AS b UNION ALL SELECT p.* FROM tasks t, projects p',
+    'SELECT x.* FROM sdc.projects x',
+    'SELECT p.* FROM (projects p)',
+    'SELECT t.* FROM tasks t JOIN projects p ON p.name = t.project',
   ]) assert.throws(() => agent.assertNoMoney(sql), /not available/, sql);
 });
 

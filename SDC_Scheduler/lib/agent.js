@@ -107,22 +107,11 @@ function assertNoMoney(sql) {
   const s = String(sql || '').replace(/'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.)*"/g, "''");
   const m = s.match(MONEY_IDENT);
   if (m) throw new Error(`Sales price, PO and quote amounts are ELT-only — ("${m[0]}") is not available to your account.`);
-  // A star only matters when it pulls in columns of a table that carries money:
-  // "SELECT *" over a query that reads projects / service_requests, or
-  // "projects.*" / "<alias>.*" where the alias is one of those tables.
-  const reads = /\b(?:from|join)\s+`?(?:projects|service_requests)\b/i.test(s);
-  if (reads && /\bselect\s+(?:distinct\s+)?\*/i.test(s)) {
-    throw new Error('SELECT * is not available on projects or service_requests for your account (it includes sales price and PO amounts). Name the columns you need.');
-  }
-  const names = new Set(['projects', 'service_requests']);
-  const aliasRe = /\b(?:from|join)\s+`?(?:projects|service_requests)`?(?:\s+(?:as\s+)?`?(\w+)`?)?/gi;
-  const NOT_ALIAS = new Set(['where', 'join', 'inner', 'left', 'right', 'outer', 'cross', 'on', 'group', 'order', 'limit', 'union', 'having', 'using', 'natural', 'straight_join']);
-  let am;
-  while ((am = aliasRe.exec(s))) if (am[1] && !NOT_ALIAS.has(am[1].toLowerCase())) names.add(am[1].toLowerCase());
-  for (const sm of s.matchAll(/(\w+)\.\*/g)) {
-    if (names.has(sm[1].toLowerCase())) {
-      throw new Error('SELECT ' + sm[0] + ' is not available for your account (it includes sales price and PO amounts). Name the columns you need.');
-    }
+  // If the query mentions projects or service_requests anywhere (comma join,
+  // db-qualified name, parenthesised table, UNION), refuse any "SELECT *" or
+  // "x.*": tracking aliases misses forms, and a UNION renames the columns.
+  if (/\b(?:projects|service_requests)\b/i.test(s) && /(?:\bselect\s+(?:distinct\s+)?|\.\s*)\*/i.test(s)) {
+    throw new Error('SELECT * and alias.* are not available in a query that reads projects or service_requests for your account (they include sales price and PO amounts). Name the columns you need.');
   }
   return String(sql || '');
 }
