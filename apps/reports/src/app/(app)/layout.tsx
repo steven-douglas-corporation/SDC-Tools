@@ -11,6 +11,7 @@ import { getSchedulerBaseUrlForRequest } from "@/lib/scheduler-link";
 import { withSchedulerSso } from "@/lib/scheduler-sso";
 import { hasPermission } from "@/lib/permissions";
 import { ROUTE_PERMISSIONS } from "@/lib/route-permissions";
+import { hideSchedulerUnlessEnabled } from "@/modules/scheduler/experimental";
 
 // NOTE for anyone tempted to cache this layout or lift the auth() call out of it:
 // `await auth()` reads cookies, and that is what makes EVERY page under (app)
@@ -42,7 +43,9 @@ export default async function AppGroupLayout({ children }: { children: React.Rea
   // reaches it because router.refresh() re-runs this layout, which reads
   // hasPermission() fresh every time.
   const role = session?.user?.role ?? "ALL";
-  const visibleHrefs = ROUTE_PERMISSIONS.filter((r) => hasPermission(role, r.permission)).map((r) => r.path);
+  // Less the Scheduler's pages unless SCHEDULER_EXPERIMENTAL=1, so the sidebar, the launcher and
+  // the tab bar cannot offer the experimental module in production (modules/scheduler/experimental.ts).
+  const visibleHrefs = hideSchedulerUnlessEnabled(ROUTE_PERMISSIONS.filter((r) => hasPermission(role, r.permission)).map((r) => r.path));
   // /cash-flow needs no special case any more: it is a real row in
   // ROUTE_PERMISSIONS (cash-flow:view, 2026-09-01), so the filter above picks
   // it up like every other link. This used to push it off `role === "ELT"`.

@@ -212,11 +212,14 @@ until the old app is off.
   `SCHEDULER_EXPERIMENTAL=1` is set in the environment (local dev only until decided otherwise),
   and the user has `scheduler:view`. The ELT role holds every permission, so the environment flag
   is what keeps the link out of production even if module code is merged.
-- No sidebar entry, split-view or pane registration while it is experimental. Only
-  `src/lib/route-permissions.ts` (late in the list) and the labels in
-  `src/lib/permission-catalog.ts`. The pages also refuse to render without the flag. The sidebar,
-  `split-view.ts` and `PaneView.tsx` registrations (see `.claude/docs/gotchas.md`) come when it
-  stops being experimental.
+- It is also a tool in the sidebar (owner's call, 2026-12-01): "Experimental Scheduler" in the
+  launcher, and its own menu with one tab per tab of the old Scheduler's sidebar, each a page
+  under `/scheduler/…` (`src/modules/scheduler/nav.ts` holds the list; `/scheduler` lands on
+  Projects; the connection status is on Setup). Same gate: without the flag the layout drops
+  `/scheduler` from the pages a person may open, so nothing offers it, and the pages 404. One
+  `ROUTE_PERMISSIONS` row (`/scheduler`, late in the list) covers every tab. No `split-view.ts` or
+  `PaneView.tsx` registration yet: a pane renders a page body without the module's layout, which
+  is where the flag, permission and schema checks live.
 - `current-actor.ts` resolves the display name written to `task_history.changed_by` and
   `task_comments.author_name` from the session's `User` → `Employee`, so history reads the same in
   both apps.

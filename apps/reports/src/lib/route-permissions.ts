@@ -74,9 +74,10 @@ export const ROUTE_PERMISSIONS: readonly { path: string; permission: Permission 
   // never be the first entry a role holds and become a fallback destination.
   { path: "/tracker", permission: "tracker:view" },
   // The Scheduler module (2026-12-01, experimental). Last for the same reason as the
-  // tracker. No sidebar, split-view or pane entry while it is experimental: it is
-  // reached only from the Dashboard's "Experimental Scheduler" link, and its pages
-  // also refuse to render unless SCHEDULER_EXPERIMENTAL=1.
+  // tracker. One row for every tab (a prefix: /scheduler/projects, /scheduler/setup, ...).
+  // It is a tool with its own sidebar menu, but only with SCHEDULER_EXPERIMENTAL=1: without
+  // the flag the layout drops /scheduler from visibleHrefs (modules/scheduler/experimental.ts)
+  // and its pages 404. No split-view or pane entry (see the note in Sidebar.tsx).
   { path: "/scheduler", permission: "scheduler:view" },
 ];
 

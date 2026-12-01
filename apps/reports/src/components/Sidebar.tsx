@@ -14,7 +14,8 @@ import { decideCrossAppNav, insideShell, reportCrossAppNavError } from "@/lib/sh
 import { useToast } from "@/components/ui/Toast";
 import { ToolLauncher } from "@/components/ToolLauncher";
 import { SettingsMenu } from "@/components/SettingsMenu";
-import { toolForPath, toolsFor, type AreaId } from "@/lib/tools";
+import { menuAreaFor, toolsFor, type AreaId } from "@/lib/tools";
+import { SCHEDULER_TABS, type SchedulerIcon } from "@/modules/scheduler/nav";
 import {
   applyNavOrder,
   moveItem,
@@ -319,6 +320,124 @@ const REPORT_GROUPS: Omit<NavGroup, "tool">[] = [
 
 const GROUPS: NavGroup[] = REPORT_GROUPS.map((g) => ({ ...g, tool: "reports" }));
 
+// ── The Experimental Scheduler's menu (2026-12-01) ──────────────────────────
+//
+// One item per tab of the old Scheduler's sidebar, built from modules/scheduler/nav.ts, which the
+// pages read too, so a label is written once. Every tab takes the one /scheduler route
+// permission, hence the shared gate. Without SCHEDULER_EXPERIMENTAL=1 the layout leaves /scheduler
+// out of visibleHrefs, so these items are filtered away with nothing else to check here.
+//
+// Not split-view or pane pages (no SPLIT_ROUTES entry): a pane renders a page body without the
+// module's layout, which is where the flag, permission and database checks live. Without an entry
+// an item simply has no ⋮ menu and no drag-to-split, like Internal Projects.
+const SCHEDULER_GATE = "/scheduler";
+
+const SCHEDULER_ICONS: Record<SchedulerIcon, React.ReactNode> = {
+  timeline: (
+    <Icon>
+      <rect x="1.75" y="2.5" width="3.5" height="11" rx="0.75" />
+      <rect x="6.25" y="2.5" width="3.5" height="7" rx="0.75" />
+      <rect x="10.75" y="2.5" width="3.5" height="9" rx="0.75" />
+    </Icon>
+  ),
+  star: (
+    <Icon>
+      <path d="M8 1.75 L9.85 5.6 L14 6.15 L10.95 9.05 L11.75 13.25 L8 11.2 L4.25 13.25 L5.05 9.05 L2 6.15 L6.15 5.6 Z" strokeLinejoin="round" />
+    </Icon>
+  ),
+  clock: (
+    <Icon>
+      <circle cx="8" cy="8" r="6.25" />
+      <path d="M8 4.5 V8 L10.5 9.5" strokeLinecap="round" strokeLinejoin="round" />
+    </Icon>
+  ),
+  people: (
+    <Icon>
+      <circle cx="6" cy="5.5" r="2.5" />
+      <path d="M1.5 13.5 C1.5 10.5 3.5 9.5 6 9.5 C8.5 9.5 10.5 10.5 10.5 13.5" strokeLinecap="round" />
+      <circle cx="11.5" cy="6" r="2" />
+      <path d="M12 9.5 C13.8 9.8 14.8 11 14.8 13" strokeLinecap="round" />
+    </Icon>
+  ),
+  building: (
+    <Icon>
+      <path d="M3 14 V3.5 A1 1 0 0 1 4 2.5 H8.5 A1 1 0 0 1 9.5 3.5 V14" strokeLinejoin="round" />
+      <path d="M9.5 7 H12 A1 1 0 0 1 13 8 V14" strokeLinejoin="round" />
+      <path d="M1.5 14 H14.5 M5.25 5.5 H7.25 M5.25 8.5 H7.25 M5.25 11.5 H7.25" strokeLinecap="round" />
+    </Icon>
+  ),
+  summary: (
+    <Icon>
+      <rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1" />
+      <rect x="9" y="1.5" width="5.5" height="5.5" rx="1" />
+      <rect x="1.5" y="9" width="5.5" height="5.5" rx="1" />
+      <rect x="9" y="9" width="5.5" height="5.5" rx="1" />
+    </Icon>
+  ),
+  money: (
+    <Icon>
+      <circle cx="8" cy="8" r="6.25" />
+      <path d="M8 4.5 V11.5 M5.75 6.25 C5.75 5.25 6.75 4.75 8 4.75 C9.25 4.75 10.25 5.4 10.25 6.35 C10.25 8.1 5.75 7.5 5.75 9.4 C5.75 10.4 6.75 11.05 8 11.05 C9.25 11.05 10.25 10.5 10.25 9.5" strokeLinecap="round" />
+    </Icon>
+  ),
+  checklist: (
+    <Icon>
+      <path d="M1.75 3.75 L3 5 L5.25 2.75 M1.75 8.25 L3 9.5 L5.25 7.25 M1.75 12.75 L3 14 L5.25 11.75" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M7.75 4 H14 M7.75 8.5 H14 M7.75 13 H14" strokeLinecap="round" />
+    </Icon>
+  ),
+  wrench: (
+    <Icon>
+      <path d="M13.6 4.4 A3.1 3.1 0 0 1 9.5 7.6 L4.1 13 A1.4 1.4 0 0 1 2.1 11 L7.5 5.6 A3.1 3.1 0 0 1 10.7 1.5 L8.9 3.3 L9.3 5.8 L11.8 6.2 Z" strokeLinejoin="round" />
+    </Icon>
+  ),
+  box: (
+    <Icon>
+      <path d="M8 1.5 L14 4.5 V11.5 L8 14.5 L2 11.5 V4.5 Z" strokeLinejoin="round" />
+      <path d="M2 4.5 L8 7.5 L14 4.5 M8 7.5 V14.5" strokeLinecap="round" strokeLinejoin="round" />
+    </Icon>
+  ),
+  make: (
+    <Icon>
+      <path d="M5.75 1.75 H10.25 V5.5 L8 7.75 L5.75 5.5 Z" strokeLinejoin="round" />
+      <path d="M8 7.75 V11 M4.5 11 H11.5 M2 14 H14" strokeLinecap="round" />
+    </Icon>
+  ),
+  document: (
+    <Icon>
+      <path d="M3.5 1.5 H10 L12.5 4 V14.5 H3.5 Z" strokeLinejoin="round" />
+      <path d="M5.75 7 H10.25 M5.75 9.5 H10.25 M5.75 12 H8.5" strokeLinecap="round" />
+    </Icon>
+  ),
+  chat: (
+    <Icon>
+      <path d="M2 3.5 A1 1 0 0 1 3 2.5 H13 A1 1 0 0 1 14 3.5 V10 A1 1 0 0 1 13 11 H6.5 L3.5 13.75 V11 H3 A1 1 0 0 1 2 10 Z" strokeLinejoin="round" />
+    </Icon>
+  ),
+  gear: (
+    <Icon>
+      <circle cx="8" cy="8" r="2" />
+      <circle cx="8" cy="8" r="4.6" />
+      <path d="M8 1.4 V3.4 M8 12.6 V14.6 M1.4 8 H3.4 M12.6 8 H14.6 M3.3 3.3 L4.75 4.75 M11.25 11.25 L12.7 12.7 M3.3 12.7 L4.75 11.25 M11.25 4.75 L12.7 3.3" strokeLinecap="round" />
+    </Icon>
+  ),
+};
+
+// Consecutive tabs with the same `group` make one group, so the old app's order is kept.
+const SCHEDULER_GROUPS: NavGroup[] = SCHEDULER_TABS.reduce<NavGroup[]>((groups, tab) => {
+  const item: NavItem = {
+    href: tab.href,
+    label: tab.label,
+    gate: SCHEDULER_GATE,
+    isActive: (p) => p === tab.href || p.startsWith(`${tab.href}/`),
+    icon: SCHEDULER_ICONS[tab.icon],
+  };
+  const last = groups[groups.length - 1];
+  if (last?.label === tab.group) last.items.push(item);
+  else groups.push({ label: tab.group, tool: "scheduler", items: [item] });
+  return groups;
+}, []);
+
 // Admin is an area of its own, opened from the launcher at the top of the sidebar. It
 // was a group at the foot of the one menu; it is kept as a group, shown alone, so its pages
 // are still ordinary sidebar items that can be opened in a tab or in Split View.
@@ -469,9 +588,9 @@ export default function Sidebar({
   // belongs to are shown, and no others. On the tools page that is none, unless the person
   // has a single tool, whose menu is then shown everywhere outside Admin.
   const tools = toolsFor(visibleHrefs);
-  const currentTool = toolForPath(sidebarPath);
+  const currentTool = menuAreaFor(sidebarPath, tools);
   const menuTool = currentTool ?? (tools.length === 1 ? tools[0]!.id : null);
-  const visibleGroups = [...GROUPS, ADMIN_GROUP]
+  const visibleGroups = [...GROUPS, ...SCHEDULER_GROUPS, ADMIN_GROUP]
     .filter((g) => !g.tool || g.tool === menuTool)
     .map((g) => ({ ...g, items: g.items.filter((i) => visibleHrefs.includes(i.gate ?? i.href)) }))
     .filter((g) => g.items.length > 0);

@@ -1,53 +1,11 @@
-import { PAGE_SHELL } from "@/components/ui/classnames";
-import { PageTitle } from "@/components/ui/Typography";
-import { requirePagePermission } from "@/lib/require-permission";
-import { schedulerReadPool, schedulerServiceConfigured } from "@/modules/scheduler/db";
-import { schedulerActor } from "@/modules/scheduler/current-actor";
-import { getSchedulerSchemaStatus, schemaStatusDetail } from "@/modules/scheduler/service/schema-status";
-import { legacyListenerStatus, type ListenerStatus } from "@/modules/scheduler/service/legacy-listener";
+import { notFound, redirect } from "next/navigation";
+import { schedulerExperimentalEnabled } from "@/modules/scheduler/experimental";
+import { SCHEDULER_HOME } from "@/modules/scheduler/nav";
 
-// The Scheduler module's front page (docs/scheduler/SPEC.md, stage 0). Nothing to use yet: it
-// says what this is and shows the connections a developer needs to see on the side-by-side
-// rig. The layout has already checked the experimental flag, the permission and the schema.
-
-function oldAppLink(s: ListenerStatus): string {
-  const last = s.lastEvent && s.lastEventAt ? ` Last change heard: ${s.lastEvent} at ${s.lastEventAt}.` : "";
-  switch (s.mode) {
-    case "socket":
-      return `Listening to the old Scheduler at ${s.url}.${last}`;
-    case "polling":
-      return `The old Scheduler's socket is not connected, so the database is polled every few seconds.${s.lastPollError ? ` Last poll failed: ${s.lastPollError}` : ""}${last}`;
-    case "off":
-      return "Not listening: SCHEDULER_LEGACY_URL is not set.";
-  }
-}
-
-export default async function SchedulerPage() {
-  const session = await requirePagePermission("scheduler:view");
-  const schema = await getSchedulerSchemaStatus(schedulerReadPool());
-  const actor = schema.state === "ok" ? await schedulerActor(session) : null;
-
-  const rows: [string, string][] = [
-    ["Database", schemaStatusDetail(schema)],
-    ["Write login", schedulerServiceConfigured() ? "Set." : "SCHEDULER_SERVICE_DATABASE_URL is not set, so nothing can be saved."],
-    ["Old app", oldAppLink(legacyListenerStatus())],
-  ];
-  if (actor) rows.push(["Your changes are recorded as", actor.name]);
-
-  return (
-    <div className={PAGE_SHELL}>
-      <PageTitle className="mb-1">Experimental Scheduler</PageTitle>
-      <p className="mb-6 max-w-3xl text-sm text-sdc-gray-600">
-        The SDC Scheduler, being rebuilt inside this app. Nothing here yet: keep using the Scheduler for your work.
-      </p>
-      <dl className="grid max-w-3xl grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-sm">
-        {rows.map(([label, value]) => (
-          <div key={label} className="contents">
-            <dt className="font-semibold text-sdc-navy">{label}</dt>
-            <dd className="text-sdc-gray-600">{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </div>
-  );
+// The module's bare address lands on Projects, as the old Scheduler does. The connection status
+// that used to be here is on Setup now. The flag is checked here as well as in the layout, so
+// without it this address is a 404 and never a redirect to one.
+export default function SchedulerPage() {
+  if (!schedulerExperimentalEnabled()) notFound();
+  redirect(SCHEDULER_HOME);
 }

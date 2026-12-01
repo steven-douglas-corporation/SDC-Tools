@@ -45,6 +45,7 @@ export function ToolLauncher({
   const wrap = useRef<HTMLDivElement>(null);
   const panelId = useId();
   const label = tools.find((t) => t.id === current)?.label ?? (current === "admin" ? "Admin" : "All tools");
+  const experimental = tools.find((t) => t.id === "scheduler");
 
   useEffect(() => {
     if (!open) return;
@@ -119,20 +120,13 @@ export function ToolLauncher({
               All tools
             </Link>
           )}
-          {tools.map((t) => (
-            <Link
-              key={t.id}
-              href={t.href}
-              onClick={() => setOpen(false)}
-              aria-current={current === t.id ? "true" : undefined}
-              className={`${ROW} ${current === t.id ? "bg-[#0E3157] text-[#F3F6FA]" : ""}`}
-            >
-              <span className="min-w-0">
-                <span className="block truncate font-semibold">{t.label}</span>
-                <span className="block truncate text-note text-[#7E93AC]">{t.description}</span>
-              </span>
-            </Link>
-          ))}
+          {/* The Experimental Scheduler is listed after the Project Scheduler link below, so the
+              two sit side by side as their tiles do on the tools page. */}
+          {tools
+            .filter((t) => t.id !== "scheduler")
+            .map((t) => (
+              <ToolRow key={t.id} tool={t} current={current} onPick={() => setOpen(false)} />
+            ))}
           {/* Listed so that whatever the button names as open is one of the choices here. */}
           {adminHref && (
             <Link
@@ -166,8 +160,25 @@ export function ToolLauncher({
               </span>
             </a>
           )}
+          {experimental && <ToolRow tool={experimental} current={current} onPick={() => setOpen(false)} />}
         </div>
       )}
     </div>
+  );
+}
+
+function ToolRow({ tool, current, onPick }: { tool: Tool; current: AreaId | null; onPick: () => void }) {
+  return (
+    <Link
+      href={tool.href}
+      onClick={onPick}
+      aria-current={current === tool.id ? "true" : undefined}
+      className={`${ROW} ${current === tool.id ? "bg-[#0E3157] text-[#F3F6FA]" : ""}`}
+    >
+      <span className="min-w-0">
+        <span className="block truncate font-semibold">{tool.label}</span>
+        <span className="block truncate text-note text-[#7E93AC]">{tool.description}</span>
+      </span>
+    </Link>
   );
 }

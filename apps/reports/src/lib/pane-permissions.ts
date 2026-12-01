@@ -1,6 +1,7 @@
 import { hasPermission, type AppRole } from "@/lib/permissions";
 import { ROUTE_PERMISSIONS } from "@/lib/route-permissions";
 import { normalizePath } from "@/lib/split-view";
+import { hideSchedulerUnlessEnabled } from "@/modules/scheduler/experimental";
 
 // ── Which pane routes a role may open, and whether a given tab is one of them ─
 //
@@ -29,8 +30,10 @@ import { normalizePath } from "@/lib/split-view";
 // navigating the whole document away from the tabs the user may keep.
 
 /** Every path this role's sidebar would show — identical to the layout's `visibleHrefs`. */
+// Without SCHEDULER_EXPERIMENTAL=1 the Scheduler's pages are dropped here, as in the layout, so
+// nothing built from this list can offer them (modules/scheduler/experimental.ts).
 export function permittedRoutePaths(role: AppRole | null | undefined): string[] {
-  return ROUTE_PERMISSIONS.filter((r) => hasPermission(role, r.permission)).map((r) => r.path);
+  return hideSchedulerUnlessEnabled(ROUTE_PERMISSIONS.filter((r) => hasPermission(role, r.permission)).map((r) => r.path));
 }
 
 /**

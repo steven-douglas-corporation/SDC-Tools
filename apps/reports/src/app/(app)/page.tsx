@@ -8,7 +8,6 @@ import { permittedRoutePaths } from "@/lib/pane-permissions";
 import { getSchedulerBaseUrlForRequest } from "@/lib/scheduler-link";
 import { withSchedulerSso } from "@/lib/scheduler-sso";
 import { adminFor, toolsFor, type ToolId } from "@/lib/tools";
-import { showExperimentalSchedulerLink } from "@/modules/scheduler/experimental";
 
 // The tools page: the site's bare address. One tile per tool the person has.
 //
@@ -94,7 +93,10 @@ export default async function ToolsPage({
   // Admin tile beside their tool), so they keep the grid.
   if (tools.length === 1 && !admin) redirect(tools[0]!.href);
 
-  const showExperimentalScheduler = showExperimentalSchedulerLink(session?.user?.role);
+  // The Experimental Scheduler is a tool, but its tile is drawn after the old Project Scheduler's
+  // so the two sit side by side. `permitted` has no /scheduler path without the flag, so this is
+  // undefined in production, ELT included.
+  const experimentalScheduler = tools.find((t) => t.id === "scheduler");
   const schedulerUrl = withSchedulerSso(
     `${await getSchedulerBaseUrlForRequest()}/?view=projects`,
     session?.user?.email,
@@ -111,7 +113,7 @@ export default async function ToolsPage({
         />
       ) : (
         <ul className="grid max-w-4xl gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {tools.map((t) => (
+          {tools.filter((t) => t.id !== "scheduler").map((t) => (
             <li key={t.id}>
               <Link href={t.href} className={TILE}>
                 <TileIcon of={t.id} />
@@ -132,17 +134,14 @@ export default async function ToolsPage({
             </li>
           )}
           {/* The Scheduler being rebuilt inside this app (docs/scheduler/SPEC.md section 6), beside
-              the one it replaces. Its only way in while experimental: no sidebar entry. Needs
-              SCHEDULER_EXPERIMENTAL=1 on the server AND scheduler:view, so production never
-              shows it, ELT included. */}
-          {showExperimentalScheduler && (
+              the one it replaces. Needs SCHEDULER_EXPERIMENTAL=1 on the server AND scheduler:view
+              (see experimentalScheduler above), so production never shows it, ELT included. */}
+          {experimentalScheduler && (
             <li>
-              <Link href="/scheduler" className={TILE}>
+              <Link href={experimentalScheduler.href} className={TILE}>
                 <TileIcon of="scheduler" />
-                <span className="mt-3 block text-base font-semibold text-sdc-navy">Experimental Scheduler</span>
-                <span className="mt-0.5 block text-sm text-sdc-gray-600">
-                  The new Scheduler, being built inside this app. Work in progress.
-                </span>
+                <span className="mt-3 block text-base font-semibold text-sdc-navy">{experimentalScheduler.label}</span>
+                <span className="mt-0.5 block text-sm text-sdc-gray-600">{experimentalScheduler.description}</span>
               </Link>
             </li>
           )}

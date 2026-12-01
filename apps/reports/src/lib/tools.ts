@@ -1,8 +1,14 @@
+import { SCHEDULER_HOME } from "@/modules/scheduler/nav";
+
 // The tools this app holds, and which of them a person has.
 //
-// A tool is a set of pages with its own menu in the sidebar. For now there is one: Reports.
-// The tools page at "/" shows a tile for each, and the launcher at the top of the sidebar
-// switches between them.
+// A tool is a set of pages with its own menu in the sidebar: Reports, and the Experimental
+// Scheduler (src/modules/scheduler, at /scheduler). The tools page at "/" shows a tile for
+// each, and the launcher at the top of the sidebar switches between them.
+//
+// The Experimental Scheduler is offered only when `permitted` holds /scheduler, which the server
+// leaves out unless SCHEDULER_EXPERIMENTAL=1 (modules/scheduler/experimental.ts). So this file
+// needs no flag of its own: in production it never sees a /scheduler path.
 //
 // Internal Projects (src/modules/tracker, at /tracker) was a tool of its own; for now it is a
 // page in Reports' Planning menu instead (2026-11-24), so it has no tile or launcher entry and
@@ -14,7 +20,7 @@
 // out on the server from ROUTE_PERMISSIONS. So this file is pure and safe in a client
 // component, and a tool can never be offered here and refused by the page.
 
-export type ToolId = "reports";
+export type ToolId = "reports" | "scheduler";
 
 /**
  * A tool, or Admin. Admin is not a tool — it is the pages every tool shares (users,
@@ -37,6 +43,9 @@ export interface Tool {
  * longer branches on it, since these are Reports pages now. */
 export const isTrackerPath = (path: string): boolean => path === "/tracker" || path.startsWith("/tracker/");
 
+/** An Experimental Scheduler page. */
+const isSchedulerPath = (path: string): boolean => path === "/scheduler" || path.startsWith("/scheduler/");
+
 /** Pages every tool shares. They are the Admin area, and never make a tool on their own. */
 // Admin is the app's own area: accounts, permissions, feedback and the audit log, shared by
 // every tool. (The audit log records every tool's actions, not only Reports'.) Data Management
@@ -58,7 +67,7 @@ export function toolsFor(permitted: readonly string[]): Tool[] {
   // someone who may open only the Audit Log is not offered a Reports tile that leads nowhere else.
   // Internal Projects (/tracker) IS a Reports page now, so it counts here and earns no tile of its
   // own — a tracker-only role lands on /tracker through the Reports tile.
-  const reportPages = permitted.filter((p) => !isSharedPath(p) && !isReportsHousekeeping(p));
+  const reportPages = permitted.filter((p) => !isSharedPath(p) && !isReportsHousekeeping(p) && !isSchedulerPath(p));
   if (reportPages.length > 0) {
     tools.push({
       id: "reports",
@@ -67,6 +76,15 @@ export function toolsFor(permitted: readonly string[]): Tool[] {
       // The Dashboard for those who have it; otherwise the first report they do have, which
       // is the same page a refused visit already falls back to (safeFallbackPath).
       href: reportPages.includes("/dashboard") ? "/dashboard" : reportPages[0]!,
+    });
+  }
+  // Every Scheduler tab takes the one /scheduler route permission, so holding it opens them all.
+  if (permitted.some(isSchedulerPath)) {
+    tools.push({
+      id: "scheduler",
+      label: "Experimental Scheduler",
+      description: "The new Scheduler, being built inside this app. Work in progress.",
+      href: SCHEDULER_HOME,
     });
   }
   return tools;
@@ -101,5 +119,16 @@ export function adminFor(permitted: readonly string[]): AdminArea | null {
 export function toolForPath(path: string): AreaId | null {
   if (path === "/" || path === "") return null;
   if (isSharedPath(path)) return "admin";
+  if (isSchedulerPath(path)) return "scheduler";
   return "reports";
+}
+
+/**
+ * The area whose menu the sidebar shows on `path`, given the tools this person has. A Scheduler
+ * address without the Scheduler tool (the flag is off, or the person lacks scheduler:view, so the
+ * page is refused) keeps the Reports menu, as it did before the module had a menu.
+ */
+export function menuAreaFor(path: string, tools: readonly Tool[]): AreaId | null {
+  const area = toolForPath(path);
+  return area === "scheduler" && !tools.some((t) => t.id === "scheduler") ? "reports" : area;
 }

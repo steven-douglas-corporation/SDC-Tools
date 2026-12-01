@@ -1,5 +1,3 @@
-import { hasPermission, type AppRole } from "@/lib/permissions";
-
 // The Scheduler module is experimental (docs/scheduler/SPEC.md section 6). Two things must both
 // hold before anyone sees it:
 //
@@ -7,6 +5,12 @@ import { hasPermission, type AppRole } from "@/lib/permissions";
 //      decided otherwise. ELT holds every permission, so this flag, not the permission, is what
 //      keeps the module out of production even once its code is merged.
 //   2. The person holds scheduler:view.
+//
+// The permission is the ordinary route rule: /scheduler is a row of ROUTE_PERMISSIONS. The flag
+// is applied once, to the list of pages a person may open (the layout's visibleHrefs and
+// permittedRoutePaths), with hideSchedulerUnlessEnabled below. Everything that offers the module
+// (the tool in lib/tools.ts, its sidebar menu, the launcher, the tools-page tile) reads that list,
+// so without the flag there is no /scheduler path in it and nothing can offer the module.
 //
 // Pure (no Next, no database), so the rule is tested directly. The environment is a parameter
 // for the tests; callers leave it out.
@@ -17,7 +21,9 @@ export function schedulerExperimentalEnabled(env: Env = process.env): boolean {
   return env.SCHEDULER_EXPERIMENTAL === "1";
 }
 
-/** Whether to show the "Experimental Scheduler" tile on the tools page (`/`) to this role. */
-export function showExperimentalSchedulerLink(role: AppRole | null | undefined, env: Env = process.env): boolean {
-  return schedulerExperimentalEnabled(env) && hasPermission(role, "scheduler:view");
+const isSchedulerRoute = (path: string): boolean => path === "/scheduler" || path.startsWith("/scheduler/");
+
+/** The pages a person may open, less every Scheduler page unless the flag is on. */
+export function hideSchedulerUnlessEnabled(paths: string[], env: Env = process.env): string[] {
+  return schedulerExperimentalEnabled(env) ? paths : paths.filter((p) => !isSchedulerRoute(p));
 }
