@@ -48,3 +48,13 @@ Several apps default to a different port when `PORT` isn't set (their code fallb
 | SDC Calendar | 5174 (Vite dev server; API still 4005) |
 
 These only matter for standalone local dev — every production PM2 process has `PORT` set explicitly in `ecosystem.config.js` and always wins.
+
+### Scheduler module rig (local only)
+
+The Scheduler module is built with the old Scheduler running beside Reports, both on the dev MySQL. See [DEV-ENVIRONMENT.md](DEV-ENVIRONMENT.md#scheduler-module-side-by-side-rig).
+
+| Port | What | Notes |
+|-----:|------|-------|
+| 4003 | Old SDC Scheduler | Set `PORT=4003` in `SDC_Scheduler/.env`; without it the code falls back to 3000. Same port as production, so Reports' Scheduler links work unchanged |
+| 4006 | SDC Reports, with the Scheduler module | `npm run dev` |
+| 3317 | Dev MySQL (`sdc_reports_dev` and `sdc_scheduler_dev`) | `docker-compose.dev.yml`, loopback only |

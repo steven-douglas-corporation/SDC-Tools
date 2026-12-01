@@ -86,7 +86,7 @@ again. After editing `schema.prisma`, use `npx prisma migrate dev --name <what>`
 | Power BI / Fabric | Service principal | **Not connected** |
 | DataWarehouse (Postgres) | Hours, roster, position families, job postings | Read-only through the `reports_dev` login when `DATAWAREHOUSE_URL` is set ([tools/data-warehouse/README.md](../tools/data-warehouse/README.md)). Blank in the seeded profile, where hours are seeded directly and job postings are faked (`SDC_DEV_FAKE_HIRING=1`) |
 | Paylocity / inventory workbooks | Files on the share | **Not read**; paths unset |
-| Scheduler integration | Live | **Off**; the Scheduler is not started in the dev environment |
+| Scheduler integration | Live, database `sdc_scheduler` | **Local only**: database `sdc_scheduler_dev` in the same MySQL container, made-up schedules, and the old Scheduler run by hand on 4003 when you need it ([Scheduler module](#scheduler-module-side-by-side-rig)) |
 | Hourly auto-refresh + *Refresh Data* | On | **Off** (`SDC_DEV_DISABLE_SYNC=1`) |
 | `NODE_ENV` | `production` (built with `next build`) | `development` (Turbopack, hot reload) |
 | Deploys | Merge to `master` | **Nothing you do here deploys.** Open a pull request |
@@ -186,6 +186,79 @@ they run PostgreSQL inside the test process and need neither Docker nor these se
 
 **Why port 5437.** Clear of a PostgreSQL already on 5432.
 
+### Scheduler module (side-by-side rig)
+
+The Scheduler module ([apps/reports/docs/scheduler/SPEC.md](../apps/reports/docs/scheduler/SPEC.md))
+is built against the old Scheduler running beside it, both on one dev database, `sdc_scheduler_dev`,
+in the same MySQL container. Edit in one app, watch the other. The old app owns the schema: its
+boot creates and updates the tables.
+
+**Bring-up, in order** (from the repo root unless it says otherwise):
+
+```bash
+# 1. The container. Picks up the init script mount; your data is kept.
+docker compose -f docker-compose.dev.yml up -d --wait
+
+# 2. Once per volume: the database and its three logins. A brand-new volume does this by itself.
+docker exec sdc_dev_mysql sh -c "mysql -uroot -pdevpassword < /docker-entrypoint-initdb.d/sdc-scheduler-dev.sql"
+
+# 3. The old Scheduler on 4003. Needs SDC_Scheduler/.env (below). Its first boot creates the tables.
+npm run start:scheduler            # or: cd SDC_Scheduler && node server.js
+
+# 4. Made-up schedules (job numbers 9001-9050). Run after step 3 has booted once.
+cd apps/reports
+npm run db:scheduler-seed-dev
+
+# 5. Reports with the module switched on (SCHEDULER_EXPERIMENTAL=1 from .env.dev.example).
+npm run dev                        # http://localhost:4006, sign in as elt@dev.local
+```
+
+`SDC_Scheduler/.env` (gitignored) for step 3:
+
+```ini
+PORT=4003
+MYSQL_HOST=127.0.0.1
+MYSQL_PORT=3317
+MYSQL_USER=scheduler_legacy
+MYSQL_PASSWORD=devpassword
+MYSQL_DATABASE=sdc_scheduler_dev
+AUTH_ENABLED=false
+SCHEDULER_SHARED_TOKEN=<the same string as SCHEDULER_SHARED_TOKEN in apps/reports/.env>
+```
+
+Leave everything else in that file unset: SMTP, `ETO_*`, `ETC_PLANNER_URL`,
+`ETC_SHARED_DATABASE_URL`, `ANTHROPIC_API_KEY`, Teams, Turnstile and the public ports. With them
+unset the old app sends no email and does not start its Total ETO, roster or hours jobs. With
+`AUTH_ENABLED=false` every request is treated as an admin, so keep it to your machine: it listens
+on all network interfaces, and Windows may ask whether to allow it through the firewall. Say no.
+
+**The logins** (created by [`dev/mysql-init/sdc-scheduler-dev.sql`](../dev/mysql-init/sdc-scheduler-dev.sql),
+password `devpassword`, loopback only):
+
+| Login | Can do | Used by |
+|---|---|---|
+| `scheduler_read` | Read `sdc_scheduler_dev` | Reports' `SCHEDULER_DATABASE_URL`: existing pages and the module's reads |
+| `reports_scheduler_svc` | Read and write rows, no schema changes | `SCHEDULER_SERVICE_DATABASE_URL`: the module's writes and the seed |
+| `scheduler_legacy` | Everything, on `sdc_scheduler_dev` only | The old Scheduler, whose boot changes the schema |
+
+**What the seed writes.** A standard schedule built from the old app's sections (05, 10, 40, 50)
+with every predecessor type and the six anchors (9001); a job with a baseline that has slipped
+two weeks (9004); a two-machine job (9003); one over-allocated person (Devon, on 9001 and 9004); a
+template; a Sales schedule (9050); billing milestones that are ready, sent, paid, past due and
+past terms; a delivered job (9006) with a service request and a work order linked to a task.
+Dates are laid out around the current week, so it stays current whenever you run it. Roster rows
+link to the baseline seed's `DEV` employees, so run `npm run db:seed-dev` first.
+
+**Reset.** Re-run `npm run db:scheduler-seed-dev`. It deletes and rewrites only its own projects,
+roster rows and service request, leaving anything else (and the old app's settings) alone. To start
+from nothing: stop the old Scheduler, then
+`docker exec sdc_dev_mysql mysql -uroot -pdevpassword -e "DROP DATABASE sdc_scheduler_dev"`,
+and repeat steps 2 to 4.
+
+**Background jobs.** `SCHEDULER_JOBS_OWNER` empty means the old app runs all of them. Locally it
+only has the nightly backup (02:00), service reminders (07:00) and the email digest (09:00); the
+last two do nothing without SMTP. Stop the old Scheduler when you are done with it.
+
 ### What the baseline seed creates
 
 12 employees with a reporting line across PM, mechanical, controls, build and
@@ -200,7 +273,8 @@ previous months; ETC entries for those months **locked** and the current month
 
 1. **No credentials that can write, and none for production's own database.**
    Total ETO, Power BI, the DataWarehouse and the Scheduler are only reachable
-   if you put their credentials in `.env`. The dev profile leaves them blank.
+   if you put their credentials in `.env`. The dev profile leaves them blank;
+   its `SCHEDULER_*` settings point at the local `sdc_scheduler_dev` only.
    The one you may add is `reports_dev` on the DataWarehouse, which is read-only
    ([Real data](#real-data-read-the-datawarehouse)).
 2. **The sync switch.** `SDC_DEV_DISABLE_SYNC=1` stops the hourly pass and makes
@@ -239,11 +313,11 @@ spreadsheet (see [SECURITY.md](../SECURITY.md)).
 
 | App | Why | What it would need |
 |---|---|---|
-| SDC Scheduler | Part of this repository (ADR 0007); has its own `docker-compose.local.yml` and MySQL | Its README and compose file in `SDC_Scheduler/` are authoritative |
+| SDC Scheduler, beyond the module rig | Part of this repository (ADR 0007); has its own `docker-compose.local.yml` and MySQL | Its README and compose file in `SDC_Scheduler/` are authoritative. Running it against `sdc_scheduler_dev` is covered in [Scheduler module](#scheduler-module-side-by-side-rig) |
 | Calendar | MySQL, but no schema bootstrap in the repo to build a database from | A schema export from production, with data removed |
 | Assemblies Library, State Logic Builder | Azure SQL and UNC file shares | An Azure SQL dev database and share |
 | Build Readiness Report (standalone) | Reads Total ETO (SQL Server) | A SQL Server container and a copy of the views it queries |
 | Desktop shell | Electron + Entra ID login | An Entra test tenant |
-| Linking Reports ↔ Scheduler locally | Needs both stacks and shared tokens | See the Scheduler's compose notes; use a different Reports DB port than 3307 |
+| Linking Reports ↔ Scheduler sign-in locally | Needs Entra ID or company-email accounts | The rig shares a token, but the `*@dev.local` logins are not company emails, so the Scheduler will not create accounts for them |
 
 These are gaps in what is *documented here*, not things that cannot be done.

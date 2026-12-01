@@ -30,6 +30,10 @@ services:
       - "127.0.0.1:3317:3306"
     volumes:
       - sdc_dev_mysql_data:/var/lib/mysql
+      # Runs once, when the volume is first created: the Scheduler module's
+      # database (sdc_scheduler_dev) and its dev logins. An existing volume
+      # needs it applied by hand once; see docs/DEV-ENVIRONMENT.md.
+      - ./dev/mysql-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-pdevpassword"]
       interval: 5s
