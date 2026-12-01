@@ -109,7 +109,7 @@ app.use(require('./routes/ssoCentral')({ pool, io, signToken, bcrypt, onAccountL
 
 // Server-to-server integration API for other SDC apps (bearer-token auth,
 // not a signed-in session) — also BEFORE the global requireAuth guard.
-app.use(require('./routes/integration')({ pool }));
+app.use(require('./routes/integration')({ pool, io }));
 
 // ─── Service module (Monica R2) ────────────────────────────────────────────
 // Built as ONE router factory returning two routers, because the customer

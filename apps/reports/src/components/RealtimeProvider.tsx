@@ -249,6 +249,19 @@ export function dismissAllChanges(): void {
   for (const l of changeListeners) l();
 }
 
+// ── Scheduler module signals ────────────────────────────────────────────────
+//
+// The old Scheduler saved something (modules/scheduler/service/legacy-listener.ts). Nothing
+// here acts on it: a Scheduler page subscribes and re-reads what the event names. Only
+// sessions holding scheduler:view receive these (api/realtime/stream).
+export type SchedulerSignal = { event: string; payload: { project?: string; key?: string; taskId?: number } | null };
+const schedulerListeners = new Set<(signal: SchedulerSignal) => void>();
+
+export function subscribeSchedulerSignals(cb: (signal: SchedulerSignal) => void): () => void {
+  schedulerListeners.add(cb);
+  return () => schedulerListeners.delete(cb);
+}
+
 // ── Connection state, for the banner to be honest about ─────────────────────
 //
 // The store itself is in lib/realtime-status.ts so LiveRefresh can read it without
@@ -298,9 +311,12 @@ export function RealtimeProvider() {
             | { type: "presence"; entries: PresenceEntry[] }
             | { type: "changes"; events: ChangeEvent[] }
             | { type: "hello"; sessionId: string }
-            | { type: "permissions" };
+            | { type: "permissions" }
+            | ({ type: "scheduler" } & SchedulerSignal);
           if (data.type === "presence") setPresence(data.entries);
-          else if (data.type === "permissions") {
+          else if (data.type === "scheduler") {
+            for (const l of schedulerListeners) l({ event: data.event, payload: data.payload });
+          } else if (data.type === "permissions") {
             // The Role Permissions matrix changed — no cell to patch, no diff to
             // apply client-side (unlike a "changes" event): every page under
             // this layout re-checks its OWN permission fresh on the next

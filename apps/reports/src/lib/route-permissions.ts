@@ -73,6 +73,11 @@ export const ROUTE_PERMISSIONS: readonly { path: string; permission: Permission 
   // data-management above: tracker:view can be ticked for any role, so it must
   // never be the first entry a role holds and become a fallback destination.
   { path: "/tracker", permission: "tracker:view" },
+  // The Scheduler module (2026-12-01, experimental). Last for the same reason as the
+  // tracker. No sidebar, split-view or pane entry while it is experimental: it is
+  // reached only from the Dashboard's "Experimental Scheduler" link, and its pages
+  // also refuse to render unless SCHEDULER_EXPERIMENTAL=1.
+  { path: "/scheduler", permission: "scheduler:view" },
 ];
 
 /** Longest-prefix match. "/" is the tools page and needs no permission of its own. */

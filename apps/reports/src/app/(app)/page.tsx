@@ -8,6 +8,7 @@ import { permittedRoutePaths } from "@/lib/pane-permissions";
 import { getSchedulerBaseUrlForRequest } from "@/lib/scheduler-link";
 import { withSchedulerSso } from "@/lib/scheduler-sso";
 import { adminFor, toolsFor, type ToolId } from "@/lib/tools";
+import { showExperimentalSchedulerLink } from "@/modules/scheduler/experimental";
 
 // The tools page: the site's bare address. One tile per tool the person has.
 //
@@ -93,6 +94,7 @@ export default async function ToolsPage({
   // Admin tile beside their tool), so they keep the grid.
   if (tools.length === 1 && !admin) redirect(tools[0]!.href);
 
+  const showExperimentalScheduler = showExperimentalSchedulerLink(session?.user?.role);
   const schedulerUrl = withSchedulerSso(
     `${await getSchedulerBaseUrlForRequest()}/?view=projects`,
     session?.user?.email,
@@ -127,6 +129,21 @@ export default async function ToolsPage({
                 <span className="mt-3 block text-base font-semibold text-sdc-navy">Project Scheduler</span>
                 <span className="mt-0.5 block text-sm text-sdc-gray-600">A separate app. Opens in a new tab.</span>
               </a>
+            </li>
+          )}
+          {/* The Scheduler being rebuilt inside this app (docs/scheduler/SPEC.md section 6), beside
+              the one it replaces. Its only way in while experimental: no sidebar entry. Needs
+              SCHEDULER_EXPERIMENTAL=1 on the server AND scheduler:view, so production never
+              shows it, ELT included. */}
+          {showExperimentalScheduler && (
+            <li>
+              <Link href="/scheduler" className={TILE}>
+                <TileIcon of="scheduler" />
+                <span className="mt-3 block text-base font-semibold text-sdc-navy">Experimental Scheduler</span>
+                <span className="mt-0.5 block text-sm text-sdc-gray-600">
+                  The new Scheduler, being built inside this app. Work in progress.
+                </span>
+              </Link>
             </li>
           )}
           {admin && (

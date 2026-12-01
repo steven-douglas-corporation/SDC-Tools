@@ -106,6 +106,21 @@ export type Permission =
   // reach it at all.
   | "tracker:view"
   | "tracker:edit"
+  // ── Scheduler module (2026-12-01, experimental) ─────────────────────────────
+  //
+  // The SDC Scheduler rebuilt as a module (docs/scheduler/SPEC.md section 6). All
+  // four ship OFF for every role, like the tracker's: only ELT holds them, through
+  // its wildcard. Because ELT holds everything, the SCHEDULER_EXPERIMENTAL
+  // environment flag (modules/scheduler/experimental.ts) is what keeps the module
+  // out of production while it is experimental, not these keys.
+  //
+  // VIEW reads every screen, EDIT changes tasks, team and projects, ADMIN is the
+  // old app's Setup and admin settings, MONEY shows contract value and milestone
+  // dollars (the old app's moneyAccess.js).
+  | "scheduler:view"
+  | "scheduler:edit"
+  | "scheduler:admin"
+  | "scheduler:money"
   // ── Feedback (2026-09-17) ─────────────────────────────────────────────────
   //
   // SUBMIT is seeded ON for every role, and that is the point rather than an

@@ -23,7 +23,7 @@ export type PermissionCatalogEntry = {
   indent?: boolean;
 };
 
-export const PERMISSION_SECTIONS = ["General", "Projects", "Monthly ETC", "Hours", "Standards", "Financial", "Internal Projects", "Feedback", "Administration"] as const;
+export const PERMISSION_SECTIONS = ["General", "Projects", "Monthly ETC", "Hours", "Standards", "Financial", "Internal Projects", "Scheduler", "Feedback", "Administration"] as const;
 
 export const PERMISSION_CATALOG: readonly PermissionCatalogEntry[] = [
   // Display labels only. The permission KEYS stay `job-hour-details:*` — they are
@@ -66,6 +66,12 @@ export const PERMISSION_CATALOG: readonly PermissionCatalogEntry[] = [
   // nothing useful: the page itself needs View.
   { keys: ["tracker:view"], label: "Internal Projects — View", section: "Internal Projects" },
   { keys: ["tracker:edit"], label: "Internal Projects — Edit (create and change projects and tasks)", section: "Internal Projects" },
+  // The Scheduler module (2026-12-01, experimental). All four ship OFF for every role, so
+  // only ELT holds them; the module is also hidden unless SCHEDULER_EXPERIMENTAL=1 is set.
+  { keys: ["scheduler:view"], label: "Scheduler — View", section: "Scheduler" },
+  { keys: ["scheduler:edit"], label: "Scheduler — Edit (tasks, team and projects)", section: "Scheduler" },
+  { keys: ["scheduler:admin"], label: "Scheduler — Admin (setup, imports, user and portal accounts)", section: "Scheduler" },
+  { keys: ["scheduler:money"], label: "Scheduler — Contract value and milestone amounts", section: "Scheduler" },
   { keys: ["feedback:submit"], label: "Feedback — Submit (the Flag button)", section: "Feedback" },
   { keys: ["feedback:view"], label: "Feedback — View the queue", section: "Feedback" },
   { keys: ["feedback:triage"], label: "Feedback — Triage (status, assign, respond)", section: "Feedback" },

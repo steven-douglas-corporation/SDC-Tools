@@ -90,6 +90,10 @@ type Envelope =
   | { type: "changes"; events: ChangeEvent[] }
   | { type: "hello"; sessionId: string }
   | { type: "permissions" }
+  // The Scheduler module's channel (modules/scheduler/service/legacy-listener.ts): the old
+  // Scheduler saved something, so a Scheduler page re-reads that kind of data. The stream
+  // route sends it only to sessions holding scheduler:view.
+  | { type: "scheduler"; event: string; payload: SchedulerSignal["payload"] }
   // Sent to the OLDER of two streams registered under one session id, so its route
   // handler can close itself. Never reaches a browser that is still the owner.
   | { type: "superseded" };
@@ -310,6 +314,19 @@ export function publishChanges(events: ChangeEvent[]): void {
 export function publishPermissionsChanged(): void {
   console.log(`[realtime] publishing permissions:updated to ${subscribers.size} connected session(s)`);
   broadcast({ type: "permissions" });
+}
+
+// The Scheduler module's channel. `event` is one of the module's allow-listed "*:updated"
+// names and `payload` the small hint the old app sent with it (a project, a settings key, a
+// task id), already sanitised by the caller. No payload is figures, so this is safe to send to
+// any session that may open the Scheduler; the stream route checks that.
+export type SchedulerSignal = {
+  event: string;
+  payload: { project?: string; key?: string; taskId?: number } | null;
+};
+
+export function publishSchedulerSignal(signal: SchedulerSignal): void {
+  broadcast({ type: "scheduler", event: signal.event, payload: signal.payload });
 }
 
 export function connectedSessionCount(): number {

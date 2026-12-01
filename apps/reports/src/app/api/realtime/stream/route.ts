@@ -1,5 +1,6 @@
 import { auth } from "@/lib/auth";
 import { subscribe, type RealtimeEnvelope } from "@/lib/realtime-hub";
+import { hasPermission } from "@/lib/permissions";
 
 // The server → browser event stream: presence updates and change notifications.
 //
@@ -16,6 +17,11 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const sessionId = url.searchParams.get("sessionId");
   if (!sessionId) return new Response("sessionId required", { status: 400 });
+
+  // The Scheduler module's signals name projects, so only a session that may open the
+  // Scheduler hears them. Decided once per stream, so a change to the role's permissions
+  // reaches this filter when the browser next opens a stream (a reload or a reconnect).
+  const hearsScheduler = hasPermission(session.user.role, "scheduler:view");
 
   const encoder = new TextEncoder();
   let unsubscribe: (() => void) | null = null;
@@ -42,6 +48,7 @@ export async function GET(request: Request) {
           }
           return;
         }
+        if (payload.type === "scheduler" && !hearsScheduler) return;
         controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
       };
 

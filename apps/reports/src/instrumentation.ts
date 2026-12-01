@@ -7,6 +7,20 @@ export async function register() {
   // Edge, so skip entirely there.
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
 
+  // The Scheduler module hears the old Scheduler's saves (docs/scheduler/SPEC.md section 5).
+  // Before the dev check below on purpose: it is not a refresh job, and the side-by-side rig it
+  // exists for runs with SDC_DEV_DISABLE_SYNC=1. Only with the experimental flag on and the old
+  // app's address set; startLegacyListener guards itself against a second start (HMR).
+  const { schedulerExperimentalEnabled } = await import("@/modules/scheduler/experimental");
+  if (schedulerExperimentalEnabled() && process.env.SCHEDULER_LEGACY_URL?.trim()) {
+    try {
+      const { startLegacyListener } = await import("@/modules/scheduler/service/legacy-listener");
+      startLegacyListener();
+    } catch (err) {
+      console.error("[scheduler] could not start the old-app listener:", err);
+    }
+  }
+
   // Local dev (docs/DEV-ENVIRONMENT.md): a developer's database holds seeded data,
   // not the company sources, so the hourly pull has nothing to read and could
   // overwrite what was seeded. Production never sets this. Checked before
