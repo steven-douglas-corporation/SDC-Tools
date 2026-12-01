@@ -206,9 +206,16 @@ until the old app is off.
 | `scheduler:money` | ELT (Rev 13.40) | contract value and milestone dollars                               |
 
 - Seeded off for every role except the pilot users; the ELT role has all of them, as everywhere.
-- Register the route in the four places in `.claude/docs/gotchas.md`: `src/lib/route-permissions.ts`
-  (late in the list), `src/components/Sidebar.tsx`, `src/lib/split-view.ts`,
-  `src/components/PaneView.tsx`. Labels in `src/lib/permission-catalog.ts`.
+- **Way in: an "Experimental Scheduler" link on the Dashboard**, in the header bar beside Manage
+  Jobs (`src/app/(app)/dashboard/page.tsx`). It shows only when both are true:
+  `SCHEDULER_EXPERIMENTAL=1` is set in the environment (local dev only until decided otherwise),
+  and the user has `scheduler:view`. The ELT role holds every permission, so the environment flag
+  is what keeps the link out of production even if module code is merged.
+- No sidebar entry, split-view or pane registration while it is experimental. Only
+  `src/lib/route-permissions.ts` (late in the list) and the labels in
+  `src/lib/permission-catalog.ts`. The pages also refuse to render without the flag. The sidebar,
+  `split-view.ts` and `PaneView.tsx` registrations (see `.claude/docs/gotchas.md`) come when it
+  stops being experimental.
 - `current-actor.ts` resolves the display name written to `task_history.changed_by` and
   `task_comments.author_name` from the session's `User` → `Employee`, so history reads the same in
   both apps.
@@ -348,8 +355,10 @@ route handler under `/api/scheduler/` calling the same service.
   `docs/DEV-ENVIRONMENT.md` says how.
 - **Schema.** Run the old app against `sdc_scheduler_dev` once (`AUTH_ENABLED=false`, port 4003);
   its boot creates the schema.
-- **Side-by-side rig.** Keep the old app running on 4003 and this app on 4006, both on
-  `sdc_scheduler_dev`. This is production's coexistence, locally: edit in one, watch the other.
+- **Side-by-side rig: this is where the module is built.** The old app runs on 4003 and this app
+  on 4006, both on `sdc_scheduler_dev`, and the module is opened from the Dashboard's "Experimental
+  Scheduler" link. This is production's coexistence, locally: edit in one, watch the other.
+  Nothing reaches production until a piece is usable and its pull request is asked for.
 - **Seed.** `scripts/scheduler/seed-dev.ts` (`npm run db:scheduler-seed-dev`) refuses any non-local
   database, like `prisma/seed-dev.ts`. It writes made-up data only: job numbers 9000–9099,
   invented customers, roster rows linked to dev `Employee` ids. It covers a standard schedule built
@@ -357,7 +366,7 @@ route handler under `/api/scheduler/` calling the same service.
   job, an over-allocated person, a template, a Sales schedule, financial milestones in every state,
   and a service request with a work order.
 - **Env** (`.env.dev.example`): `SCHEDULER_DATABASE_URL`, `SCHEDULER_SERVICE_DATABASE_URL`,
-  `SCHEDULER_LEGACY_URL=http://localhost:4003`, `SCHEDULER_SHARED_TOKEN`,
+  `SCHEDULER_LEGACY_URL=http://localhost:4003`, `SCHEDULER_SHARED_TOKEN`, `SCHEDULER_EXPERIMENTAL=1`,
   `SCHEDULER_JOBS_OWNER=` (empty means the old app runs everything). `SDC_DEV_DISABLE_SYNC=1` also
   stops this module's jobs.
 - **Docs.** `docs/DEV-ENVIRONMENT.md` and `docs/PORTS.md` get a scheduler section.
@@ -366,17 +375,19 @@ route handler under `/api/scheduler/` calling the same service.
 
 ## 12. Stages and work packages
 
-Each work package (WP) is one branch and one pull request, built to its acceptance checks. At most
-three run at once, and never two at once that touch the four route-registration files. Each stage
-closes with PARITY.md caught up to a named Rev before its screens reach pilot users.
+Each work package (WP) is one local branch, built to its acceptance checks on the side-by-side rig
+and committed locally. A pull request is opened only when the owner sees a usable piece and asks
+for one. At most three run at once, and never two at once that touch the same shared files
+(permissions, route permissions, the Dashboard header). Each stage closes with PARITY.md caught up
+to a named Rev before its screens reach pilot users.
 
 ### Stage 0 — Foundations (nothing visible)
 
-| WP                 | Contents                                                                                                                                                                                                                                                                                  | Accepted when                                                                                                                                                    |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0a Dev environment | Init script for `sdc_scheduler_dev` + dev logins; compose mount; `seed-dev.ts` and npm script; `.env.dev.example`; DEV-ENVIRONMENT and PORTS sections                                                                                                                                     | From a clean volume, following the doc, the old app on 4003 shows the seeded jobs                                                                                |
-| 0b Engine + parity | `SDC_Scheduler/lib/scheduleEngine.js` extracted (old app unchanged in behaviour, its own two `addBusinessDays` copies use it); `service/engine/` business days, predecessors, cascade, duration links, priorities; parity and worked-example tests                                        | `npm test` green; parity tests cover every predecessor type, lags, locks and milestones; old app boots and saves a task locally                                  |
-| 0c Skeleton        | `db.ts`, `current-actor.ts`, `schema-status.ts`, permissions (off except ELT and pilots), route registered, empty page; `legacy-signal.ts` + old app's `POST /api/integration/notify`; `legacy-listener.ts` with polling fallback; CI MySQL service; SQL for the production service login | A pilot user sees an empty Scheduler page; everyone else sees nothing; a notify call makes an open old-app tab refresh; an old-app save reaches the realtime hub |
+| WP                 | Contents                                                                                                                                                                                                                                                                                                                                                          | Accepted when                                                                                                                                                                                                       |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0a Dev environment | Init script for `sdc_scheduler_dev` + dev logins; compose mount; `seed-dev.ts` and npm script; `.env.dev.example`; DEV-ENVIRONMENT and PORTS sections                                                                                                                                                                                                             | From a clean volume, following the doc, the old app on 4003 shows the seeded jobs                                                                                                                                   |
+| 0b Engine + parity | `SDC_Scheduler/lib/scheduleEngine.js` extracted (old app unchanged in behaviour, its own two `addBusinessDays` copies use it); `service/engine/` business days, predecessors, cascade, duration links, priorities; parity and worked-example tests                                                                                                                | `npm test` green; parity tests cover every predecessor type, lags, locks and milestones; old app boots and saves a task locally                                                                                     |
+| 0c Skeleton        | `db.ts`, `current-actor.ts`, `schema-status.ts`, permissions (off except ELT and pilots), `SCHEDULER_EXPERIMENTAL` flag, "Experimental Scheduler" Dashboard link, route permission, empty page; `legacy-signal.ts` + old app's `POST /api/integration/notify`; `legacy-listener.ts` with polling fallback; CI MySQL service; SQL for the production service login | With the flag on, a pilot user sees the Dashboard link and an empty Scheduler page; without the flag, nobody sees either; a notify call makes an open old-app tab refresh; an old-app save reaches the realtime hub |
 
 ### Stage 1 — Schedule, read-only
 
