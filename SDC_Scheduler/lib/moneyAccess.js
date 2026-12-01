@@ -73,13 +73,17 @@ function hideMoney(rows) {
   return rows;
 }
 
-// Total ETO costing (routes/eto.js): sales price, both margins and every cost
-// figure go. Hours are not money and stay. money_hidden tells the page the
-// figures were withheld, so it says so instead of showing "no costing".
-// test/moneyHide.test.js fails if a new money column is added to the costing
-// query without being listed here.
-const COSTING_MONEY_KEYS = [
-  'SalesPrice', 'BudgetMargin', 'ActualMargin',
+// Total ETO costing (routes/eto.js): the sales price and both margins go,
+// because margin and cost give the price back. Hours stay. money_hidden tells
+// the page the figures were withheld, so it says so instead of showing
+// "no costing".
+//
+// Material, labor and total cost are NOT hidden here: who may see purchasing-
+// side costs is a separate decision (own PR). They are listed so that
+// test/moneyHide.test.js fails if a NEW column is added to the costing query
+// without being put in one list or the other.
+const COSTING_MONEY_KEYS = ['SalesPrice', 'BudgetMargin', 'ActualMargin'];
+const COSTING_VISIBLE_KEYS = [
   'EstEngLabor', 'ActEngLabor', 'EstMfgLabor', 'ActMfgLabor',
   'EstMaterials', 'ActMaterials', 'TotalEstimate', 'TotalActualCost',
 ];
@@ -126,61 +130,8 @@ function hideServiceHistory(rows) {
   return rows;
 }
 
-// ── Total ETO part cost, vendor / PO prices, readiness costs ────────────────
-// The ETO routes keep their results in a 5-minute cache shared by every user,
-// so each of these works on a COPY — never on the cached object.
-const PARTCOST_MONEY_KEYS = ['estimated', 'actual', 'purchased', 'received', 'paid', 'leftToPay', 'etc', 'projection', 'etoEstimate'];
-function hidePartCost(d) {
-  if (!d) return d;
-  const out = { ...d };
-  PARTCOST_MONEY_KEYS.forEach(k => { if (k in out) out[k] = null; });
-  out.money_hidden = true;
-  return out;
-}
-// Vendor status: the price of every PO and of every line on it.
-function hideVendorStatus(d) {
-  if (!d) return d;
-  const out = structuredClone(d);
-  (out.vendors || []).forEach(v => (v.pos || []).forEach(po => {
-    if ('price' in po) po.price = null;
-    (po.lines || []).forEach(l => { if ('price' in l) l.price = null; });
-  }));
-  out.money_hidden = true;
-  return out;
-}
-// The lines of one PO.
-function hidePoLines(lines) {
-  return (lines || []).map(l => ({ ...l, price: null, money_hidden: true }));
-}
-// Readiness: every part's unit price and every assembly / job-total cost.
-const READINESS_MONEY_KEYS = new Set(['cost', 'unitPrice', 'UnitPrice']);
-function nullKeysDeep(v) {
-  if (Array.isArray(v)) return v.map(nullKeysDeep);
-  if (v && typeof v === 'object') {
-    const o = {};
-    for (const k of Object.keys(v)) o[k] = READINESS_MONEY_KEYS.has(k) ? null : nullKeysDeep(v[k]);
-    return o;
-  }
-  return v;
-}
-function hideReadiness(d) {
-  if (!d) return d;
-  const out = nullKeysDeep(d);
-  out.money_hidden = true;
-  return out;
-}
-// Manually kept Vendor POs: the PO price column.
-function hideVendorPos(rows) {
-  (Array.isArray(rows) ? rows : [rows]).forEach(r => {
-    if (!r) return;
-    if ('po_price' in r) r.po_price = null;
-    r.money_hidden = true;
-  });
-  return rows;
-}
-
 module.exports = {
   canSeeMoney, hideMoney, forgetMoneyAccess,
-  COSTING_MONEY_KEYS, PARTCOST_MONEY_KEYS, hidePartCost, hideVendorStatus, hidePoLines, hideReadiness, hideVendorPos,
+  COSTING_MONEY_KEYS, COSTING_VISIBLE_KEYS,
   hideCosting, hideServiceRequest, hideServiceQuote, hideServiceHistory,
 };
