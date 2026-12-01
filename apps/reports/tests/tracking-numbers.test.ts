@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { formatCarrier, parseTrackingNumbers, trackingUrl } from "../src/lib/tracking-numbers";
 
-// Tracking numbers out of Total ETO's free-text Custom2. The cases are the warehouse plan's
-// (tools/data-warehouse/INBOUND-TRACKING-PLAN.md §5.2), with made-up numbers.
+// Tracking numbers out of Total ETO's free-text Custom2. The cases are the planned data-warehouse
+// parser's, with made-up numbers.
 
 const parse = (s: string | null) => parseTrackingNumbers(s).map((t) => [t.number, t.carrier]);
 

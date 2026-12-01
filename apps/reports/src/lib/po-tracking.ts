@@ -6,8 +6,8 @@ import { parseTrackingNumbers, type TrackingNumber } from "@/lib/tracking-number
 // ── A PO's tracking numbers, from Total ETO (2026-11-30) ──────────────────────────────────
 //
 // Total ETO keeps no tracking field of its own; the buyers who record tracking type it into the
-// PO header's unlabeled Custom2 (tblPurchaseOrderHeader.PurchaseOrderHeaderCustom2: 247 of the
-// 4,255 POs dated 2026, as of 2026-11-24, per tools/data-warehouse/INBOUND-TRACKING-PLAN.md).
+// PO header's unlabeled Custom2 (tblPurchaseOrderHeader.PurchaseOrderHeaderCustom2). Few POs
+// have it filled in (about 6% of those dated 2026, as of 2026-11-24), so most say "None".
 // Read live, one PO at a time, when a PO panel opens (Job Details > Procurement, Open POs,
 // Build Readiness), the way that panel already reads the PO's BOM. The Scheduler's own tracking
 // column (vendor_pos.tracking) is not read here (2026-11-30, by request: Total ETO only).
