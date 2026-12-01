@@ -97,6 +97,12 @@ function assertReadOnly(sql) {
 const MONEY_IDENT = /\b(contract_value|po_amount|quote_amount|amount|po_price|materials_estimate|project_financials|service_quotes|job_estimates)\b/i;
 const MONEY_COLUMNS = ['contract_value', 'po_amount', 'quote_amount', 'amount', 'po_price', 'materials_estimate'];
 function assertNoMoney(sql) {
+  // No comments. A quote inside a comment is not a string to MySQL, so the
+  // literal-stripping below would swallow real SQL between two of them and let
+  // a column through: SELECT name, /* ' */ contract_value AS x /* ' */ FROM projects.
+  // The assistant has no need for comments, so refuse them (this also refuses
+  // a "#" or "--" inside a quoted value; the assistant can rephrase).
+  if (/\/\*|--|#/.test(String(sql || ''))) throw new Error('Comments are not allowed in assistant queries.');
   // Text inside quotes is data, not a column ("amount due" is fine).
   const s = String(sql || '').replace(/'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.)*"/g, "''");
   const m = s.match(MONEY_IDENT);
@@ -126,7 +132,9 @@ function stripMoneyKeys(result) {
   const clean = (r) => {
     if (r && typeof r === 'object') {
       MONEY_COLUMNS.forEach(k => { if (k in r) delete r[k]; });
-      if (typeof r.detail === 'string') hideServiceHistory(r);
+      // Every string value, not just one called "detail": a renamed or
+      // concatenated column (SELECT detail AS note ...) carries the same text.
+      for (const k of Object.keys(r)) if (typeof r[k] === 'string') r[k] = hideServiceHistory({ detail: r[k] }).detail;
     }
     return r;
   };

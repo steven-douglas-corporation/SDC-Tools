@@ -395,3 +395,33 @@ test('vendor POs: non-ELT list shows no price; their save never wipes the stored
   assert.strictEqual(pool.state.row.po_price, '$6,000');
   assert.strictEqual(elt.body.po_price, '$6,000');
 });
+
+// ═══ Added after the third review round ═══
+
+test('history masking: a deleted-quote line is masked too', () => {
+  const [a, b] = money.hideServiceHistory([
+    { detail: 'Quote Q-1 ($4,200) deleted.' },
+    { detail: 'Quote Q-7 (rev B) ($4,200) deleted.' },
+  ]);
+  assert.strictEqual(a.detail, 'Quote Q-1 deleted.');
+  assert.strictEqual(b.detail, 'Quote Q-7 (rev B) deleted.');
+});
+
+test('assistant: history text is masked whatever the column is called', () => {
+  const out = agent.stripMoneyKeys({ rows: [
+    { note: 'Updated PO value: "$172,000" → "$180,000".' },
+    { combined: 'quote_added: Quote Q-1 ($4,200) logged.', n: 3 },
+  ] });
+  assert.strictEqual(out.rows[0].note, 'Updated PO value: (withheld) → (withheld).');
+  assert.strictEqual(out.rows[1].combined, 'quote_added: Quote Q-1 logged.');
+  assert.strictEqual(out.rows[1].n, 3, 'non-strings are left alone');
+});
+
+test('assistant: SQL comments are refused, so a quote inside one cannot hide a column', () => {
+  for (const sql of [
+    "SELECT name, /* ' */ contract_value AS x /* ' */ FROM projects",
+    "SELECT name, contract_value AS x -- '\nFROM projects",
+    "SELECT name, contract_value AS x # '\nFROM projects",
+    'SELECT name /* hello */ FROM projects',
+  ]) assert.throws(() => agent.assertNoMoney(sql), /Comments are not allowed/, sql);
+});

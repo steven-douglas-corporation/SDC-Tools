@@ -115,13 +115,13 @@ function hideServiceQuote(rows) {
 // and the quote value in an "old → new" pair, and the "($4,200)" after a quote
 // number — so a dollar figure in ordinary text (service details) is left alone.
 //   Updated PO value: "$172,000" → "$180,000"   →   PO value: (withheld) → (withheld)
-//   Quote Q-1 ($4,200) logged                    →   Quote Q-1 logged
+//   Quote Q-1 ($4,200) logged / deleted          →   Quote Q-1 logged / deleted
 function hideServiceHistory(rows) {
   (Array.isArray(rows) ? rows : [rows]).forEach(h => {
     if (!h || typeof h.detail !== 'string') return;
     h.detail = h.detail
       .replace(/((?:PO value|value): )("[^"]*"|\(empty\)) → ("[^"]*"|\(empty\))/g, '$1(withheld) → (withheld)')
-      .replace(/^(Quote [^:]*?) \(\$[\d,]+(?:\.\d+)?\)(?= logged)/, '$1');
+      .replace(/\b(Quote [^:]*?) \(\$[\d,]+(?:\.\d+)?\)(?= logged| deleted)/, '$1');
   });
   return rows;
 }
