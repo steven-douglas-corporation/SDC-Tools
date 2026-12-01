@@ -1,6 +1,6 @@
 'use strict';
 const { Router } = require('express');
-const { canSeeMoney, hideCosting } = require('../lib/moneyAccess');
+const { canSeeMoney, hideCosting, hidePartCost, hideVendorStatus, hidePoLines, hideReadiness } = require('../lib/moneyAccess');
 
 module.exports = function createRouter(deps) {
   const { pool, io, requireRole, etoDb, ops } = deps;
@@ -66,15 +66,19 @@ module.exports = function createRouter(deps) {
   router.get('/api/eto/readiness/:job', async (req, res) => {
     const job = parseInt(req.params.job, 10);
     if (!Number.isInteger(job)) return res.status(400).json({ error: 'job must be a number' });
+    // Part unit prices and assembly / job costs are ELT-only (lib/moneyAccess.js).
+    // The cache is shared, so hide on a copy.
+    const seesMoney = await canSeeMoney(req, pool);
+    const shape = (d) => (seesMoney ? d : hideReadiness(d));
     const cached = _readinessCache.get(job);
     if (cached && !req.query.refresh && Date.now() - cached.at < 5 * 60 * 1000) {
-      return res.json({ ...cached.data, cached: true });
+      return res.json({ ...shape(cached.data), cached: true });
     }
     try {
       const data = await etoDb.getReadiness(job);
       if (!data) return res.status(404).json({ error: `No ETO specs found for job ${job}` });
       _readinessCache.set(job, { at: Date.now(), data });
-      res.json(data);
+      res.json(shape(data));
     } catch (e) {
       console.error('[eto] readiness failed:', e.message);
       res.status(503).json({ error: e.message });
@@ -84,14 +88,17 @@ module.exports = function createRouter(deps) {
   router.get('/api/eto/vendors/:job', async (req, res) => {
     const job = parseInt(req.params.job, 10);
     if (!Number.isInteger(job)) return res.status(400).json({ error: 'job must be a number' });
+    // PO and line prices are ELT-only; the cache is shared, so hide on a copy.
+    const seesMoney = await canSeeMoney(req, pool);
+    const shape = (d) => (seesMoney ? d : hideVendorStatus(d));
     const cached = _vendorStatusCache.get(job);
     if (cached && !req.query.refresh && Date.now() - cached.at < 5 * 60 * 1000) {
-      return res.json({ ...cached.data, cached: true });
+      return res.json({ ...shape(cached.data), cached: true });
     }
     try {
       const data = await etoDb.getVendorStatus(job);
       _vendorStatusCache.set(job, { at: Date.now(), data });
-      res.json(data);
+      res.json(shape(data));
     } catch (e) {
       console.error('[eto] vendor status failed:', e.message);
       res.status(503).json({ error: e.message });
@@ -101,14 +108,17 @@ module.exports = function createRouter(deps) {
   router.get('/api/eto/partcost/:job', async (req, res) => {
     const job = parseInt(req.params.job, 10);
     if (!Number.isInteger(job)) return res.status(400).json({ error: 'job must be a number' });
+    // Materials estimated / actual / purchased / received / paid are ELT-only.
+    const seesMoney = await canSeeMoney(req, pool);
+    const shape = (d) => (seesMoney ? d : hidePartCost(d));
     const cached = _partCostCache.get(job);
     if (cached && !req.query.refresh && Date.now() - cached.at < 5 * 60 * 1000) {
-      return res.json({ ...(await applyEstimateOverride(cached.data, job)), cached: true });
+      return res.json({ ...shape(await applyEstimateOverride(cached.data, job)), cached: true });
     }
     try {
       const data = await etoDb.getPartCost(job);
       _partCostCache.set(job, { at: Date.now(), data });
-      res.json(await applyEstimateOverride(data, job));
+      res.json(shape(await applyEstimateOverride(data, job)));
     } catch (e) {
       console.error('[eto] part cost failed:', e.message);
       res.status(503).json({ error: e.message });
@@ -118,6 +128,9 @@ module.exports = function createRouter(deps) {
   router.put('/api/eto/partcost/:job/estimate', requireRole('editor'), async (req, res) => {
     const job = parseInt(req.params.job, 10);
     if (!Number.isInteger(job)) return res.status(400).json({ error: 'job must be a number' });
+    // The materials estimate is a dollar figure only the ELT is shown, so only
+    // the ELT sets it — and a clear message beats a save that quietly does nothing.
+    if (!(await canSeeMoney(req, pool))) return res.status(403).json({ error: 'Only the ELT can change the materials estimate.', code: 'ELT_ONLY' });
     const raw = req.body ? req.body.estimate : undefined;
     if (raw === null || raw === '' || raw === undefined) {
       await pool.query('DELETE FROM job_estimates WHERE job = ?', [String(job)]);
@@ -163,7 +176,8 @@ module.exports = function createRouter(deps) {
     const po = parseInt(req.params.po, 10);
     if (!Number.isInteger(job) || !Number.isInteger(po)) return res.status(400).json({ error: 'job and po must be numbers' });
     try {
-      res.json(await etoDb.getPoLines(job, po));
+      const lines = await etoDb.getPoLines(job, po);
+      res.json((await canSeeMoney(req, pool)) ? lines : hidePoLines(lines));
     } catch (e) {
       res.status(503).json({ error: e.message });
     }

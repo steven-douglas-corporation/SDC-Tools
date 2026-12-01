@@ -12964,7 +12964,7 @@ async function _vpoLoadLines(box) {
         <span class="num">${l.qty ?? ''}</span>
         <span class="num">${l.received ?? 0}</span>
         <span class="${revised ? 'vpo-line-revised' : ''}" title="${revised ? `Buyer revised this date — originally ${fmt(l.dateRequired)}` : ''}">${fmt(due)}${revised ? ' ↻' : ''}</span>
-        <span class="num">${l.price != null ? '$' + Number(l.price).toFixed(2) : '—'}</span>
+        <span class="num">${l.money_hidden ? 'Withheld' : l.price != null ? '$' + Number(l.price).toFixed(2) : '—'}</span>
       </div>`;
     }).join('')}`;
 }
@@ -13055,7 +13055,7 @@ function renderVendorPOsPage() {
     const slipTip = slipped ? (r.eta > r.eta_original ? `Slipped from ${_vpoFmtDate(r.eta_original)} — buyer revised the date in ETO` : `Moved up from ${_vpoFmtDate(r.eta_original)} — buyer revised the date in ETO`) : '';
     const slipMark = slipped ? ` <span class="vpo-slip" title="${escapeHtml(slipTip)}">↻</span>` : '';
     const priBadge = r.priority ? `<span class="vpo-pri-badge" title="Priority ${r.priority}">${r.priority}</span> ` : '';
-    const priceCell = r.complete ? (r.completed_on ? escapeHtml(_vpoFmtDate(r.completed_on)) : '') : (r.po_price ? escapeHtml(String(r.po_price)) : '');
+    const priceCell = r.complete ? (r.completed_on ? escapeHtml(_vpoFmtDate(r.completed_on)) : '') : (r.money_hidden ? 'Withheld' : r.po_price ? escapeHtml(String(r.po_price)) : '');
     return `<div class="sp-prow vpo-row vpo-st-${sName}" data-id="${r.id}">
       <div class="sp-prow-line">
         ${isList ? `<input type="checkbox" class="vpo-bulk-chk" data-id="${r.id}"/>` : '<span></span>'}
@@ -13128,7 +13128,7 @@ function renderVendorPOsPage() {
   const etaStrOf = (r) => { const e = _vpoEtaMs(r); return e != null ? fmtDate(new Date(e).toISOString().slice(0, 10)) : '—'; };
   const vRangeOpts = [{ v: 7, t: '1 week' }, { v: 14, t: '2 weeks' }, { v: 21, t: '3 weeks' }, { v: 28, t: '4 weeks' }, { v: 99999, t: 'All time' }];
   const openVal = openPOs.reduce((s, r) => s + (r.po_price ? parseFloat(r.po_price)||0 : 0), 0);
-  const openValStr = openVal > 0 ? '$' + openVal.toLocaleString('en-US', { maximumFractionDigits: 0 }) : '—';
+  const openValStr = openPOs.some(r => r.money_hidden) ? 'Withheld' : openVal > 0 ? '$' + openVal.toLocaleString('en-US', { maximumFractionDigits: 0 }) : '—';
   const dashHtml = `
     <div class="sp-dash vpo-dash-main">
       <div class="sp-dcard">
@@ -13192,7 +13192,7 @@ function renderVendorPOsPage() {
         <label class="sp-add-f"><span>ETA</span><input name="eta" type="date"/></label>
         <label class="sp-add-f"><span>PM</span><input name="pm" list="vpo-pm-list" autocomplete="off"/></label>
         <label class="sp-add-f"><span>Tracking</span><input name="tracking" autocomplete="off"/></label>
-        <label class="sp-add-f"><span>PO Price</span><input name="po_price" autocomplete="off"/></label>
+        <label class="sp-add-f"><span>PO Price</span><input name="po_price" autocomplete="off" ${(state.vendorPOs || []).some(r => r.money_hidden) ? 'disabled placeholder="Withheld — ELT only" title="Only the ELT can see or set the PO price."' : ''}/></label>
         <label class="sp-add-f sp-add-f-grow"><span>Comments</span><input name="comments" autocomplete="off"/></label>
         <button class="btn-primary sp-add-btn" type="submit">Add</button>
       </form>

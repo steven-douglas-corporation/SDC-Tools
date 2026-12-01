@@ -216,3 +216,182 @@ test('quote PUT: a non-ELT save neither changes nor returns the amount', async (
   assert.strictEqual(r.body.amount, null);
   assert.strictEqual(r.body.money_hidden, true);
 });
+
+// ═══ Added after review: part cost, vendor / PO prices, readiness, assistant ═══
+
+test('history masking: a quote number that contains a parenthesis', () => {
+  const [a, b] = money.hideServiceHistory([
+    { detail: 'Quote Q-7 (rev B) ($4,200) logged, sent 2026-11-01.' },
+    { detail: 'Quote Q-8 ($1,000.50) logged.' },
+  ]);
+  assert.strictEqual(a.detail, 'Quote Q-7 (rev B) logged, sent 2026-11-01.');
+  assert.strictEqual(b.detail, 'Quote Q-8 logged.');
+});
+
+test('hide helpers work on a copy: the cached ETO object keeps its real figures', () => {
+  const vendors = { job: 1, vendors: [{ name: 'V', pos: [{ po: '9', price: 1234, lines: [{ price: 12, qty: 2 }] }] }] };
+  const hiddenV = money.hideVendorStatus(vendors);
+  assert.strictEqual(hiddenV.vendors[0].pos[0].price, null);
+  assert.strictEqual(hiddenV.vendors[0].pos[0].lines[0].price, null);
+  assert.strictEqual(hiddenV.vendors[0].pos[0].lines[0].qty, 2, 'non-money kept');
+  assert.strictEqual(vendors.vendors[0].pos[0].price, 1234, 'original untouched');
+
+  const readiness = { totals: { parts: 3, cost: 900 }, specs: [{ assemblies: [{ stats: { total: 2, cost: 500 }, parts: [{ pn: 'A', unitPrice: 4.5, qty: 2 }] }] }] };
+  const hiddenR = money.hideReadiness(readiness);
+  assert.strictEqual(hiddenR.totals.cost, null);
+  assert.strictEqual(hiddenR.totals.parts, 3);
+  assert.strictEqual(hiddenR.specs[0].assemblies[0].parts[0].unitPrice, null);
+  assert.strictEqual(hiddenR.specs[0].assemblies[0].parts[0].qty, 2);
+  assert.strictEqual(readiness.totals.cost, 900, 'original untouched');
+  assert.strictEqual(readiness.specs[0].assemblies[0].parts[0].unitPrice, 4.5, 'original untouched');
+
+  const pc = { job: 1, estimated: 10, actual: 9, purchased: 8, received: 7, paid: 6, leftToPay: 2, etc: 1, projection: 9, pctPaid: 75 };
+  const hiddenP = money.hidePartCost(pc);
+  for (const k of money.PARTCOST_MONEY_KEYS) if (k in pc) assert.strictEqual(hiddenP[k], null, k);
+  assert.strictEqual(hiddenP.pctPaid, 75, 'percentages are not dollars');
+  assert.strictEqual(pc.purchased, 8, 'original untouched');
+
+  const lines = money.hidePoLines([{ partNumber: 'A', qty: 2, price: 3.5 }]);
+  assert.strictEqual(lines[0].price, null);
+  assert.strictEqual(lines[0].qty, 2);
+});
+
+test('assistant: history text through run_select is masked, po_price is stripped', () => {
+  const out = agent.stripMoneyKeys({ rows: [
+    { id: 1, detail: 'Updated PO value: "$172,000" → "$180,000"; Machine type: "A" → "B".', po_price: '$5,000' },
+    { id: 2, detail: 'Quote Q-1 ($4,200) logged.' },
+  ] });
+  assert.strictEqual(out.rows[0].detail, 'Updated PO value: (withheld) → (withheld); Machine type: "A" → "B".');
+  assert.ok(!('po_price' in out.rows[0]));
+  assert.strictEqual(out.rows[1].detail, 'Quote Q-1 logged.');
+});
+
+test('assistant: price and estimate columns are refused for non-ELT', () => {
+  for (const sql of ['SELECT po_price FROM vendor_pos', 'SELECT materials_estimate FROM job_estimates', 'SELECT * FROM job_estimates'])
+    assert.throws(() => agent.assertNoMoney(sql), /ELT/, sql);
+});
+
+test('assistant: harmless queries that merely mention a star, projects or the word "amount" pass', () => {
+  for (const sql of [
+    'SELECT t.* FROM tasks t JOIN projects p ON p.name = t.project',
+    'SELECT progress * 100 AS pct FROM tasks t JOIN projects p ON p.name = t.project',
+    "SELECT id FROM tasks WHERE name = 'amount due'",
+    'SELECT name FROM projects',
+  ]) assert.doesNotThrow(() => agent.assertNoMoney(sql), sql);
+});
+
+test('assistant: stars that really reach projects / service_requests are still refused', () => {
+  for (const sql of [
+    'SELECT * FROM projects',
+    'SELECT DISTINCT * FROM service_requests',
+    'SELECT p.* FROM projects p',
+    'SELECT s.* FROM service_requests AS s',
+    'SELECT projects.* FROM projects',
+    'SELECT * FROM tasks t JOIN projects p ON p.name = t.project',
+  ]) assert.throws(() => agent.assertNoMoney(sql), /not available/, sql);
+});
+
+// ── the ETO routes ──────────────────────────────────────────────────────────
+function makeEtoStub() {
+  const calls = { partcost: 0 };
+  return {
+    calls,
+    CONFIGURED: true,
+    getPartCost: async () => { calls.partcost++; return { job: 5, estimated: 100, actual: 90, purchased: 80, received: 70, paid: 60, leftToPay: 20, etc: 20, projection: 100, pctPaid: 75 }; },
+    getVendorStatus: async () => ({ job: 5, vendors: [{ name: 'V', pos: [{ po: '9', price: 1234, lines: [{ price: 12, qty: 2 }] }] }] }),
+    getReadiness: async () => ({ job: 5, totals: { parts: 3, cost: 900 }, specs: [] }),
+    getPoLines: async () => [{ partNumber: 'A', qty: 2, price: 3.5 }],
+    getProjectCosting: async () => ({}),
+  };
+}
+function loadEto(pool, etoDb) {
+  delete require.cache[require.resolve('../routes/eto')];
+  const create = require('../routes/eto');
+  return create({ pool, io: { emit() {} }, requireRole: () => (_q, _s, n) => n && n(), etoDb, ops: {} });
+}
+
+test('ETO routes: non-ELT get no dollars, the ELT still does, and the cache is not poisoned', async () => {
+  const pool = makePool();
+  const eto = makeEtoStub();
+  const router = loadEto(pool, eto);
+
+  const nonElt = asUser('PM');
+  const pc = await call(find(router, 'get', '/api/eto/partcost/:job'), { ...nonElt, params: { job: '5' } });
+  assert.strictEqual(pc.body.purchased, null);
+  assert.strictEqual(pc.body.estimated, null);
+  assert.strictEqual(pc.body.money_hidden, true);
+
+  const vs = await call(find(router, 'get', '/api/eto/vendors/:job'), { ...nonElt, params: { job: '5' } });
+  assert.strictEqual(vs.body.vendors[0].pos[0].price, null);
+  assert.strictEqual(vs.body.vendors[0].pos[0].lines[0].price, null);
+
+  const rd = await call(find(router, 'get', '/api/eto/readiness/:job'), { ...nonElt, params: { job: '5' } });
+  assert.strictEqual(rd.body.totals.cost, null);
+  assert.strictEqual(rd.body.totals.parts, 3);
+
+  const pl = await call(find(router, 'get', '/api/eto/po/:job/:po/lines'), { ...nonElt, params: { job: '5', po: '9' } });
+  assert.strictEqual(pl.body[0].price, null);
+
+  // the ELT right after, from the same caches
+  const elt = asUser('ELT');
+  const pc2 = await call(find(router, 'get', '/api/eto/partcost/:job'), { ...elt, params: { job: '5' } });
+  assert.strictEqual(pc2.body.purchased, 80);
+  const vs2 = await call(find(router, 'get', '/api/eto/vendors/:job'), { ...elt, params: { job: '5' } });
+  assert.strictEqual(vs2.body.vendors[0].pos[0].price, 1234);
+  const rd2 = await call(find(router, 'get', '/api/eto/readiness/:job'), { ...elt, params: { job: '5' } });
+  assert.strictEqual(rd2.body.totals.cost, 900);
+});
+
+test('materials estimate PUT: only the ELT may set it, with a clear message', async () => {
+  const pool = makePool();
+  const router = loadEto(pool, makeEtoStub());
+  const put = find(router, 'put', '/api/eto/partcost/:job/estimate');
+  const no = await call(put, { ...asUser('PM'), params: { job: '5' }, body: { estimate: 5000 } });
+  assert.strictEqual(no.code, 403);
+  assert.match(no.body.error, /ELT/);
+  const yes = await call(put, { ...asUser('ELT'), params: { job: '5' }, body: { estimate: 5000 } });
+  assert.strictEqual(yes.code, 200);
+});
+
+// ── manually kept Vendor POs ────────────────────────────────────────────────
+function makeVpoPool() {
+  const state = { row: { id: 3, po: 'P-1', vendor: 'V', po_price: '$5,000', complete: 0 } };
+  return {
+    state,
+    async query(sql, args = []) {
+      const s = String(sql).replace(/\s+/g, ' ').trim();
+      if (/^SELECT reports_user_id FROM users/i.test(s)) return [[{ reports_user_id: 5 }]];
+      if (/^SELECT \* FROM vendor_pos ORDER BY/i.test(s)) return [[{ ...state.row }]];
+      if (/^SELECT \* FROM vendor_pos WHERE id/i.test(s)) return [[{ ...state.row }]];
+      if (/^UPDATE vendor_pos SET/i.test(s)) {
+        const cols = s.match(/SET (.*) WHERE/i)[1].split(',').map(x => x.trim().replace(/`/g, '').split(' ')[0]);
+        cols.forEach((c, i) => { state.row[c] = args[i]; });
+        return [{ affectedRows: 1 }];
+      }
+      return [[], []];
+    },
+  };
+}
+function loadVpo(pool) {
+  delete require.cache[require.resolve('../routes/vendorPos')];
+  const create = require('../routes/vendorPos');
+  return create({ pool, io: { emit() {} }, requireRole: () => (_q, _s, n) => n && n() });
+}
+
+test('vendor POs: non-ELT list shows no price; their save never wipes the stored price', async () => {
+  const pool = makeVpoPool();
+  const router = loadVpo(pool);
+  const list = await call(find(router, 'get', '/api/vendor-pos'), { ...asUser('PM') });
+  assert.strictEqual(list.body[0].po_price, null);
+  assert.strictEqual(list.body[0].money_hidden, true);
+
+  const put = find(router, 'put', '/api/vendor-pos/:id');
+  const r = await call(put, { ...asUser('PM'), params: { id: '3' }, body: { po_price: '', vendor: 'V2' } });
+  assert.strictEqual(pool.state.row.po_price, '$5,000', 'stored price untouched');
+  assert.strictEqual(pool.state.row.vendor, 'V2', 'the ordinary edit still saved');
+  assert.strictEqual(r.body.po_price, null);
+
+  const elt = await call(put, { ...asUser('ELT'), params: { id: '3' }, body: { po_price: '$6,000' } });
+  assert.strictEqual(pool.state.row.po_price, '$6,000');
+  assert.strictEqual(elt.body.po_price, '$6,000');
+});

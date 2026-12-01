@@ -121,12 +121,66 @@ function hideServiceHistory(rows) {
     if (!h || typeof h.detail !== 'string') return;
     h.detail = h.detail
       .replace(/((?:PO value|value): )("[^"]*"|\(empty\)) → ("[^"]*"|\(empty\))/g, '$1(withheld) → (withheld)')
-      .replace(/(\bQuote [^(;]*?) \(\$[\d,]+(?:\.\d+)?\)/g, '$1');
+      .replace(/^(Quote [^:]*?) \(\$[\d,]+(?:\.\d+)?\)(?= logged)/, '$1');
+  });
+  return rows;
+}
+
+// ── Total ETO part cost, vendor / PO prices, readiness costs ────────────────
+// The ETO routes keep their results in a 5-minute cache shared by every user,
+// so each of these works on a COPY — never on the cached object.
+const PARTCOST_MONEY_KEYS = ['estimated', 'actual', 'purchased', 'received', 'paid', 'leftToPay', 'etc', 'projection', 'etoEstimate'];
+function hidePartCost(d) {
+  if (!d) return d;
+  const out = { ...d };
+  PARTCOST_MONEY_KEYS.forEach(k => { if (k in out) out[k] = null; });
+  out.money_hidden = true;
+  return out;
+}
+// Vendor status: the price of every PO and of every line on it.
+function hideVendorStatus(d) {
+  if (!d) return d;
+  const out = structuredClone(d);
+  (out.vendors || []).forEach(v => (v.pos || []).forEach(po => {
+    if ('price' in po) po.price = null;
+    (po.lines || []).forEach(l => { if ('price' in l) l.price = null; });
+  }));
+  out.money_hidden = true;
+  return out;
+}
+// The lines of one PO.
+function hidePoLines(lines) {
+  return (lines || []).map(l => ({ ...l, price: null, money_hidden: true }));
+}
+// Readiness: every part's unit price and every assembly / job-total cost.
+const READINESS_MONEY_KEYS = new Set(['cost', 'unitPrice', 'UnitPrice']);
+function nullKeysDeep(v) {
+  if (Array.isArray(v)) return v.map(nullKeysDeep);
+  if (v && typeof v === 'object') {
+    const o = {};
+    for (const k of Object.keys(v)) o[k] = READINESS_MONEY_KEYS.has(k) ? null : nullKeysDeep(v[k]);
+    return o;
+  }
+  return v;
+}
+function hideReadiness(d) {
+  if (!d) return d;
+  const out = nullKeysDeep(d);
+  out.money_hidden = true;
+  return out;
+}
+// Manually kept Vendor POs: the PO price column.
+function hideVendorPos(rows) {
+  (Array.isArray(rows) ? rows : [rows]).forEach(r => {
+    if (!r) return;
+    if ('po_price' in r) r.po_price = null;
+    r.money_hidden = true;
   });
   return rows;
 }
 
 module.exports = {
   canSeeMoney, hideMoney, forgetMoneyAccess,
-  COSTING_MONEY_KEYS, hideCosting, hideServiceRequest, hideServiceQuote, hideServiceHistory,
+  COSTING_MONEY_KEYS, PARTCOST_MONEY_KEYS, hidePartCost, hideVendorStatus, hidePoLines, hideReadiness, hideVendorPos,
+  hideCosting, hideServiceRequest, hideServiceQuote, hideServiceHistory,
 };

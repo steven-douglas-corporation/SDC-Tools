@@ -15,6 +15,7 @@
  *   ANTHROPIC_MAX_TOKENS  (default 1024)
  * Degrades gracefully: clear error when the key isn't set.
  */
+const { hideServiceHistory, hidePartCost, hideReadiness } = require('./moneyAccess');
 require('dotenv').config();
 
 let Anthropic = null;
@@ -91,22 +92,44 @@ function assertReadOnly(sql) {
 // columns that hold a price or a PO / quote / milestone amount, and the two
 // tables that exist for them. A bare "SELECT *" on the tables that carry them
 // is refused too, since it would pull them in without naming them.
-// (Vendor PO prices and the Total ETO part-cost tool are a separate decision.)
-const MONEY_IDENT = /\b(contract_value|po_amount|quote_amount|amount|project_financials|service_quotes)\b/i;
-const MONEY_COLUMNS = ['contract_value', 'po_amount', 'quote_amount', 'amount'];
+// Service history lines quote PO / quote dollars as text, so any row with a
+// "detail" string is masked the same way the Service Log masks it.
+const MONEY_IDENT = /\b(contract_value|po_amount|quote_amount|amount|po_price|materials_estimate|project_financials|service_quotes|job_estimates)\b/i;
+const MONEY_COLUMNS = ['contract_value', 'po_amount', 'quote_amount', 'amount', 'po_price', 'materials_estimate'];
 function assertNoMoney(sql) {
-  const s = String(sql || '');
+  // Text inside quotes is data, not a column ("amount due" is fine).
+  const s = String(sql || '').replace(/'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.)*"/g, "''");
   const m = s.match(MONEY_IDENT);
   if (m) throw new Error(`Sales price, PO and quote amounts are ELT-only — ("${m[0]}") is not available to your account.`);
-  const noCounts = s.replace(/count\s*\(\s*\*\s*\)/gi, '');
-  if (/\*/.test(noCounts) && /\b(projects|service_requests)\b/i.test(noCounts)) {
-    throw new Error('SELECT * on projects or service_requests is not available to your account (it includes sales price and PO amounts). Name the columns you need.');
+  // A star only matters when it pulls in columns of a table that carries money:
+  // "SELECT *" over a query that reads projects / service_requests, or
+  // "projects.*" / "<alias>.*" where the alias is one of those tables.
+  const reads = /\b(?:from|join)\s+`?(?:projects|service_requests)\b/i.test(s);
+  if (reads && /\bselect\s+(?:distinct\s+)?\*/i.test(s)) {
+    throw new Error('SELECT * is not available on projects or service_requests for your account (it includes sales price and PO amounts). Name the columns you need.');
   }
-  return s;
+  const names = new Set(['projects', 'service_requests']);
+  const aliasRe = /\b(?:from|join)\s+`?(?:projects|service_requests)`?(?:\s+(?:as\s+)?`?(\w+)`?)?/gi;
+  const NOT_ALIAS = new Set(['where', 'join', 'inner', 'left', 'right', 'outer', 'cross', 'on', 'group', 'order', 'limit', 'union', 'having', 'using', 'natural', 'straight_join']);
+  let am;
+  while ((am = aliasRe.exec(s))) if (am[1] && !NOT_ALIAS.has(am[1].toLowerCase())) names.add(am[1].toLowerCase());
+  for (const sm of s.matchAll(/(\w+)\.\*/g)) {
+    if (names.has(sm[1].toLowerCase())) {
+      throw new Error('SELECT ' + sm[0] + ' is not available for your account (it includes sales price and PO amounts). Name the columns you need.');
+    }
+  }
+  return String(sql || '');
 }
-// Belt and braces: whatever the query was, money keys never leave in a row.
+// Belt and braces: whatever the query was, money keys never leave in a row, and
+// service-history text has its dollar figures masked.
 function stripMoneyKeys(result) {
-  const clean = (r) => { if (r && typeof r === 'object') MONEY_COLUMNS.forEach(k => { if (k in r) delete r[k]; }); return r; };
+  const clean = (r) => {
+    if (r && typeof r === 'object') {
+      MONEY_COLUMNS.forEach(k => { if (k in r) delete r[k]; });
+      if (typeof r.detail === 'string') hideServiceHistory(r);
+    }
+    return r;
+  };
   if (result && Array.isArray(result.rows)) result.rows.forEach(clean);
   return result;
 }
@@ -179,12 +202,13 @@ async function execTool(name, args, pool, etoDb, seesMoney = false) {
     }
     case 'eto_readiness':
       if (!etoDb || !etoDb.CONFIGURED) return { error: 'Total ETO is not configured on this server.' };
-      return etoReadinessSummary(etoDb, parseInt(args.job, 10));
+      return seesMoney ? etoReadinessSummary(etoDb, parseInt(args.job, 10)) : hideReadiness(await etoReadinessSummary(etoDb, parseInt(args.job, 10)));
     case 'eto_vendors':
       if (!etoDb || !etoDb.CONFIGURED) return { error: 'Total ETO is not configured on this server.' };
       return etoVendorsSummary(etoDb, parseInt(args.job, 10));
     case 'eto_partcost':
       if (!etoDb || !etoDb.CONFIGURED) return { error: 'Total ETO is not configured on this server.' };
+      if (!seesMoney) return { error: 'Materials cost is ELT-only — it is not available to your account.' };
       return etoDb.getPartCost(parseInt(args.job, 10));
     default:
       return { error: `Unknown tool: ${name}` };
