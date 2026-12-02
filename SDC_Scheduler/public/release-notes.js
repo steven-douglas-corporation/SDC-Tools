@@ -4,6 +4,23 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.42',
+    date: '2026-12-01',
+    notes: [
+      'Purchasing-side prices and costs are for the ELT. Everyone else sees "Withheld".',
+      '',
+      'TOTAL ETO (PROCUREMENT, VENDOR PO PAGE, PROJECT QUOTE VS SCHEDULE):',
+      '   ▸ Materials estimated, actual, purchased, received and paid, and the price of every PO and PO line, are for the ELT.',
+      '   ▸ The Vendor POs page shows "Withheld" for the PO price. The PO Price box is locked, both when adding a PO and when editing one, so nothing can be typed that would be ignored.',
+      '   ▸ Part unit prices and assembly / job costs in Build Readiness data are for the ELT.',
+      '   ▸ Materials, labor and total cost in the "Total ETO actuals" strip show only for the ELT (hours still show for everyone).',
+      '   ▸ Only the ELT can change a job’s materials estimate; anyone else gets a message saying so.',
+      '',
+      'ASSISTANT:',
+      '   ▸ The in-app assistant no longer reads out PO price, materials cost or the materials estimate for anyone but the ELT.',
+    ],
+  },
+  {
     version: '13.41',
     date: '2026-12-01',
     notes: [

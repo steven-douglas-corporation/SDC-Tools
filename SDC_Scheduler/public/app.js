@@ -344,7 +344,7 @@ const api = {
   },
   // Vendor POs (Vendor PO Track) — independent table + routes.
   vendorPOs: {
-    list:   () => fetch('/api/vendor-pos').then(r => r.json()),
+    list:   () => fetch('/api/vendor-pos').then(r => { state.vendorMoneyHidden = r.headers.get('X-Money-Hidden') === '1'; return r.json(); }),
     create: (data) => { window._lastLocalEdit = Date.now(); return fetch('/api/vendor-pos', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data) }).then(r => r.json()); },
     update: (id, data) => { window._lastLocalEdit = Date.now(); return fetch(`/api/vendor-pos/${id}`, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data) }).then(r => r.json()); },
     remove: (id) => { window._lastLocalEdit = Date.now(); return fetch(`/api/vendor-pos/${id}`, { method: 'DELETE' }).then(r => r.json()); },
@@ -12867,9 +12867,9 @@ async function _loadQuoteEtoActuals(project, overlay) {
     const box = overlay.querySelector('#quote-eto-actuals');
     if (!box) return;
     const hrs = v => v == null ? '—' : Math.round(Number(v)).toLocaleString();
-    // Margin is ELT-only: the server nulls it and sets money_hidden, so say
+    // Dollars are ELT-only: the server nulls them and sets money_hidden, so say
     // "Withheld" rather than "—" (which reads as "no costing in Total ETO").
-    const usd = v => v == null ? '—' : '$' + Math.round(Number(v)).toLocaleString();
+    const usd = v => c.money_hidden ? 'Withheld' : v == null ? '—' : '$' + Math.round(Number(v)).toLocaleString();
     const pct = v => c.money_hidden ? 'Withheld' : v == null ? '—' : Number(v).toFixed(1) + '%';
     const over = (est, act) => est != null && act != null && Number(act) > Number(est);
     const cell = (label, estStr, actStr, isOver, tip) => `
@@ -12964,7 +12964,7 @@ async function _vpoLoadLines(box) {
         <span class="num">${l.qty ?? ''}</span>
         <span class="num">${l.received ?? 0}</span>
         <span class="${revised ? 'vpo-line-revised' : ''}" title="${revised ? `Buyer revised this date — originally ${fmt(l.dateRequired)}` : ''}">${fmt(due)}${revised ? ' ↻' : ''}</span>
-        <span class="num">${l.price != null ? '$' + Number(l.price).toFixed(2) : '—'}</span>
+        <span class="num">${l.money_hidden ? 'Withheld' : l.price != null ? '$' + Number(l.price).toFixed(2) : '—'}</span>
       </div>`;
     }).join('')}`;
 }
@@ -13037,6 +13037,9 @@ function renderVendorPOsPage() {
     if (c.type === 'num') inp = `<input type="number" step="any" class="sp-dinput" ${a} value="${val ?? ''}"/>`;
     else if (c.type === 'date') inp = `<input type="date" class="sp-dinput" ${a} value="${/^\d{4}-\d{2}-\d{2}$/.test(String(val || '')) ? val : ''}"/>`;
     else if (c.type === 'pm') inp = `<input type="text" list="vpo-pm-list" class="sp-dinput" ${a} value="${escapeHtml(val || '')}"/>`;
+    // PO price is ELT-only: lock it for everyone else instead of letting a value
+    // be typed that the server will ignore.
+    else if (c.key === 'po_price' && (r.money_hidden || state.vendorMoneyHidden)) inp = `<input type="text" class="sp-dinput" disabled placeholder="Withheld — ELT only" title="Only the ELT can see or change the PO price."/>`;
     else inp = `<input type="text" class="sp-dinput" ${a} value="${escapeHtml(val || '')}"/>`;
     return `<label class="sp-field"><span>${escapeHtml(c.label)}</span>${inp}</label>`;
   };
@@ -13055,7 +13058,7 @@ function renderVendorPOsPage() {
     const slipTip = slipped ? (r.eta > r.eta_original ? `Slipped from ${_vpoFmtDate(r.eta_original)} — buyer revised the date in ETO` : `Moved up from ${_vpoFmtDate(r.eta_original)} — buyer revised the date in ETO`) : '';
     const slipMark = slipped ? ` <span class="vpo-slip" title="${escapeHtml(slipTip)}">↻</span>` : '';
     const priBadge = r.priority ? `<span class="vpo-pri-badge" title="Priority ${r.priority}">${r.priority}</span> ` : '';
-    const priceCell = r.complete ? (r.completed_on ? escapeHtml(_vpoFmtDate(r.completed_on)) : '') : (r.po_price ? escapeHtml(String(r.po_price)) : '');
+    const priceCell = r.complete ? (r.completed_on ? escapeHtml(_vpoFmtDate(r.completed_on)) : '') : (r.money_hidden ? 'Withheld' : r.po_price ? escapeHtml(String(r.po_price)) : '');
     return `<div class="sp-prow vpo-row vpo-st-${sName}" data-id="${r.id}">
       <div class="sp-prow-line">
         ${isList ? `<input type="checkbox" class="vpo-bulk-chk" data-id="${r.id}"/>` : '<span></span>'}
@@ -13128,7 +13131,7 @@ function renderVendorPOsPage() {
   const etaStrOf = (r) => { const e = _vpoEtaMs(r); return e != null ? fmtDate(new Date(e).toISOString().slice(0, 10)) : '—'; };
   const vRangeOpts = [{ v: 7, t: '1 week' }, { v: 14, t: '2 weeks' }, { v: 21, t: '3 weeks' }, { v: 28, t: '4 weeks' }, { v: 99999, t: 'All time' }];
   const openVal = openPOs.reduce((s, r) => s + (r.po_price ? parseFloat(r.po_price)||0 : 0), 0);
-  const openValStr = openVal > 0 ? '$' + openVal.toLocaleString('en-US', { maximumFractionDigits: 0 }) : '—';
+  const openValStr = openPOs.some(r => r.money_hidden) ? 'Withheld' : openVal > 0 ? '$' + openVal.toLocaleString('en-US', { maximumFractionDigits: 0 }) : '—';
   const dashHtml = `
     <div class="sp-dash vpo-dash-main">
       <div class="sp-dcard">
@@ -13192,7 +13195,7 @@ function renderVendorPOsPage() {
         <label class="sp-add-f"><span>ETA</span><input name="eta" type="date"/></label>
         <label class="sp-add-f"><span>PM</span><input name="pm" list="vpo-pm-list" autocomplete="off"/></label>
         <label class="sp-add-f"><span>Tracking</span><input name="tracking" autocomplete="off"/></label>
-        <label class="sp-add-f"><span>PO Price</span><input name="po_price" autocomplete="off"/></label>
+        <label class="sp-add-f"><span>PO Price</span><input name="po_price" autocomplete="off" ${state.vendorMoneyHidden ? 'disabled placeholder="Withheld — ELT only" title="Only the ELT can see or set the PO price."' : ''}/></label>
         <label class="sp-add-f sp-add-f-grow"><span>Comments</span><input name="comments" autocomplete="off"/></label>
         <button class="btn-primary sp-add-btn" type="submit">Add</button>
       </form>

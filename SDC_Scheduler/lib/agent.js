@@ -15,7 +15,7 @@
  *   ANTHROPIC_MAX_TOKENS  (default 1024)
  * Degrades gracefully: clear error when the key isn't set.
  */
-const { hideServiceHistory } = require('./moneyAccess');
+const { hideServiceHistory, hidePartCost, hideReadiness } = require('./moneyAccess');
 require('dotenv').config();
 
 let Anthropic = null;
@@ -94,8 +94,8 @@ function assertReadOnly(sql) {
 // is refused too, since it would pull them in without naming them.
 // Service history lines quote PO / quote dollars as text, so any row with a
 // "detail" string is masked the same way the Service Log masks it.
-const MONEY_IDENT = /\b(contract_value|po_amount|quote_amount|amount|project_financials|service_quotes)\b/i;
-const MONEY_COLUMNS = ['contract_value', 'po_amount', 'quote_amount', 'amount'];
+const MONEY_IDENT = /\b(contract_value|po_amount|quote_amount|amount|po_price|materials_estimate|project_financials|service_quotes|job_estimates)\b/i;
+const MONEY_COLUMNS = ['contract_value', 'po_amount', 'quote_amount', 'amount', 'po_price', 'materials_estimate'];
 function assertNoMoney(sql) {
   // No comments. A quote inside a comment is not a string to MySQL, so the
   // literal-stripping below would swallow real SQL between two of them and let
@@ -199,12 +199,13 @@ async function execTool(name, args, pool, etoDb, seesMoney = false) {
     }
     case 'eto_readiness':
       if (!etoDb || !etoDb.CONFIGURED) return { error: 'Total ETO is not configured on this server.' };
-      return etoReadinessSummary(etoDb, parseInt(args.job, 10));
+      return seesMoney ? etoReadinessSummary(etoDb, parseInt(args.job, 10)) : hideReadiness(await etoReadinessSummary(etoDb, parseInt(args.job, 10)));
     case 'eto_vendors':
       if (!etoDb || !etoDb.CONFIGURED) return { error: 'Total ETO is not configured on this server.' };
       return etoVendorsSummary(etoDb, parseInt(args.job, 10));
     case 'eto_partcost':
       if (!etoDb || !etoDb.CONFIGURED) return { error: 'Total ETO is not configured on this server.' };
+      if (!seesMoney) return { error: 'Materials cost is ELT-only — it is not available to your account.' };
       return etoDb.getPartCost(parseInt(args.job, 10));
     default:
       return { error: `Unknown tool: ${name}` };
