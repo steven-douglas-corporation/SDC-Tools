@@ -54,3 +54,89 @@ each machine's gitignored `.env`, there is nothing to scrub from the repo.
 
 Set `ANTHROPIC_API_KEY` once in that server's environment (ideally pulled from the same Key Vault).
 The panel then appears for anyone with `tracker:view`, answering as them — no per-user setup.
+
+## Identity federation (no stored key at all)
+
+The shared Key Vault key above is the right fit for developer laptops. For **CI and the deployed
+server** — non-interactive workloads that have a real machine identity — there is a stronger option:
+**workload identity federation (WIF)**, where the workload proves who it is with a short-lived
+identity token and Anthropic exchanges it for access. There is then no long-lived Anthropic key to
+store, hand out or rotate anywhere.
+
+Nothing in the app changes. `assistant/chat.ts` constructs `new Anthropic()` with no explicit key, so
+the SDK resolves credentials from the environment: it uses `ANTHROPIC_API_KEY` if one is set, and
+otherwise auto-detects WIF. Adopting federation is a config change, not a code change.
+
+### How the SDK picks up WIF
+
+The SDK auto-detects federation when **all** of these are set, then exchanges the token at
+`/v1/oauth/token` and auto-refreshes it:
+
+| Variable                       | What it is                                                                 |
+| ------------------------------ | -------------------------------------------------------------------------- |
+| `ANTHROPIC_FEDERATION_RULE_ID` | the federation rule you create (step 1 below)                              |
+| `ANTHROPIC_ORGANIZATION_ID`    | SDC's Anthropic organization id                                            |
+| `ANTHROPIC_IDENTITY_TOKEN_FILE`| path to the OIDC token file the platform writes (or `ANTHROPIC_IDENTITY_TOKEN` for the raw value) |
+| `ANTHROPIC_WORKSPACE_ID`       | only if the rule spans more than one workspace; optional for a single-workspace rule |
+
+Note: a set `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`, or `ANTHROPIC_PROFILE`) **outranks** WIF,
+even when empty on some SDK versions. On a federated runner, leave all three unset.
+
+### 1. Create the federation rule (admin, one-time)
+
+This is the step that establishes trust, and it needs an **Admin API key** (`sk-ant-admin…`) or an
+`org:admin` token — a normal workspace key is rejected. In the Anthropic Console (or via the Admin
+API / `ant beta:organization`):
+
+1. Register a **federation issuer** for GitHub's OIDC provider — issuer
+   `https://token.actions.githubusercontent.com`.
+2. Create a **federation rule** that maps a GitHub subject to a **service account** in the Dev
+   workspace, and sets the **audience** the token must carry. Scope the subject as tightly as the use
+   allows, e.g. `repo:steven-douglas-corporation/SDC-Tools:ref:refs/heads/master`.
+3. Note the returned **rule id** and SDC's **organization id** — these become
+   `ANTHROPIC_FEDERATION_RULE_ID` and `ANTHROPIC_ORGANIZATION_ID`.
+
+### 2. GitHub Actions workflow (OIDC → Anthropic)
+
+Give the job `id-token: write`, fetch the OIDC token to a file with the audience you set on the rule,
+point the SDK at it, and leave `ANTHROPIC_API_KEY` unset:
+
+```yaml
+permissions:
+  id-token: write   # lets the job mint an OIDC token
+  contents: read
+
+jobs:
+  assistant-check:
+    runs-on: ubuntu-latest
+    env:
+      ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+      ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+      ANTHROPIC_IDENTITY_TOKEN_FILE: ${{ runner.temp }}/anthropic-oidc.jwt
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mint Anthropic OIDC token
+        run: |
+          curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=<the audience set on the rule>" \
+            | python -c 'import sys,json; sys.stdout.write(json.load(sys.stdin)["value"])' \
+            > "$ANTHROPIC_IDENTITY_TOKEN_FILE"
+      # No ANTHROPIC_API_KEY here — the SDK uses WIF because the three vars above are set.
+      - run: npm run <whatever exercises the assistant>
+        working-directory: apps/reports
+```
+
+The IDs are **not secret** (they only name a rule and an org), so they can live in repo/environment
+**variables**, not secrets. The audience must match what the rule expects.
+
+### 3. The deployed server
+
+Two ways, pick one:
+
+- **Key Vault (simplest):** keep `ANTHROPIC_API_KEY` set from Key Vault, as in the section above.
+- **Federation:** if the host has a machine identity that can issue an OIDC token (e.g. an Azure
+  managed identity / Entra federated token written to a file), register that issuer as a second
+  federation rule and set the same three env vars instead of the key. Same zero-code-change story.
+
+Start with the Key Vault shared key everywhere; move CI and the server to federation when you want to
+retire the stored key.
