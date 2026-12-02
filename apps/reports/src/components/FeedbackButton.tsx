@@ -69,6 +69,14 @@ function useActiveViewContext(): FeedbackContext {
   }, [pathname, searchKey, live]);
 }
 
+// ── Hidden for now (2026-12-02) ─────────────────────────────────────────────
+//
+// The floating pill sat on top of page content, so it is switched off. Only the pill:
+// this component still renders the drawer the Dashboard's "Help shape this tab" buttons
+// open (see FeedbackLauncher), so those keep working. To bring the pill back, set this to
+// true and put PAGE_SHELL's bottom padding back to pb-20 (see the note in classnames.ts).
+export const SHOW_FLAG_BUTTON = false;
+
 export function FeedbackButton({ canSubmit, canView }: { canSubmit: boolean; canView: boolean }) {
   const [open, setOpen] = useState(false);
   // The drawer a PAGE asked for (the Dashboard's "Suggest something to add" / "Something
@@ -90,18 +98,20 @@ export function FeedbackButton({ canSubmit, canView }: { canSubmit: boolean; can
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        title="Report a problem with this view"
-        aria-label="Report a problem with this view"
-        className="fixed bottom-4 right-4 z-40 flex items-center gap-1.5 rounded-full border border-sdc-border bg-white px-3.5 py-2 text-sm font-semibold text-sdc-gray-700 shadow-lg motion-interactive hover:border-sdc-blue hover:text-sdc-blue-dark"
-      >
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
-          <path d="M3.5 14V2.5h7l-1 2 1 2h-7" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        Flag
-      </button>
+      {SHOW_FLAG_BUTTON && (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          title="Report a problem with this view"
+          aria-label="Report a problem with this view"
+          className="fixed bottom-4 right-4 z-40 flex items-center gap-1.5 rounded-full border border-sdc-border bg-white px-3.5 py-2 text-sm font-semibold text-sdc-gray-700 shadow-lg motion-interactive hover:border-sdc-blue hover:text-sdc-blue-dark"
+        >
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+            <path d="M3.5 14V2.5h7l-1 2 1 2h-7" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          Flag
+        </button>
+      )}
       {open && <FeedbackDrawer context={context} canView={canView} onClose={() => setOpen(false)} />}
       {launcher.launch && (
         <FeedbackDrawer
