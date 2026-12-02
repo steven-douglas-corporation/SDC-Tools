@@ -1,3 +1,11 @@
+## Tracker
+
+<!-- Required to merge into master. Name the card this delivers — a Story, Task, Bug or
+     Issue (not an Epic or Feature). Format: `Tracker: <KEY>`, e.g. `Tracker: DRAW-13`.
+     Docs-only or release PRs: delete this line and add the 'no-tracker' label instead. -->
+
+Tracker:
+
 ## What changed
 
 <!-- One paragraph. What a reader of `git log` needs to know in a year. -->

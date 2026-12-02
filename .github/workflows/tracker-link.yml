@@ -1,0 +1,75 @@
+name: Tracker link
+
+# Format gate: a PR into master must reference an Internal Projects tracker card,
+# written as `Tracker: <KEY>` (e.g. `Tracker: DRAW-13`) in the PR title or body.
+#
+# This checks the FORMAT only — that a card is named. It does not reach the tracker
+# database, so it can't yet confirm the card exists or that its kind is a Story, Task,
+# Bug or Issue (not an Epic or Feature). That kind-aware check needs a path to the
+# internal tracker and is tracked separately; this job is the cheap first line.
+#
+# To make it binding: add the check named below ("Links a tracker card") to the
+# required status checks on the `master` branch protection rule / ruleset.
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, edited, reopened, synchronize, ready_for_review, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  tracker-link:
+    name: Links a tracker card
+    runs-on: ubuntu-latest
+    steps:
+      - name: PR names a tracker card
+        # Values come in as env vars, never interpolated into the script, so a PR
+        # title or body cannot inject shell.
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Exempt automation: any bot author (login ends in "[bot]").
+          case "$PR_AUTHOR" in
+            *'[bot]')
+              echo "Author '$PR_AUTHOR' is automation — tracker card not required."
+              exit 0 ;;
+          esac
+
+          # Exempt docs-only / release PRs that carry the 'no-tracker' label.
+          if printf '%s' ",$PR_LABELS," | grep -qi ',no-tracker,'; then
+            echo "PR carries the 'no-tracker' label — tracker card not required."
+            exit 0
+          fi
+
+          # Accept: the word "tracker" (any case), an optional : or #, then a card key
+          # of the form <KEY>-<number> (e.g. DRAW-13, SVCSUP-1). Requiring the "tracker"
+          # marker keeps things like "UTF-8" or "ISO-9001" from counting.
+          pattern='tracker[:#]?[[:space:]]*[A-Z][A-Z0-9]{1,9}-[0-9]+'
+          haystack="$PR_TITLE
+          $PR_BODY"
+
+          if match=$(printf '%s' "$haystack" | grep -Eio "$pattern" | sort -u | paste -sd'; ' -) \
+             && [ -n "$match" ]; then
+            echo "Found tracker reference(s): $match"
+            exit 0
+          fi
+
+          echo "::error title=No tracker card::This PR into master must name a tracker card (a Story, Task, Bug or Issue — not an Epic or Feature)."
+          echo ""
+          echo "Add the card key to the PR title or description, e.g.:"
+          echo ""
+          echo "    Tracker: DRAW-13"
+          echo ""
+          echo "The key is <PROJECT>-<number> as shown on the card in the Internal Projects tracker."
+          echo "Epics and Features are intentionally not accepted — link the specific work item."
+          echo ""
+          echo "Exemptions: bot PRs are skipped automatically; for a docs-only or release PR, add the 'no-tracker' label."
+          exit 1
