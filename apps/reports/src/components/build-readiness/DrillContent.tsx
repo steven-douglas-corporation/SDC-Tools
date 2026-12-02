@@ -20,6 +20,7 @@ import { AssemblyDetailDrillView } from "./BuildReadinessAssemblyDetail";
 import { SupplierDrillView } from "./BuildReadinessSupplierDrill";
 import { frameJobId, type DrillFrame, type DrillStack } from "./useDrillStack";
 import { useStableNow } from "@/lib/use-stable-now";
+import { openPosHref } from "@/lib/open-pos-url";
 
 const PARTS_FILTER_LABEL: Record<Extract<DrillFrame, { kind: "parts" }>["filter"], string> = {
   missing: "Missing",
@@ -75,11 +76,14 @@ export function DrillContent({
   drill,
   onRefreshProject,
   refreshingProjectId,
+  openPosTimeline = false,
 }: {
   jobs: JobSnapshotRow[];
   drill: DrillStack;
   onRefreshProject: (jobId: string) => void;
   refreshingProjectId: string | null;
+  /** The role can open Open POs: the parts drill links to the job on its Timeline. */
+  openPosTimeline?: boolean;
 }) {
   const now = useStableNow();
   const { stack, top, push, popTo } = drill;
@@ -164,7 +168,18 @@ export function DrillContent({
         ) : (
           <EmptyState title="This project is no longer in the loaded data." />
         ))}
-      {top.kind === "parts" && (job ? <PartsDrillView job={job} filter={top.filter} push={push} /> : <EmptyState title="This project is no longer in the loaded data." />)}
+      {top.kind === "parts" &&
+        (job ? (
+          <PartsDrillView
+            job={job}
+            filter={top.filter}
+            push={push}
+            // Not for "missing": those parts have no PO to put on a timeline.
+            timelineHref={openPosTimeline && top.filter !== "missing" ? openPosHref({ view: "timeline", job: job.jobId }) : undefined}
+          />
+        ) : (
+          <EmptyState title="This project is no longer in the loaded data." />
+        ))}
       {top.kind === "material" && (job ? <MaterialDrillView job={job} /> : <EmptyState title="This project is no longer in the loaded data." />)}
       {top.kind === "nextUnlock" && (job ? <NextUnlockDrillView job={job} push={push} /> : <EmptyState title="This project is no longer in the loaded data." />)}
       {top.kind === "assemblyDetail" &&

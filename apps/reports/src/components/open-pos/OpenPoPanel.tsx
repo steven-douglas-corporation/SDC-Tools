@@ -43,12 +43,15 @@ export function OpenPoPanel({
   badge,
   jobName,
   schedulerVendorPosUrl,
+  extraActions,
   onClose,
 }: {
   row: OpenPoRow;
   badge: DrawerBadge & { title?: string };
   jobName: (jobId: string) => string;
   schedulerVendorPosUrl?: string;
+  /** More buttons beside the Job Details links (OpenPoDetail's See on timeline). */
+  extraActions?: React.ReactNode;
   onClose: () => void;
 }) {
   const [bom, setBom] = useState<PoBomContext | null>(null);
@@ -192,6 +195,7 @@ export function OpenPoPanel({
               {jobName(j) ? ` · ${jobName(j)}` : ""} in Job Details
             </a>
           ))}
+          {extraActions}
           {schedulerVendorPosUrl && (
             <a
               href={schedulerVendorPosUrl}

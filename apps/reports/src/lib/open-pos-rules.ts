@@ -318,6 +318,70 @@ export function vsRequired(expected: string | null, required: string | null): { 
   return { onTime: d <= 0, days: Math.abs(d) };
 }
 
+/** The earliest of some `YYYY-MM-DD` dates; null when none is given. */
+export function earliestDay(days: readonly (string | null | undefined)[]): string | null {
+  let first: string | null = null;
+  for (const d of days) if (d && (!first || d < first)) first = d;
+  return first;
+}
+
+/**
+ * How the timeline's groups are ordered (2026-11-30). "needed" (Needed soonest, the Timeline's
+ * default): the group whose earliest BOM required date, among its POs still to arrive, comes
+ * soonest, so what the build needs next is on top; no required date goes last. "next": the
+ * earliest expected date first (the longest overdue). "amount": the biggest amount first.
+ * "name": job number / supplier A–Z. Ties go to the bigger amount, then the name.
+ */
+export type TimelineGroupSort = "needed" | "name" | "next" | "amount";
+export type TimelineGroupFacts = { name: string; needed: string | null; next: string | null; amount: number };
+export function timelineGroupOrder(by: TimelineGroupSort, a: TimelineGroupFacts, b: TimelineGroupFacts): number {
+  const name = a.name.localeCompare(b.name, undefined, { numeric: true });
+  if (by === "name") return name;
+  const amount = b.amount - a.amount;
+  const day = (x: string | null, y: string | null) => (x ?? "9999").localeCompare(y ?? "9999");
+  if (by === "needed") return day(a.needed, b.needed) || amount || name;
+  if (by === "next") return day(a.next, b.next) || amount || name;
+  return amount || name;
+}
+
+/**
+ * The POs inside a timeline group: under Needed soonest, the earliest required date first (no
+ * required date last), then expected; otherwise by expected date (no date last).
+ */
+export function timelinePoOrder(by: "needed" | "expected", a: PoDates, b: PoDates): number {
+  const day = (x: string | null, y: string | null) => (x ?? "9999").localeCompare(y ?? "9999");
+  return (by === "needed" ? day(a.required, b.required) : 0) || day(a.expected, b.expected);
+}
+
+/** The timeline's zoom steps, in weeks shown. */
+export const TIMELINE_ZOOMS = [4, 8, 12, 26] as const;
+
+/**
+ * The weeks to show so the timeline's POs sit at their real dates (2026-11-30), not piled in
+ * the Earlier / Later columns: the smallest zoom step that holds today and every date given
+ * (the POs' expected and required dates), with a week of room each side, starting a week
+ * before the earliest. When even the widest can't, the widest, starting as early as it can
+ * while a third of it stays after today (so today isn't under the Key, which opens over the
+ * right of the weeks); what's left over stays in Earlier / Later.
+ * No dates: 12 weeks with today a third of the way in, the timeline's old start.
+ * `offset` is in weeks from the Monday of `asOf`'s week.
+ */
+export function fitWeeks(days: readonly (string | null | undefined)[], asOf: string): { weeks: number; offset: number } {
+  const thisMonday = mondayOf(asOf);
+  const ds = days.filter((d): d is string => !!d);
+  if (!ds.length) return { weeks: 12, offset: -4 };
+  const lo = earliestDay([...ds, asOf])!;
+  const hi = ds.reduce((a, b) => (b > a ? b : a), asOf);
+  const start = addDays(mondayOf(lo), -7);
+  const end = addDays(mondayOf(hi), 7);
+  const need = daysBetween(start, end) / 7 + 1;
+  const startOffset = daysBetween(thisMonday, start) / 7;
+  const fits = TIMELINE_ZOOMS.find((w) => w >= need);
+  if (fits) return { weeks: fits, offset: startOffset };
+  const widest = TIMELINE_ZOOMS[TIMELINE_ZOOMS.length - 1];
+  return { weeks: widest, offset: Math.max(startOffset, -(widest - Math.ceil(widest / 3))) };
+}
+
 export type TimelineSlot = { lane: "late" | "track" | "later" | "none"; pct: number };
 
 /**

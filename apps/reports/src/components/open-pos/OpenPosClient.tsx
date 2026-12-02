@@ -17,7 +17,10 @@ import { fmtDate } from "@/lib/po-detail";
 import { hasInvoiceBalance } from "@/lib/left-to-invoice";
 import {
   addCounts,
+  earliestDay,
   isChargeLine,
+  timelineGroupOrder,
+  type TimelineGroupSort,
   lastReceived,
   lineCounts,
   lineState,
@@ -30,6 +33,8 @@ import {
   type OpenPosResult,
 } from "@/lib/open-pos-rules";
 import { DataTable, type DataTableColumn } from "@/components/ui/DataTable";
+import { usePaneUrl } from "@/components/PaneUrlProvider";
+import { openPosViewParams, type OpenPosFocus, type OpenPosView } from "@/lib/open-pos-url";
 import {
   ADV_OPTIONS,
   advActive,
@@ -38,6 +43,7 @@ import {
   arrivesAfterRequired,
   datesArriveAfter,
   NO_ADV_FILTERS,
+  shareMeetsPick,
   type AdvCategory,
   type AdvFilters,
 } from "@/lib/open-pos-filters";
@@ -69,11 +75,26 @@ type TileId = "all" | "after" | MetricId;
 // Sorting belongs to the view it sorts and sits in that view's own bar.
 type Mode = "open" | "here";
 type FilterMode = "basic" | "advanced";
-type View = "cards" | "timeline" | "table";
+type View = OpenPosView;
 type GroupBy = "projects" | "suppliers";
 type CardSort = "next" | "amount" | "name";
 
-const NO_COUNTS: LineCounts = { lines: 0, received: 0, pieces: 0, piecesReceived: 0 };
+/** What the Timeline lands on: the group by either grouping, and a PO in it. See OpenPosClient. */
+type Focus = { job?: string; supplier?: string; po?: string; seq: number };
+/** A PO's supplier group's key, as the supplier cards and timeline groups name it. */
+const supplierKey = (row: OpenPoRow) => row.suppliers.join(", ") || "No supplier";
+
+// The URL's landing (lib/open-pos-url.ts) as a Focus. A PO names its supplier (and, alone,
+// its first job) from the PO itself; a PO that isn't on the page lands on nothing but its job.
+function focusFromUrl(f: OpenPosFocus | null, rows: OpenPoRow[]): Focus | null {
+  if (!f) return null;
+  const row = f.po ? rows.find((r) => r.poNumber === f.po) : undefined;
+  if (f.kind === "po") return row ? { job: row.jobIds[0], supplier: supplierKey(row), po: row.poNumber, seq: 1 } : null;
+  if (f.kind === "suppliers") return { supplier: f.key, po: row?.poNumber, seq: 1 };
+  return { job: f.key, supplier: row ? supplierKey(row) : undefined, po: row?.poNumber, seq: 1 };
+}
+
+const NO_COUNTS: LineCounts ={ lines: 0, received: 0, pieces: 0, piecesReceived: 0 };
 const countsText = (c: LineCounts) => `${c.received} of ${c.lines} ${c.lines === 1 ? "line" : "lines"} received`;
 const countsTip = (c: LineCounts) =>
   `${c.received} of ${c.lines} PO lines fully received (${c.piecesReceived} of ${c.pieces} pieces). A line counts once all of it has arrived`;
@@ -109,6 +130,14 @@ const inTile = (r: OpenPoRow, id: TileId, requiredByLine: ReadonlyMap<string, st
       : id === "leftToInvoice"
         ? hasInvoiceBalance(r.leftToInvoice)
         : r.money[id] > 0;
+// The jobs a PO is listed under on Project cards: under a Basic pick, only those whose own
+// lines meet it (shareMeetsPick), so a job whose share has all arrived isn't pulled in by
+// another job's late lines. `pick` null (Here, Advanced): every job the PO charges.
+const jobsFor = (r: OpenPoRow, pick: TileId | null, today: string, requiredByLine: ReadonlyMap<string, string>) =>
+  pick == null ? r.jobIds : r.jobIds.filter((j) => shareMeetsPick(r, j, pick, today, requiredByLine));
+// The pick a job's share must meet (jobsFor): the Basic pick while showing what's open.
+const sharePickOf = (mode: Mode, filterMode: FilterMode, basicTile: TileId | "here"): TileId | null =>
+  mode === "open" && filterMode === "basic" && basicTile !== "here" ? basicTile : null;
 const sumMoney = (ms: OpenPoMoney[], id: MetricId) => Math.round(ms.reduce((s, m) => s + m[id], 0) * 100) / 100;
 const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
 
@@ -410,6 +439,8 @@ function PoParts({ po, today, requiredByLine }: { po: CardPo; today: string; req
 // Labels and hover text depend on what the cards are and the Money pick: sortLabel / sortTip.
 // "name" (Job number / Supplier A–Z) is first and the default (2026-11-18, by request).
 const SORTS: { id: CardSort }[] = [{ id: "name" }, { id: "next" }, { id: "amount" }];
+// The Timeline's own (2026-11-30): Needed soonest first and its default, then the cards' three.
+const TIMELINE_SORTS: TimelineGroupSort[] = ["needed", "name", "next", "amount"];
 type CardOrderable = { totals: Record<MetricId, number>; next: string | null };
 const byDay = (a: string | null, b: string | null) => (a ?? "9999").localeCompare(b ?? "9999");
 
@@ -569,7 +600,7 @@ function OpenPoCard({
       header: "PO #",
       headerTitle: TIP.po,
       // Fits its text. With a Supplier column, that column takes the leftover width; without
-      // one, the leftover is shared evenly by PO #, Received, Expected and Needed (all "auto"),
+      // one, the leftover is shared evenly by PO #, Received, Required and Expected (all "auto"),
       // instead of all of it opening a gap after the PO number.
       width: "auto",
       sortValue: ({ row }) => row.poNumber,
@@ -616,6 +647,19 @@ function OpenPoCard({
         </span>
       ),
     },
+    // Required before Expected (2026-11-30, by request): when the BOM needs it, then when it's
+    // coming, read left to right.
+    {
+      id: "needed",
+      header: "Required",
+      headerTitle:
+        "The BOM's required date for the part in the Expected column. Hover a date to see how Expected compares with it. Sorts most late against it first",
+      align: "right",
+      // Days late (negative when early), so the latest against the BOM can lead.
+      sortValue: ({ dates }) => (dates.outstanding ? gapOf(dates.expected, dates.required).sort : null),
+      render: ({ dates }) =>
+        dates.outstanding ? <RequiredCell expected={dates.expected} required={dates.required} state={requiredState} /> : <span className="text-sdc-gray-400">–</span>,
+    },
     {
       id: "expected",
       header: "Expected",
@@ -640,17 +684,6 @@ function OpenPoCard({
           {dates.revised && <span className="text-sdc-blue"> ↻</span>}
         </span>
       ),
-    },
-    {
-      id: "needed",
-      header: "Required",
-      headerTitle:
-        "The BOM's required date for the part in the Expected column. Hover a date to see how Expected compares with it. Sorts most late against it first",
-      align: "right",
-      // Days late (negative when early), so the latest against the BOM can lead.
-      sortValue: ({ dates }) => (dates.outstanding ? gapOf(dates.expected, dates.required).sort : null),
-      render: ({ dates }) =>
-        dates.outstanding ? <RequiredCell expected={dates.expected} required={dates.required} state={requiredState} /> : <span className="text-sdc-gray-400">–</span>,
     },
     // The amount the POs are ordered by, shown only while they are (by the left column's
     // "Biggest amount first", this header, or the cards' own order when nothing is picked).
@@ -830,7 +863,16 @@ function CheckList({
   );
 }
 
-export function OpenPosClient({ data, schedulerVendorPosUrl }: { data: OpenPosResult; schedulerVendorPosUrl?: string }) {
+export function OpenPosClient({
+  data,
+  schedulerVendorPosUrl,
+  initial,
+}: {
+  data: OpenPosResult;
+  schedulerVendorPosUrl?: string;
+  /** From the URL (lib/open-pos-url.ts): the view to open on, and what to land on. */
+  initial?: { view: View; focus: OpenPosFocus | null };
+}) {
   // Basic: one pick, by what the POs still owe or "Here" (POs with parts that have arrived,
   // closed ones included: parts on the shelf whether or not the PO is done). Advanced: checkboxes
   // by category (open-pos-filters.ts), over open POs only, as the page's name says. Each keeps its own picks; only the one showing applies. (2026-11-16: Open /
@@ -840,7 +882,15 @@ export function OpenPosClient({ data, schedulerVendorPosUrl }: { data: OpenPosRe
   const [timelineTile, setTimelineTile] = useState<TileId>(DEFAULT_TIMELINE_TILE);
   const [filterMode, setFilterMode] = useState<FilterMode>("basic");
   const [adv, setAdv] = useState<AdvFilters>(NO_ADV_FILTERS);
-  const [view, setView] = useState<View>("cards");
+  const [view, setViewState] = useState<View>(initial?.view ?? "cards");
+  // The view goes into the URL as it changes (no navigation), so a reload or a shared link
+  // comes back to it. Writing only `view` drops a landing's job / supplier / po: they were a
+  // one-time jump.
+  const url = usePaneUrl();
+  const setView = (v: View) => {
+    setViewState(v);
+    url.replaceState(openPosViewParams(v));
+  };
   // The Basic pick that applies: the Timeline's on the timeline, else Cards' and Table's.
   const basicTile: TileId | "here" = view === "timeline" ? timelineTile : tile;
   // "here": Basic's Here pick, which lists the Here POs (Cards and Table only; amounts are value received).
@@ -853,16 +903,34 @@ export function OpenPosClient({ data, schedulerVendorPosUrl }: { data: OpenPosRe
       return { ...a, [cat]: n };
     });
   const [query, setQuery] = useState("");
-  const [groupBy, setGroupBy] = useState<GroupBy>("projects");
+  // What the Timeline lands on (2026-11-30): the last card or PO opened elsewhere, a "See on
+  // timeline" click, or the URL's job / supplier / po. Held by both its keys, so it lands
+  // whichever way the groups are: by project (`job`) or by supplier (`supplier`). `seq` makes
+  // each new landing a new one, even on the same group.
+  const [focus, setFocus] = useState<Focus | null>(() => focusFromUrl(initial?.focus ?? null, data.rows));
+  const focusOn = (f: Omit<Focus, "seq">) => setFocus((cur) => ({ ...f, seq: (cur?.seq ?? 0) + 1 }));
+  const [groupBy, setGroupBy] = useState<GroupBy>(initial?.focus?.kind === "suppliers" ? "suppliers" : "projects");
   // The PO open in the panel, and which of its jobs' BOM the panel shows (the card's job on a
-  // project card or timeline row, otherwise the PO's first job).
+  // project card or timeline row, otherwise the PO's first job). Opened from Cards or the
+  // Table, it is also where the Timeline lands next (not from the Timeline itself: it is there).
   const [openPo, setOpenPo] = useState<{ row: OpenPoRow; jobId: string } | null>(null);
-  const openRow = (row: OpenPoRow, jobId?: string) => setOpenPo({ row, jobId: jobId ?? row.jobIds[0] });
+  const openRow = (row: OpenPoRow, jobId?: string) => {
+    const job = jobId ?? row.jobIds[0];
+    setOpenPo({ row, jobId: job });
+    if (view !== "timeline") focusOn({ job, supplier: supplierKey(row), po: row.poNumber });
+  };
   // The card open in the details panel, by its key (job number or supplier name). Looked up in
   // the current cards each render, so it follows the filters. Hidden while a PO panel is open
   // on top of it (two drawers would both close on Escape), and back when that one closes.
-  const [openCard, setOpenCard] = useState<{ kind: GroupBy; key: string } | null>(null);
+  const [openCard, setOpenCardState] = useState<{ kind: GroupBy; key: string } | null>(null);
+  const setOpenCard = (c: { kind: GroupBy; key: string } | null) => {
+    setOpenCardState(c);
+    if (c) focusOn(c.kind === "projects" ? { job: c.key } : { supplier: c.key });
+  };
   const [sort, setSort] = useState<CardSort>("name");
+  // The Timeline's own group order (2026-11-30): Needed soonest first, so what the build needs
+  // next is on top. Cards keep theirs (Job number, by request 2026-11-18).
+  const [timelineSort, setTimelineSort] = useState<TimelineGroupSort>("needed");
   // One PO order for every card: clicking a column header in any card sorts them all.
   const [poSort, setPoSort] = useState<ListCardSort | null>(DEFAULT_PO_SORT);
   // Card size (Cards view), this browser's own: lib/open-pos-card-size.ts.
@@ -986,34 +1054,45 @@ export function OpenPosClient({ data, schedulerVendorPosUrl }: { data: OpenPosRe
     () =>
       TILES.map((t) => {
         const rows = data.rows.filter((r) => inTile(r, t.id, required.byLine));
-        return { ...t, value: sumMoney(rows.map((r) => r.money), t.metric), pos: rows.length, jobs: new Set(rows.flatMap((r) => r.jobIds)).size };
+        const jobs = new Set(rows.flatMap((r) => jobsFor(r, t.id, data.asOf, required.byLine))).size;
+        return { ...t, value: sumMoney(rows.map((r) => r.money), t.metric), pos: rows.length, jobs };
       }),
-    [data.rows, required.byLine],
+    [data.rows, data.asOf, required.byLine],
   );
   // The timeline drawing only the rows that arrive after they're required (its Basic pick):
   // on a project row a split PO is dated by that job's lines, so not every row of a listed PO is.
   const onlyAfter = view === "timeline" && filterMode === "basic" && timelineTile === "after";
 
-  // One card per job: its own share of each shown PO, its own lines' counts.
+  // The jobs each shown PO goes under on the project cards (jobsFor), and how many there are.
+  const sharePick = sharePickOf(mode, filterMode, basicTile);
+  const shownShares = useMemo(
+    () => shown.map((row) => ({ row, jobs: new Set(jobsFor(row, sharePick, data.asOf, required.byLine)) })),
+    [shown, sharePick, data.asOf, required.byLine],
+  );
+  const shownJobs = new Set(shownShares.flatMap((x) => [...x.jobs])).size;
+
+  // One card per job: its own share of each shown PO, its own lines' counts. A share goes on
+  // its job's card only when it meets the pick itself (shownShares).
   const projects = useMemo(() => {
     const by = new Map<string, CardPo[]>();
-    for (const row of shown)
+    for (const { row, jobs } of shownShares)
       for (const s of row.shares)
-        by.set(s.jobId, [
-          ...(by.get(s.jobId) ?? []),
-          {
-            row,
-            money: s.money,
-            counts: lineCounts(row.items, s.jobId),
-            dates: poDates(row.items, s.jobId, required.byLine),
-            jobId: s.jobId,
-          },
-        ]);
+        if (jobs.has(s.jobId))
+          by.set(s.jobId, [
+            ...(by.get(s.jobId) ?? []),
+            {
+              row,
+              money: s.money,
+              counts: lineCounts(row.items, s.jobId),
+              dates: poDates(row.items, s.jobId, required.byLine),
+              jobId: s.jobId,
+            },
+          ]);
     return [...by]
       .map(([jobId, pos]) => ({ jobId, name: jobName.get(jobId) ?? "", ...groupCard(pos, metric) }))
       .sort((a, b) => cardOrder(sort, metric, a, b, () => a.jobId.localeCompare(b.jobId, undefined, { numeric: true })));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- data.asOf: without it the React Compiler cannot keep this memo and skips the component (tried 2026-11-16)
-  }, [shown, metric, sort, jobName, data.asOf, required.byLine]);
+  }, [shownShares, metric, sort, jobName, data.asOf, required.byLine]);
 
   // One card per vendor, whole-PO amounts (a vendor's PO is the vendor's, whichever jobs it charges).
   const suppliers = useMemo(() => {
@@ -1038,7 +1117,8 @@ export function OpenPosClient({ data, schedulerVendorPosUrl }: { data: OpenPosRe
   const timelineRows = useMemo((): TimelineRow[] => {
     const sub = (pos: TimelinePo[]) => {
       const late = pos.filter((p) => p.dates.expected && p.dates.expected < data.asOf).length;
-      return `${pos.length} ${pos.length === 1 ? "PO" : "POs"} to arrive${late ? ` · ${late} late` : ""}`;
+      const pastNeeded = pos.filter((p) => datesArriveAfter(p.dates)).length;
+      return `${pos.length} ${pos.length === 1 ? "PO" : "POs"} to arrive${late ? ` · ${late} late` : ""}${pastNeeded ? ` · ${pastNeeded} past needed` : ""}`;
     };
     const rows: TimelineRow[] =
       groupBy === "projects"
@@ -1076,8 +1156,49 @@ export function OpenPosClient({ data, schedulerVendorPosUrl }: { data: OpenPosRe
               .filter((x) => (onlyAfter ? datesArriveAfter(x.dates) : x.dates.outstanding));
             return { key: s.name, label: s.name, sublabel: sub(pos), title: s.name, pos };
           });
-    return rows.filter((r) => r.pos.length > 0);
-  }, [groupBy, projects, suppliers, data.asOf, receivedByLine, onlyAfter]);
+    // In the Timeline's own order (timelineSort), not the cards'. Its amount is the value still
+    // to arrive, as its bar and rows show, whatever the cards' Money pick.
+    const facts = (r: TimelineRow) => ({
+      name: r.key,
+      needed: earliestDay(r.pos.map((p) => p.dates.required)),
+      next: earliestDay(r.pos.map((p) => p.dates.expected)),
+      amount: r.pos.reduce((s, p) => s + p.money.notReceived, 0),
+    });
+    return rows
+      .filter((r) => r.pos.length > 0)
+      .map((r) => ({ r, f: facts(r) }))
+      .sort((a, b) => timelineGroupOrder(timelineSort, a.f, b.f))
+      .map((x) => x.r);
+  }, [groupBy, projects, suppliers, data.asOf, receivedByLine, onlyAfter, timelineSort]);
+
+  // ── Landing on the Timeline (2026-11-30) ─────────────────────────────────────────────
+  // The focused group by the current grouping. When the Timeline's pick leaves it out (job
+  // 1118 has nothing that arrives after it's required), the pick widens once to Not yet
+  // received, and the bar says why. Not while the required dates load: "after" is empty then.
+  const focusKey = focus ? (groupBy === "projects" ? focus.job : focus.supplier) : undefined;
+  const focusName = focusKey ? (groupBy === "projects" ? `Job ${focusKey}` : focusKey) : "";
+  const focusMissing =
+    view === "timeline" && !!focus && !!focusKey && required.state !== "loading" && !timelineRows.some((r) => r.key === focusKey);
+  const [widened, setWidened] = useState<{ seq: number; from: TileId } | null>(null);
+  if (focusMissing && focus && widened?.seq !== focus.seq) {
+    // Adjusting state while rendering (React's pattern for a change of input): once per landing.
+    setWidened({ seq: focus.seq, from: timelineTile });
+    if (filterMode === "basic" && timelineTile !== "notReceived") setTimelineTile("notReceived");
+  }
+  const focusNotice = !focus || !focusKey || view !== "timeline"
+    ? undefined
+    : focusMissing && widened?.seq === focus.seq
+      ? `${focusName} has nothing still to arrive among the POs shown.`
+      : widened?.seq === focus.seq && widened.from !== "notReceived" && filterMode === "basic" && timelineTile === "notReceived"
+        ? `${focusName} has no POs that ${widened.from === "late" ? "are late" : "arrive after they're required"}, so this shows every PO still to arrive.`
+        : undefined;
+  // "See on timeline" (a card's drawer, a PO's panel): close it, switch, and land there.
+  const seeOnTimeline = (f: Omit<Focus, "seq">) => {
+    focusOn(f);
+    setOpenCardState(null);
+    setOpenPo(null);
+    setView("timeline");
+  };
 
 
   if (data.rows.length === 0 && data.here.length === 0) {
@@ -1088,7 +1209,6 @@ export function OpenPosClient({ data, schedulerVendorPosUrl }: { data: OpenPosRe
   const basicDefault = view === "timeline" ? DEFAULT_TIMELINE_TILE : DEFAULT_TILE;
   const filtered = searching || (filterMode === "basic" ? basicTile !== basicDefault : advActive(adv));
   const total = mode === "here" ? data.here.length : data.rows.length;
-  const shownJobs = new Set(shown.flatMap((r) => r.jobIds)).size;
   const clearFilters = () => {
     setTile(DEFAULT_TILE);
     setTimelineTile(DEFAULT_TIMELINE_TILE);
@@ -1111,10 +1231,20 @@ export function OpenPosClient({ data, schedulerVendorPosUrl }: { data: OpenPosRe
   // The amount the "Biggest amount first" choices sort by: the Money pick (Open), or the value
   // that has arrived (Here).
   const amountName = mode === "here" ? "value here (received, at PO price)" : `${cur.short.toLowerCase()}, the amount picked under Money`;
-  const sortLabel = (id: CardSort) =>
-    id === "next" ? "Most overdue first" : id === "amount" ? "Biggest amount first" : groupBy === "projects" ? "Job number" : "Supplier A–Z";
-  const sortTip = (id: CardSort) =>
-    id === "next"
+  const sortLabel = (id: TimelineGroupSort) =>
+    id === "needed"
+      ? "Needed soonest"
+      : id === "next"
+        ? "Most overdue first"
+        : id === "amount"
+          ? "Biggest amount first"
+          : groupBy === "projects"
+            ? "Job number"
+            : "Supplier A–Z";
+  const sortTip = (id: TimelineGroupSort) =>
+    id === "needed"
+      ? "The groups whose earliest BOM required date, among their POs still to arrive, comes soonest go first: what the build needs next. Inside each, the PO needed soonest first. Groups with no required date go last"
+      : id === "next"
       ? `The ${things} whose oldest undelivered line was due longest ago come first, then those with the soonest delivery still to come. Those with everything here go last`
       : id === "amount"
         ? `Largest ${amountName} first`
@@ -1205,6 +1335,9 @@ export function OpenPosClient({ data, schedulerVendorPosUrl }: { data: OpenPosRe
       }
       dotsBy={dotsBy}
       requiredState={required.state}
+      focus={focus && focusKey ? { key: focusKey, po: focus.po, seq: focus.seq } : null}
+      notice={focusNotice}
+      poOrder={timelineSort === "needed" ? "needed" : "expected"}
       subgroups={groupBy === "projects" && bySupplier}
       requiredByLine={required.byLine}
       receivedByLine={receivedByLine}
@@ -1374,12 +1507,21 @@ export function OpenPosClient({ data, schedulerVendorPosUrl }: { data: OpenPosRe
               title={shownView === "timeline" ? "Order groups" : "Order cards"}
               tip={`Which ${shownView === "timeline" ? "timeline group" : "card"} comes first`}
             >
-              <OptionList
-                label={shownView === "timeline" ? "Order groups" : "Order cards"}
-                value={sort}
-                onChange={setSort}
-                options={SORTS.map((s) => ({ value: s.id, label: sortLabel(s.id), title: sortTip(s.id) }))}
-              />
+              {shownView === "timeline" ? (
+                <OptionList
+                  label="Order groups"
+                  value={timelineSort}
+                  onChange={setTimelineSort}
+                  options={TIMELINE_SORTS.map((id) => ({ value: id, label: sortLabel(id), title: sortTip(id) }))}
+                />
+              ) : (
+                <OptionList
+                  label="Order cards"
+                  value={sort}
+                  onChange={setSort}
+                  options={SORTS.map((s) => ({ value: s.id, label: sortLabel(s.id), title: sortTip(s.id) }))}
+                />
+              )}
             </SideGroup>
           )}
 
@@ -1582,6 +1724,11 @@ export function OpenPosClient({ data, schedulerVendorPosUrl }: { data: OpenPosRe
           })()}
           jobName={(j) => jobName.get(j) ?? ""}
           schedulerVendorPosUrl={schedulerVendorPosUrl}
+          onSeeOnTimeline={
+            view === "timeline"
+              ? undefined
+              : () => seeOnTimeline({ job: openPo.jobId, supplier: supplierKey(openPo.row), po: openPo.row.poNumber })
+          }
           onClose={() => setOpenPo(null)}
         />
       )}
@@ -1596,6 +1743,11 @@ export function OpenPosClient({ data, schedulerVendorPosUrl }: { data: OpenPosRe
           requiredByLine={required.byLine}
           bySupplier={openCard?.kind === "projects" && bySupplier}
           onOpenPo={(r) => openRow(r, cardDetail.jobId)}
+          onSeeOnTimeline={
+            view === "timeline" || !openCard
+              ? undefined
+              : () => seeOnTimeline(openCard.kind === "projects" ? { job: openCard.key } : { supplier: openCard.key })
+          }
           onClose={() => setOpenCard(null)}
         />
       )}

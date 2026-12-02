@@ -83,9 +83,12 @@ const PROJECT_COLUMNS: SortColumns<JobSnapshotRow, ProjectSortKey> = {
 export function BuildReadinessDashboard({
   initialData,
   initialViews,
+  openPosTimeline = false,
 }: {
   initialData: BuildReadinessData;
   initialViews: { default: BuildReadinessSharedView | null; shared: BuildReadinessSharedView[] };
+  /** The role can open Open POs: a project's parts drill links to its Timeline. */
+  openPosTimeline?: boolean;
 }) {
   const [data, setData] = useState(initialData);
   const [filters, setFilters] = useState<BuildReadinessFilters>({});
@@ -277,7 +280,13 @@ export function BuildReadinessDashboard({
         )}
       </div>
 
-      <DrillContent jobs={jobs} drill={drill} onRefreshProject={handleRefreshProject} refreshingProjectId={refreshingProject} />
+      <DrillContent
+        jobs={jobs}
+        drill={drill}
+        onRefreshProject={handleRefreshProject}
+        refreshingProjectId={refreshingProject}
+        openPosTimeline={openPosTimeline}
+      />
 
       <BuildReadinessInsights jobs={jobs} push={drill.push} stack={drill.stack} />
     </div>

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { PartsCostLine } from "../src/lib/sync-totaleto";
 import { buildOpenPos, poDates, type OpenPoJob } from "../src/lib/open-pos-rules";
-import { advCounts, advMatch, arrivesAfterRequired, datesArriveAfter, NO_ADV_FILTERS, type AdvContext, type AdvFilters } from "../src/lib/open-pos-filters";
+import { advCounts, advMatch, arrivesAfterRequired, datesArriveAfter, NO_ADV_FILTERS, shareMeetsPick, type AdvContext, type AdvFilters } from "../src/lib/open-pos-filters";
 
 // Open POs' Advanced filters: any tick within a group, every group with ticks.
 
@@ -126,6 +126,36 @@ test("the timeline's Arrives after it's required matches its red rows, a split P
   assert.equal(datesArriveAfter(poDates(split.items, undefined, bom)), false);
   assert.equal(datesArriveAfter(poDates(split.items, "1102", bom)), true);
   assert.equal(arrivesAfterRequired(split, bom), true);
+});
+
+test("a split PO goes on a job's project card only when that job's own lines meet the pick", () => {
+  // The case from 2026-11-30: 1101's line has arrived; 1102's is late. The whole PO is Late,
+  // but 1101's card would read "1/1 received · $0 late".
+  const here = line({ po: "MIXED", total: 100, receivedQty: 1, requiredDate: "2026-10-01" });
+  const late = line({ po: "MIXED", total: 100, receivedQty: 0, requiredDate: "2026-10-01" });
+  const mixed = buildOpenPos(new Map([["1101", [here]], ["1102", [late]]]), JOBS, TODAY).rows[0];
+  const jobs = (p: Parameters<typeof shareMeetsPick>[2]) => mixed.jobIds.filter((j) => shareMeetsPick(mixed, j, p, TODAY, new Map()));
+  assert.ok(mixed.money.late > 0);
+  assert.deepEqual(jobs("late"), ["1102"]);
+  assert.deepEqual(jobs("notReceived"), ["1102"]);
+  // All open: 1101's share is all here and its invoice isn't posted, so it still owes one.
+  assert.deepEqual(jobs("all"), ["1101", "1102"]);
+
+  // Received and invoiced in full on 1101: nothing open there, so All open drops it too.
+  const paid = line({ po: "MIXED2", total: 100, receivedQty: 1, posted: 100 });
+  const owed = line({ po: "MIXED2", total: 100, receivedQty: 0, requiredDate: "2026-12-01" });
+  const m2 = buildOpenPos(new Map([["1101", [paid]], ["1102", [owed]]]), JOBS, TODAY).rows[0];
+  assert.deepEqual(m2.jobIds.filter((j) => shareMeetsPick(m2, j, "all", TODAY, new Map())), ["1102"]);
+
+  // Arrives after it's required: dated by the job's own lines.
+  const a = line({ po: "SPLIT2", total: 100, requiredDate: "2026-11-10" });
+  const b = line({ po: "SPLIT2", total: 100, requiredDate: "2026-12-15" });
+  const split = buildOpenPos(new Map([["1101", [a]], ["1102", [b]]]), JOBS, TODAY).rows[0];
+  const bom = new Map([[a.lineId, "2026-12-31"], [b.lineId, "2026-12-01"]]);
+  assert.deepEqual(split.jobIds.filter((j) => shareMeetsPick(split, j, "after", TODAY, bom)), ["1102"]);
+
+  // A job the PO doesn't charge is never a match.
+  assert.equal(shareMeetsPick(mixed, "9999", "all", TODAY, new Map()), false);
 });
 
 test("a count is what ticking that box would leave, on top of the other groups", () => {
