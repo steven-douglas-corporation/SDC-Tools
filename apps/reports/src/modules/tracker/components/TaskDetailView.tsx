@@ -299,7 +299,7 @@ export function TaskDetailView({ task, canEdit }: { task: TaskDetail; canEdit: b
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {isTask && (
                 <label className="flex flex-col gap-1">
-                  <span className={LABEL}>Assignee</span>
+                  <span className={LABEL}>Assigned to</span>
                   <select
                     value={assigneeId}
                     disabled={!mayChange}
