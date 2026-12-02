@@ -1,5 +1,5 @@
 import { hasInvoiceBalance } from "@/lib/left-to-invoice";
-import { poDates, stateCounts, vsRequired, type OpenPoMoney, type OpenPoRow, type PoDates } from "@/lib/open-pos-rules";
+import { addDays, CHART_WEEKS, daysBetween, mondayOf, poDates, stateCounts, vsRequired, weekRange, type OpenPoMoney, type OpenPoRow, type PoDates } from "@/lib/open-pos-rules";
 
 // ── Open POs' Advanced filters: checkboxes by category (2026-11-16) ───────────────────────
 //
@@ -16,7 +16,9 @@ import { poDates, stateCounts, vsRequired, type OpenPoMoney, type OpenPoRow, typ
 // Received and invoiced are separate groups, each one question with answers that do not overlap
 // (2026-11-16: the mixed options "Received, not invoiced" / "Invoiced, not received" became a
 // pick in each, e.g. All here + Not invoiced yet). Timing is what is still to come: late or not.
-export type AdvCategory = "received" | "timing" | "invoiced" | "required" | "jobStatus";
+// Expected week and Tracking were added 2026-12-02 (by request): "filter by week" and "POs shipped
+// with tracking".
+export type AdvCategory = "received" | "timing" | "invoiced" | "required" | "week" | "tracking" | "jobStatus";
 export type AdvFilters = Record<AdvCategory, ReadonlySet<string>>;
 
 export const NO_ADV_FILTERS: AdvFilters = {
@@ -24,6 +26,8 @@ export const NO_ADV_FILTERS: AdvFilters = {
   timing: new Set(),
   invoiced: new Set(),
   required: new Set(),
+  week: new Set(),
+  tracking: new Set(),
   jobStatus: new Set(),
 };
 
@@ -33,10 +37,12 @@ export type AdvContext = {
   requiredByLine: ReadonlyMap<string, string>;
   /** Job status per job number (Active, HeadStart). */
   jobStatus: ReadonlyMap<string, string>;
+  /** PO numbers with a tracking number in Total ETO or the Scheduler (loadOpenPoTracking); empty until read. */
+  trackedPos: ReadonlySet<string>;
 };
 
 /** The fixed options of each fixed category, in the order shown, with their hover text. */
-export const ADV_OPTIONS: Record<"received" | "timing" | "invoiced" | "required", { id: string; label: string; tip: string }[]> = {
+export const ADV_OPTIONS: Record<"received" | "timing" | "invoiced" | "required" | "tracking", { id: string; label: string; tip: string }[]> = {
   received: [
     { id: "all", label: "All here", tip: "Every part on the PO has arrived (shipping, fee and tariff charges aside)" },
     { id: "partly", label: "Partly received", tip: "Some of the order has arrived and the rest is still to come" },
@@ -57,7 +63,56 @@ export const ADV_OPTIONS: Record<"received" | "timing" | "invoiced" | "required"
     { id: "inTime", label: "Arrives in time", tip: "The next part to arrive is expected on or before the BOM's required date for it" },
     { id: "noBom", label: "Not on the BOM", tip: "The next part to arrive has no required date: it is not on the job's BOM" },
   ],
+  tracking: [
+    {
+      id: "has",
+      label: "Has a tracking number",
+      tip: "A tracking number is typed on the PO in Total ETO (the PO header's Custom2 field), or, when Total ETO has none, in the Scheduler's Vendor POs. Notes that aren't tracking numbers don't count",
+    },
+  ],
 };
+
+// ── Expected week ──────────────────────────────────────────────────────────────────────────
+//
+// The calendar week (Monday to Sunday) the PO's next part to arrive is expected: the same date
+// as the cards' Expected column (poDates: the vendor's re-promised date when there is one).
+// Before this week, this week and the next CHART_WEEKS - 1, later, or not dated yet. A PO with
+// everything here has no expected date and is in none of them.
+
+/**
+ * Which Expected week option a PO falls in: "before", a week's Monday, "later", "none"; null
+ * when nothing is still to arrive. Pass `jobId` for one job's lines of a split PO.
+ */
+export function expectedWeek(r: OpenPoRow, today: string, jobId?: string): string | null {
+  const d = poDates(r.items, jobId);
+  if (!d.outstanding) return null;
+  if (!d.expected) return "none";
+  const first = mondayOf(today);
+  if (d.expected < first) return "before";
+  const i = Math.floor(daysBetween(first, d.expected) / 7);
+  return i >= CHART_WEEKS ? "later" : addDays(first, i * 7);
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "Dec 7" from `YYYY-MM-DD`. */
+const monthDay = (day: string) => `${MONTHS[Number(day.slice(5, 7)) - 1]} ${Number(day.slice(8, 10))}`;
+
+/** The Expected week options, in order, for the week `today` is in. */
+export function weekOptions(today: string): { id: string; label: string; tip: string }[] {
+  const first = mondayOf(today);
+  const weeks = Array.from({ length: CHART_WEEKS }, (_, i) => addDays(first, i * 7));
+  const after = addDays(first, CHART_WEEKS * 7);
+  return [
+    { id: "before", label: "Before this week", tip: `Next part expected before ${monthDay(first)}: late and still not here` },
+    ...weeks.map((w, i) => ({
+      id: w,
+      label: i === 0 ? "This week" : i === 1 ? "Next week" : weekRange(w),
+      tip: `Next part expected ${weekRange(w)}`,
+    })),
+    { id: "later", label: "Later", tip: `Next part expected ${monthDay(after)} or later` },
+    { id: "none", label: "Not dated yet", tip: "Parts still to come, with no expected date in Total ETO" },
+  ];
+}
 
 /** Does one PO pass one option of one category? */
 export function matchesOption(r: OpenPoRow, cat: AdvCategory, opt: string, ctx: AdvContext): boolean {
@@ -95,12 +150,16 @@ export function matchesOption(r: OpenPoRow, cat: AdvCategory, opt: string, ctx: 
       if (!v) return false;
       return opt === "after" ? !v.onTime : opt === "inTime" ? v.onTime : false;
     }
+    case "week":
+      return expectedWeek(r, ctx.today) === opt;
+    case "tracking":
+      return opt === "has" && ctx.trackedPos.has(r.poNumber);
     case "jobStatus":
       return r.jobIds.some((j) => ctx.jobStatus.get(j) === opt);
   }
 }
 
-const CATEGORIES: AdvCategory[] = ["received", "timing", "invoiced", "required", "jobStatus"];
+const CATEGORIES: AdvCategory[] = ["received", "timing", "invoiced", "required", "week", "tracking", "jobStatus"];
 
 /** A PO passes when, in every category with something ticked, it matches one of the ticks. */
 export function advMatch(r: OpenPoRow, f: AdvFilters, ctx: AdvContext, skip?: AdvCategory): boolean {
@@ -137,16 +196,23 @@ export function arrivesAfterRequired(r: OpenPoRow, requiredByLine: ReadonlyMap<s
  * pick too. All open keeps a job's share while it owes a delivery or an invoice, the same
  * open rule as the whole PO (open-pos-rules.ts), so a received but not yet invoiced share
  * stays. A PO on one job is unchanged: its one share is the whole PO.
+ * Expected this week / next week (2026-12-02) go by the job's own next part to arrive; Has
+ * tracking is a fact about the whole PO, so it lists the PO under every job it charges.
  */
 export function shareMeetsPick(
   r: OpenPoRow,
   jobId: string,
-  pick: "all" | "after" | keyof OpenPoMoney,
+  pick: "all" | "after" | "thisWeek" | "nextWeek" | "tracking" | keyof OpenPoMoney,
   today: string,
   requiredByLine: ReadonlyMap<string, string>,
 ): boolean {
   const share = r.shares.find((s) => s.jobId === jobId);
   if (!share) return false;
+  // Tracking is typed on the PO, not on a line: every job the PO charges.
+  if (pick === "tracking") return true;
+  // The week picks go by this job's own next part to arrive, as its card's Expected column does.
+  if (pick === "thisWeek") return expectedWeek(r, today, jobId) === mondayOf(today);
+  if (pick === "nextWeek") return expectedWeek(r, today, jobId) === addDays(mondayOf(today), 7);
   if (pick === "after") return datesArriveAfter(poDates(r.items, jobId, requiredByLine));
   if (pick === "all") {
     const s = stateCounts(r.items, today, jobId);

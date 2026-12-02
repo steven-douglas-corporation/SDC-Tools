@@ -9,8 +9,9 @@ import { Segmented } from "@/components/ui/Segmented";
 import { StepSlider } from "@/components/ui/StepSlider";
 import { searchRows, type SortDir, type TableColumnLogic } from "@/lib/data-table";
 import { OpenPoDetail } from "@/components/open-pos/OpenPoDetail";
+import { TrackingCell } from "@/components/open-pos/TrackingCell";
 import { PoTimeline, useFillHeight, type DotsBy, type RequiredState, type TimelinePo, type TimelineRow } from "@/components/open-pos/PoTimeline";
-import { loadOpenPoReceivedDates, loadOpenPoRequiredDates } from "@/lib/open-pos-actions";
+import { loadOpenPoReceivedDates, loadOpenPoRequiredDates, loadOpenPoTracking } from "@/lib/open-pos-actions";
 import { card, TOOLBAR_BTN_COMPACT, TOOLBAR_BTN_ACTIVE, TOOLBAR_BTN_NEUTRAL } from "@/components/ui/classnames";
 import { usd, usdExact } from "@/components/ui/format";
 import { fmtDate } from "@/lib/po-detail";
@@ -18,14 +19,17 @@ import { hasInvoiceBalance } from "@/lib/left-to-invoice";
 import {
   addCounts,
   earliestDay,
+  addDays,
   isChargeLine,
   timelineGroupOrder,
   type TimelineGroupSort,
   lastReceived,
   lineCounts,
   lineState,
+  mondayOf,
   poDates,
   vsRequired,
+  weekRange,
   type LineCounts,
   type PoDates,
   type OpenPoMoney,
@@ -42,11 +46,15 @@ import {
   advMatch,
   arrivesAfterRequired,
   datesArriveAfter,
+  matchesOption,
   NO_ADV_FILTERS,
   shareMeetsPick,
+  weekOptions,
   type AdvCategory,
+  type AdvContext,
   type AdvFilters,
 } from "@/lib/open-pos-filters";
+import type { PoTrackingNumbers } from "@/lib/tracking-numbers";
 
 // For managers first (the Scheduler's Vendor POs page is the buyers' worklist).
 //
@@ -64,7 +72,7 @@ import {
 
 /** The money measures a tile can be about (keys of OpenPoMoney). `received` is the Here list's. */
 type MetricId = "late" | "notReceived" | "invoicedNotReceived" | "receivedNotInvoiced" | "leftToInvoice" | "received";
-type TileId = "all" | "after" | MetricId;
+type TileId = "all" | "after" | "thisWeek" | "nextWeek" | "tracking" | MetricId;
 // Four separate choices, each with its own control, so no button does two jobs:
 //   Show     WHAT the page is about: what is still open, or what is here (received).
 //   Filter   WHICH POs: the tiles (one at a time), Deliveries (coming / outstanding)
@@ -108,6 +116,11 @@ const TILES: { id: TileId; metric: MetricId; label: string; short: string; hint:
   { id: "notReceived", metric: "notReceived", label: "Not yet received", short: "Not yet received", hint: "Ordered quantity not yet received, at PO price" },
   // The Timeline's own (TIMELINE_PICKS); its amount is the value still to arrive.
   { id: "after", metric: "notReceived", label: "Arrives after it's required", short: "Not yet received", hint: "The next part to arrive is expected after the BOM's required date for it" },
+  // Basic's quick picks for what is about to arrive (2026-12-02, by request), the same tests as
+  // Advanced's Expected week (this week / next week) and Tracking boxes. Amount: value still to arrive.
+  { id: "thisWeek", metric: "notReceived", label: "Expected this week", short: "Not yet received", hint: "The next part to arrive is expected this week, Monday to Sunday" },
+  { id: "nextWeek", metric: "notReceived", label: "Expected next week", short: "Not yet received", hint: "The next part to arrive is expected next week, Monday to Sunday" },
+  { id: "tracking", metric: "notReceived", label: "Has tracking", short: "Not yet received", hint: "A tracking number is typed on the PO in Total ETO, or in the Scheduler's Vendor POs" },
 ];
 
 /** Show: Here. Not a tile: it stands in for one, so the cards and the status line read the same way. */
@@ -122,14 +135,21 @@ const DEFAULT_TILE: TileId = "notReceived";
 const TIMELINE_PICKS: TileId[] = ["after", "late", "notReceived"];
 const DEFAULT_TIMELINE_TILE: TileId = "after";
 
-const inTile = (r: OpenPoRow, id: TileId, requiredByLine: ReadonlyMap<string, string>) =>
+// `ctx`: Advanced's context (today, the BOM's required dates, which POs have tracking).
+const inTile = (r: OpenPoRow, id: TileId, ctx: AdvContext) =>
   id === "all"
     ? true
     : id === "after"
-      ? arrivesAfterRequired(r, requiredByLine)
-      : id === "leftToInvoice"
-        ? hasInvoiceBalance(r.leftToInvoice)
-        : r.money[id] > 0;
+      ? arrivesAfterRequired(r, ctx.requiredByLine)
+      : id === "thisWeek"
+        ? matchesOption(r, "week", mondayOf(ctx.today), ctx)
+        : id === "nextWeek"
+          ? matchesOption(r, "week", addDays(mondayOf(ctx.today), 7), ctx)
+          : id === "tracking"
+            ? matchesOption(r, "tracking", "has", ctx)
+            : id === "leftToInvoice"
+              ? hasInvoiceBalance(r.leftToInvoice)
+              : r.money[id] > 0;
 // The jobs a PO is listed under on Project cards: under a Basic pick, only those whose own
 // lines meet it (shareMeetsPick), so a job whose share has all arrived isn't pulled in by
 // another job's late lines. `pick` null (Here, Advanced): every job the PO charges.
@@ -282,8 +302,16 @@ function RequiredCell({ expected, required, state = "ok" }: { expected: string |
   );
 }
 
+// The Tracking column's header hover, on the cards and in the Table.
+const TRACKING_TIP =
+  "Tracking numbers buyers type on the PO in Total ETO, or in the Scheduler's Vendor POs when Total ETO has none. Each opens the carrier's tracking page in a new tab; one with no carrier shown can't be told, so copy it";
+
 // The Table view: every shown PO, whole-PO amounts. `needed` reads the BOM's required dates.
-const listColumns = (needed: (r: OpenPoRow) => PoDates, state: RequiredState): DataTableColumn<OpenPoRow>[] => [
+const listColumns = (
+  needed: (r: OpenPoRow) => PoDates,
+  state: RequiredState,
+  tracking: { state: RequiredState; byPo: ReadonlyMap<string, PoTrackingNumbers> },
+): DataTableColumn<OpenPoRow>[] => [
   { id: "po", header: "PO #", value: (r) => r.poNumber, width: "100px", className: "font-semibold", headerTitle: TIP.po, title: poTip },
   {
     id: "status",
@@ -337,6 +365,14 @@ const listColumns = (needed: (r: OpenPoRow) => PoDates, state: RequiredState): D
     searchable: false,
     headerTitle: TIP.needed,
     render: (r) => <NeededCell dates={needed(r)} state={state} />,
+  },
+  {
+    id: "tracking",
+    header: "Tracking",
+    value: (r) => tracking.byPo.get(r.poNumber)?.numbers.map((t) => t.number).join(" ") ?? null,
+    width: "190px",
+    headerTitle: TRACKING_TIP,
+    render: (r) => <TrackingCell tracking={tracking.byPo.get(r.poNumber)} state={tracking.state} />,
   },
   {
     id: "received",
@@ -561,8 +597,11 @@ function OpenPoCard({
   today,
   requiredState,
   requiredByLine,
+  tracking,
   onOpenCard,
 }: {
+  /** Tracking numbers by PO number, from Total ETO, for the Tracking column. */
+  tracking: { state: RequiredState; byPo: ReadonlyMap<string, PoTrackingNumbers> };
   /** BOM required dates by line, for the parts shown when a PO row is opened. */
   requiredByLine: ReadonlyMap<string, string>;
   title: ReactNode;
@@ -684,6 +723,18 @@ function OpenPoCard({
           {dates.revised && <span className="text-sdc-blue"> ↻</span>}
         </span>
       ),
+    },
+    {
+      id: "tracking",
+      header: "Tracking",
+      headerTitle: TRACKING_TIP,
+      align: "right",
+      // POs with tracking together, by carrier and number.
+      sortValue: ({ row }) => {
+        const t = tracking.byPo.get(row.poNumber)?.numbers[0];
+        return t ? `${t.carrier ?? "~"} ${t.number}` : null;
+      },
+      render: ({ row }) => <TrackingCell tracking={tracking.byPo.get(row.poNumber)} state={tracking.state} short />,
     },
     // The amount the POs are ordered by, shown only while they are (by the left column's
     // "Biggest amount first", this header, or the cards' own order when nothing is picked).
@@ -982,6 +1033,30 @@ export function OpenPosClient({
     };
   }, [data.rows]);
 
+  // Each PO's tracking numbers (Total ETO, else the Scheduler's Vendor POs), for the Tracking
+  // column and the tracking filters. Read once the page is up, for every open PO; they show
+  // loading until then.
+  // schedulerOk: false when the Scheduler (the backup source) couldn't be read: Total ETO's numbers only.
+  const [tracking, setTracking] = useState<{ state: RequiredState; byPo: ReadonlyMap<string, PoTrackingNumbers>; schedulerOk: boolean }>({
+    state: "loading",
+    byPo: new Map(),
+    schedulerOk: true,
+  });
+  const trackedPos = useMemo(() => new Set(tracking.byPo.keys()), [tracking.byPo]);
+  useEffect(() => {
+    let live = true;
+    loadOpenPoTracking(data.rows.map((r) => r.poNumber))
+      .then(
+        (res) =>
+          live &&
+          setTracking(res.ok ? { state: "ok", byPo: new Map(Object.entries(res.byPo)), schedulerOk: res.schedulerOk } : { state: "failed", byPo: new Map(), schedulerOk: true }),
+      )
+      .catch(() => live && setTracking({ state: "failed", byPo: new Map(), schedulerOk: true }));
+    return () => {
+      live = false;
+    };
+  }, [data.rows]);
+
   // Here has no timeline (nothing to place on it), but the Timeline has its own Basic list
   // without Here (2026-11-20), so every view can always be picked.
   const shownView: View = view;
@@ -1018,9 +1093,11 @@ export function OpenPosClient({
   // date), Outstanding while any is past its expected date. A PO can be both.
   // What the Advanced tests need beyond the PO: today, the BOM's required dates, job statuses.
   const advCtx = useMemo(
-    () => ({ today: data.asOf, requiredByLine: required.byLine, jobStatus: new Map(data.allJobs.map((j) => [j.jobId, j.status])) }),
-    [data.asOf, required.byLine, data.allJobs],
+    () => ({ today: data.asOf, requiredByLine: required.byLine, jobStatus: new Map(data.allJobs.map((j) => [j.jobId, j.status])), trackedPos }),
+    [data.asOf, required.byLine, data.allJobs, trackedPos],
   );
+  // Advanced's Expected week choices: before this week, this week and the next ones, later, no date.
+  const weekOpts = useMemo(() => weekOptions(data.asOf), [data.asOf]);
   // Advanced's job-status choices: every status of a loaded job.
   const statusOptions = useMemo(() => [...new Set(data.allJobs.map((j) => j.status))].sort(), [data.allJobs]);
   // How many POs each box would leave, on top of the search and the other groups' ticks.
@@ -1031,9 +1108,11 @@ export function OpenPosClient({
         timing: ADV_OPTIONS.timing.map((o) => o.id),
         invoiced: ADV_OPTIONS.invoiced.map((o) => o.id),
         required: ADV_OPTIONS.required.map((o) => o.id),
+        week: weekOpts.map((o) => o.id),
+        tracking: ADV_OPTIONS.tracking.map((o) => o.id),
         jobStatus: statusOptions,
       }),
-    [data.rows, searchIn, query, adv, advCtx, statusOptions],
+    [data.rows, searchIn, query, adv, advCtx, weekOpts, statusOptions],
   );
 
   const shown = useMemo(
@@ -1042,22 +1121,22 @@ export function OpenPosClient({
         mode === "here"
           ? data.here
           : filterMode === "basic"
-            ? data.rows.filter((r) => inTile(r, basicTile as TileId, required.byLine))
+            ? data.rows.filter((r) => inTile(r, basicTile as TileId, advCtx))
             : data.rows.filter((r) => advMatch(r, adv, advCtx)),
         searchIn,
         query,
       ),
-    [mode, data.rows, data.here, filterMode, basicTile, required.byLine, adv, advCtx, searchIn, query],
+    [mode, data.rows, data.here, filterMode, basicTile, adv, advCtx, searchIn, query],
   );
 
   const tiles = useMemo(
     () =>
       TILES.map((t) => {
-        const rows = data.rows.filter((r) => inTile(r, t.id, required.byLine));
+        const rows = data.rows.filter((r) => inTile(r, t.id, advCtx));
         const jobs = new Set(rows.flatMap((r) => jobsFor(r, t.id, data.asOf, required.byLine))).size;
         return { ...t, value: sumMoney(rows.map((r) => r.money), t.metric), pos: rows.length, jobs };
       }),
-    [data.rows, data.asOf, required.byLine],
+    [data.rows, data.asOf, required.byLine, advCtx],
   );
   // The timeline drawing only the rows that arrive after they're required (its Basic pick):
   // on a project row a split PO is dated by that job's lines, so not every row of a listed PO is.
@@ -1110,7 +1189,7 @@ export function OpenPosClient({
   // eslint-disable-next-line react-hooks/exhaustive-deps -- data.asOf: as for projects above
   }, [shown, metric, sort, data.asOf, required.byLine]);
 
-  const tableColumns = useMemo(() => listColumns((r) => poDates(r.items, undefined, required.byLine), required.state), [required]);
+  const tableColumns = useMemo(() => listColumns((r) => poDates(r.items, undefined, required.byLine), required.state, tracking), [required, tracking]);
 
   // Timeline rows: the same groups and order as the cards, keeping only POs with something
   // still to arrive. Project rows date each PO by that job's own lines.
@@ -1293,6 +1372,7 @@ export function OpenPosClient({
             today={data.asOf}
             requiredState={required.state}
             requiredByLine={required.byLine}
+            tracking={tracking}
             onOpenCard={() => setOpenCard({ kind: "projects", key: p.jobId })}
           />
         ))
@@ -1316,6 +1396,7 @@ export function OpenPosClient({
             today={data.asOf}
             requiredState={required.state}
             requiredByLine={required.byLine}
+            tracking={tracking}
             onOpenCard={() => setOpenCard({ kind: "suppliers", key: s.name })}
           />
         ));
@@ -1543,7 +1624,7 @@ export function OpenPosClient({
 
           <div aria-hidden className="h-px shrink-0 bg-sdc-border" />
 
-          <SideGroup title="Filters" tip="Basic: one pick, by deliveries still owed, or Here. Advanced: any mix of received, still to come, invoiced, required date and job checkboxes, over open POs">
+          <SideGroup title="Filters" tip="Basic: one pick, by deliveries still owed, or Here. Advanced: any mix of received, still to come, invoiced, required date, expected week, tracking and job checkboxes, over open POs">
             <Segmented
               label="Filters"
               value={filterMode}
@@ -1588,7 +1669,7 @@ export function OpenPosClient({
           {filterMode === "basic" && view !== "timeline" && (
             <SideGroup
               title="Show"
-              tip="One at a time, starting on Not yet received. All open is every PO still owing a delivery or an invoice; Late and Not yet received narrow that to deliveries still owed. Each shows how many POs it lists; hover for the value, which is also what the cards show and Biggest amount first sorts by. Here is POs with parts that have arrived, closed ones included. To filter by invoice, use Advanced. The Timeline has its own list"
+              tip="One at a time, starting on Not yet received. All open is every PO still owing a delivery or an invoice; Late and Not yet received narrow that to deliveries still owed. Each shows how many POs it lists; hover for the value, which is also what the cards show and Biggest amount first sorts by. Here is POs with parts that have arrived, closed ones included. Expected this week and next week go by the next part to arrive (the Expected column); Has tracking is POs with a tracking number in Total ETO or the Scheduler's Vendor POs. To filter by invoice, use Advanced. The Timeline has its own list"
             >
               <OptionList
                 label="Show"
@@ -1597,12 +1678,21 @@ export function OpenPosClient({
                 options={(() => {
                   // A count of POs on every pick (2026-11-18, by request: "late POs, # of POs, not
                   // dollar amount"). The dollars stay in the hover text.
+                  // Has tracking waits for Total ETO's answer, read once the page is up.
+                  const waiting = (t: (typeof tiles)[number]) => t.id === "tracking" && tracking.state !== "ok";
+                  // The week a pick means, on hover: "Nov 30–Dec 6".
+                  const week = (t: (typeof tiles)[number]) =>
+                    t.id === "thisWeek" ? ` (${weekRange(mondayOf(data.asOf))})` : t.id === "nextWeek" ? ` (${weekRange(addDays(mondayOf(data.asOf), 7))})` : "";
                   const tileOption = (t: (typeof tiles)[number]) => ({
                     value: t.id as TileId | "here",
                     label: t.label,
-                    detail: `${t.pos} ${t.pos === 1 ? "PO" : "POs"}`,
+                    detail: waiting(t) ? (tracking.state === "loading" ? "Loading…" : "Unavailable") : `${t.pos} ${t.pos === 1 ? "PO" : "POs"}`,
                     tone: t.id === "late" ? ("danger" as const) : undefined,
-                    title: `${t.hint}. ${t.id === "all" ? `${t.pos} POs` : `${usdExact(t.value)} on ${t.pos} POs`}, ${t.jobs} jobs`,
+                    title: waiting(t)
+                      ? `${t.hint}. ${tracking.state === "loading" ? "Loading tracking from Total ETO" : "Tracking couldn't be read from Total ETO"}`
+                      : `${t.hint}${week(t)}. ${t.id === "all" ? `${t.pos} POs` : `${usdExact(t.value)} on ${t.pos} POs`}, ${t.jobs} jobs${
+                          t.id === "tracking" && !tracking.schedulerOk ? ". The Scheduler couldn't be read, so this is Total ETO only" : ""
+                        }`,
                   });
                   const here = {
                     value: "here" as const,
@@ -1610,10 +1700,11 @@ export function OpenPosClient({
                     detail: `${data.here.length} ${data.here.length === 1 ? "PO" : "POs"}`,
                     title: `POs with parts that have arrived, open or closed (received and invoiced). ${data.here.length} POs. Cards and the table only: there is nothing to place on the timeline`,
                   };
-                  // Most used first (2026-11-18, by request): Not yet received | Late | Here | All open.
+                  // Most used first (2026-11-18, by request): Not yet received | Late | Here | All open,
+                  // then the quick picks (2026-12-02): this week, next week, has tracking.
                   // Only the list's order: TILES keeps All open first, as Advanced's amount reads TILES[0].
                   const byId = (id: TileId) => tileOption(tiles.find((t) => t.id === id)!);
-                  return [byId("notReceived"), byId("late"), here, byId("all")];
+                  return [byId("notReceived"), byId("late"), here, byId("all"), byId("thisWeek"), byId("nextWeek"), byId("tracking")];
                 })()}
               />
             </SideGroup>
@@ -1659,6 +1750,31 @@ export function OpenPosClient({
                 ) : (
                   <span className="text-note text-sdc-gray-400">
                     {required.state === "loading" ? "Loading required dates from the BOM…" : "Required dates couldn't be read from the BOM"}
+                  </span>
+                )}
+              </SideGroup>
+              <SideGroup title="Expected week" tip="The calendar week (Monday to Sunday) the PO's next part to arrive is expected: the date in the Expected column">
+                <CheckList
+                  label="Expected week"
+                  options={weekOpts.map((o) => ({ ...o, count: advCount.week[o.id] }))}
+                  selected={adv.week}
+                  onToggle={(id) => toggleAdv("week", id)}
+                />
+              </SideGroup>
+              <SideGroup title="Tracking" tip="Tracking numbers buyers type on the PO in Total ETO, or in the Scheduler's Vendor POs when Total ETO has none. The Tracking column shows them">
+                {tracking.state === "ok" ? (
+                  <>
+                    <CheckList
+                      label="Tracking"
+                      options={ADV_OPTIONS.tracking.map((o) => ({ ...o, count: advCount.tracking[o.id] }))}
+                      selected={adv.tracking}
+                      onToggle={(id) => toggleAdv("tracking", id)}
+                    />
+                    {!tracking.schedulerOk && <span className="text-note text-sdc-gray-400">The Scheduler couldn&apos;t be read: Total ETO only</span>}
+                  </>
+                ) : (
+                  <span className="text-note text-sdc-gray-400">
+                    {tracking.state === "loading" ? "Loading tracking from Total ETO…" : "Tracking couldn't be read from Total ETO"}
                   </span>
                 )}
               </SideGroup>

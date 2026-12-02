@@ -294,3 +294,43 @@ export async function fetchSchedulerJobDisciplineOwners(): Promise<SchedulerJobD
     return empty;
   }
 }
+
+// ── Vendor POs' tracking text (2026-12-02) ──────────────────────────────────────
+//
+// The backup source for a PO's tracking numbers (po-tracking.ts): buyers type them into the
+// Scheduler's Vendor POs page as well as, or instead of, Total ETO. vendor_pos has one row
+// per PO per job, `po` being Total ETO's PO number as text (digits only) and `tracking` free
+// text, so every non-empty row's text comes back, grouped by PO, for the caller to parse.
+// Only `po` and `tracking` are read: nothing about price.
+//
+// Fail-SOFT, like fetchSchedulerFatEvents: null when the Scheduler DB isn't configured or the
+// read fails (e.g. the read-only user may not SELECT vendor_pos), so Total ETO's numbers still
+// show and the caller can say the Scheduler wasn't read.
+export async function fetchSchedulerPoTracking(poNumbers: readonly string[]): Promise<Map<string, string[]> | null> {
+  if (!isSchedulerDbConfigured()) return null;
+  const pos = [...new Set(poNumbers.map((p) => p.trim()).filter((p) => /^\d{1,10}$/.test(p)))];
+  const out = new Map<string, string[]>();
+  if (!pos.length) return out;
+  try {
+    const pool = getPool();
+    for (let i = 0; i < pos.length; i += 900) {
+      const [rows] = await pool.query<mysql.RowDataPacket[]>(
+        `SELECT po, tracking
+           FROM vendor_pos
+          WHERE po IN (:pos)
+            AND tracking IS NOT NULL AND TRIM(tracking) <> ''`,
+        { pos: pos.slice(i, i + 900) },
+      );
+      for (const r of rows) {
+        const po = String(r.po).trim();
+        const list = out.get(po) ?? [];
+        list.push(String(r.tracking));
+        out.set(po, list);
+      }
+    }
+    return out;
+  } catch (error) {
+    console.error(`[scheduler-db] vendor_pos tracking for ${pos.length} POs failed: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+}

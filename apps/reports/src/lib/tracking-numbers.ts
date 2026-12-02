@@ -102,3 +102,23 @@ export function trackingUrl(t: TrackingNumber): string | null {
       return null;
   }
 }
+
+// ── Total ETO first, the Scheduler as backup (2026-12-02, by request) ─────────────────────
+//
+// Some POs have tracking only in the Scheduler (Vendor POs, vendor_pos.tracking), which buyers
+// fill in separately from Total ETO. The two rarely overlap and, where they do, they can
+// disagree, so they are not merged: Total ETO's numbers when its text has any, else the
+// Scheduler's. The Scheduler keeps one row per PO per job, so its texts for a PO are read
+// together and a number typed on several job rows shows once.
+
+export type TrackingSource = "totaleto" | "scheduler";
+export type PoTrackingNumbers = { numbers: TrackingNumber[]; source: TrackingSource };
+
+/** A PO's tracking numbers: Total ETO's text first, else the Scheduler's rows; null when neither has any. */
+export function pickTracking(etoText: string | null | undefined, schedulerTexts: readonly string[] = []): PoTrackingNumbers | null {
+  const eto = parseTrackingNumbers(etoText);
+  if (eto.length) return { numbers: eto, source: "totaleto" };
+  // A line break between rows keeps one row's text from running into the next.
+  const scheduler = parseTrackingNumbers(schedulerTexts.join("\n"));
+  return scheduler.length ? { numbers: scheduler, source: "scheduler" } : null;
+}
