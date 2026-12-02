@@ -33165,7 +33165,7 @@ async function renderSystemStatus() {
 
   const dot = ok => `<span class="sys-dot ${ok ? 'sys-dot-ok' : 'sys-dot-bad'}"></span>`;
   const bk = s.lastBackup;
-  const backupLine = !bk ? `${dot(false)} No backup yet this session — runs nightly at 2 AM, or back up now`
+  const backupLine = !bk ? `Taken by the server every night at 7 PM ET (all SDC databases, kept 7 days) — not tracked on this page`
     : bk.ok ? `${dot(true)} Last backup ${_fmtAgo(bk.at)} · ${bk.file} (${Math.round((bk.sizeBytes || 0) / 1024).toLocaleString()} KB)`
             : `${dot(false)} Last backup FAILED ${_fmtAgo(bk.at)} — ${escapeHtml(bk.error || '')}`;
   const sync = s.lastEtoSync;
@@ -33180,7 +33180,7 @@ async function renderSystemStatus() {
       <div class="sys-stat-row"><b>Backups</b> — ${backupLine}</div>
       <div class="sys-stat-row"><b>Total ETO</b> — ${syncLine}</div>
       <div class="sys-stat-foot">
-        <span class="sys-stat-hint">Backups kept ${s.backup ? s.backup.keepDays : 14} days in <code>${escapeHtml(s.backup ? s.backup.dir : 'backups')}</code></span>
+        <span class="sys-stat-hint">Nightly backups are taken by the server and kept 7 days. A backup an admin starts by hand shows its result above.</span>
         <span style="flex:1"></span>
         <button class="btn-secondary btn-tight" id="sys-backup-now" type="button">Back up now</button>
         <button class="btn-ghost btn-tight" id="sys-status-refresh" type="button">↻ Refresh</button>
