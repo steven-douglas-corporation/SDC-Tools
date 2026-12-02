@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { PartsCostLine } from "../src/lib/sync-totaleto";
 import { buildOpenPos, poDates, type OpenPoJob } from "../src/lib/open-pos-rules";
-import { advCounts, advMatch, arrivesAfterRequired, datesArriveAfter, NO_ADV_FILTERS, shareMeetsPick, type AdvContext, type AdvFilters } from "../src/lib/open-pos-filters";
+import { advCounts, advMatch, arrivesAfterRequired, datesArriveAfter, expectedWeek, NO_ADV_FILTERS, shareMeetsPick, weekOptions, type AdvContext, type AdvFilters } from "../src/lib/open-pos-filters";
 
 // Open POs' Advanced filters: any tick within a group, every group with ticks.
 
@@ -53,6 +53,7 @@ const ctx: AdvContext = {
   today: TODAY,
   requiredByLine: new Map(),
   jobStatus: new Map(r.jobs.map((j) => [j.jobId, j.jobStatus])),
+  trackedPos: new Set(),
 };
 const pick = (f: Partial<Record<keyof AdvFilters, string[]>>): AdvFilters => ({
   ...NO_ADV_FILTERS,
@@ -160,7 +161,7 @@ test("a split PO goes on a job's project card only when that job's own lines mee
 
 test("a count is what ticking that box would leave, on top of the other groups", () => {
   const f = pick({ jobStatus: ["HeadStart"] });
-  const c = advCounts(r.rows, f, ctx, { received: [], timing: ["late", "coming"], invoiced: [], required: [], jobStatus: ["Active", "HeadStart"] });
+  const c = advCounts(r.rows, f, ctx, { received: [], timing: ["late", "coming"], invoiced: [], required: [], week: [], tracking: [], jobStatus: ["Active", "HeadStart"] });
   // Timing counts are within HeadStart jobs; job-status counts ignore their own ticks.
   assert.deepEqual(c.timing, { late: 0, coming: 1 });
   assert.deepEqual(c.jobStatus, { Active: 3, HeadStart: 1 });
@@ -171,4 +172,72 @@ test("every loaded job comes back, not only those with open POs (a closed PO on 
   assert.equal(withClosed.rows.length, 0);
   assert.deepEqual(withClosed.here.map((x) => x.poNumber), ["DONE"]);
   assert.deepEqual(withClosed.allJobs.map((j) => j.jobId), ["1101", "1102"]);
+});
+
+test("expected week: the calendar week of the next part to arrive, Monday to Sunday", () => {
+  // TODAY is Friday 2026-11-06, so this week starts Monday 2026-11-02.
+  const wk = (po: string) => expectedWeek(r.rows.find((x) => x.poNumber === po)!, TODAY);
+  assert.equal(wk("LATE"), "before"); // expected 2026-10-01
+  assert.equal(wk("SOON"), "2026-11-30"); // expected Tuesday 2026-12-01
+  assert.deepEqual(shown(pick({ week: ["2026-11-30"] })), ["HALF", "PAID", "SOON"]);
+  assert.deepEqual(shown(pick({ week: ["before", "2026-11-30"], timing: ["late"] })), ["LATE"]);
+
+  const more = buildOpenPos(
+    new Map([
+      [
+        "1101",
+        [
+          line({ po: "SUN", total: 10, requiredDate: "2026-11-08" }), // Sunday: still this week
+          line({ po: "MON", total: 10, requiredDate: "2026-11-09" }), // next Monday: next week
+          line({ po: "FAR", total: 10, requiredDate: "2027-02-01" }), // past the 8 weeks shown
+          line({ po: "UNDATED", total: 10 }),
+          line({ po: "HERE", total: 10, requiredDate: "2026-11-20", receivedQty: 1 }), // all here: no week
+        ],
+      ],
+    ]),
+    JOBS,
+    TODAY,
+  );
+  const of = (po: string) => expectedWeek(more.rows.find((x) => x.poNumber === po)!, TODAY);
+  assert.equal(of("SUN"), "2026-11-02");
+  assert.equal(of("MON"), "2026-11-09");
+  assert.equal(of("FAR"), "later");
+  assert.equal(of("UNDATED"), "none");
+  assert.equal(of("HERE"), null);
+});
+
+test("expected week options: before, this week, next week, the rest by date, later, not dated", () => {
+  const o = weekOptions(TODAY);
+  assert.deepEqual(o.map((x) => x.id).slice(0, 3), ["before", "2026-11-02", "2026-11-09"]);
+  assert.deepEqual(o.map((x) => x.label).slice(0, 4), ["Before this week", "This week", "Next week", "Nov 16–22"]);
+  assert.deepEqual(o.map((x) => x.id).slice(-2), ["later", "none"]);
+  assert.equal(o.length, 1 + 8 + 2);
+});
+
+test("tracking: only POs Total ETO has a tracking number for", () => {
+  const withTracking: AdvContext = { ...ctx, trackedPos: new Set(["SOON", "HALF"]) };
+  const list = (f: AdvFilters) => r.rows.filter((x) => advMatch(x, f, withTracking)).map((x) => x.poNumber).sort();
+  assert.deepEqual(list(pick({ tracking: ["has"] })), ["HALF", "SOON"]);
+  assert.deepEqual(list(pick({ tracking: ["has"], jobStatus: ["Active"] })), ["SOON"]);
+  // Not read yet (or unreadable): nothing has tracking.
+  assert.deepEqual(shown(pick({ tracking: ["has"] })), []);
+});
+
+test("a split PO under the week and tracking picks: each job by its own next part; tracking, every job", () => {
+  // TODAY is Friday 2026-11-06: this week starts Monday 2026-11-02, next week 2026-11-09.
+  const split = buildOpenPos(
+    new Map([
+      ["1101", [line({ po: "SPLIT", total: 10, requiredDate: "2026-11-05" })]],
+      ["1102", [line({ po: "SPLIT", total: 10, requiredDate: "2026-11-10" })]],
+    ]),
+    JOBS,
+    TODAY,
+  );
+  const row = split.rows.find((x) => x.poNumber === "SPLIT")!;
+  const jobs = (pick: "thisWeek" | "nextWeek" | "tracking") => row.jobIds.filter((j) => shareMeetsPick(row, j, pick, TODAY, new Map())).sort();
+  // The whole PO's next part is this week, so the PO is under Expected this week, on 1101's card only.
+  assert.equal(expectedWeek(row, TODAY), "2026-11-02");
+  assert.deepEqual(jobs("thisWeek"), ["1101"]);
+  assert.deepEqual(jobs("nextWeek"), ["1102"]);
+  assert.deepEqual(jobs("tracking"), ["1101", "1102"]);
 });
