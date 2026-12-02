@@ -1,5 +1,6 @@
 'use strict';
 const { customerScope } = require('../lib/customerScope');
+const { canSeeMoney } = require('../lib/moneyAccess');
 const { Router } = require('express');
 const XLSX = require('xlsx');
 
@@ -502,7 +503,7 @@ module.exports = function createRouter(deps) {
 
       if (!name) return res.status(400).json({ error: 'name required' });
       const [[existing]] = await pool.query('SELECT * FROM projects WHERE name = ?', [name]);
-      if (existing) return res.json(existing);
+      if (existing) return res.json(hidePrice(existing));
       await pool.query(
         `INSERT INTO projects
            (name, status, is_template, job_number, workspace,
@@ -580,6 +581,12 @@ module.exports = function createRouter(deps) {
       const allowed = ['name', 'status', 'is_template', 'job_number', 'hours_job_id', 'workspace',
                        'contract_value', 'po_number'];
       const MONEY = new Set(['contract_value']);
+      // The sales price is ELT-only (lib/moneyAccess.js). An editor who is not
+      // ELT cannot read it, so they must not be able to overwrite it either:
+      // say so instead of saving it or silently dropping it.
+      if (req.body.contract_value !== undefined && !(await canSeeMoney(req, pool))) {
+        return res.status(403).json({ error: 'Only the ELT can change the sales price.', code: 'ELT_ONLY' });
+      }
       const updates = {};
       for (const k of allowed) {
         if (req.body[k] !== undefined) {
@@ -598,7 +605,7 @@ module.exports = function createRouter(deps) {
           updates[k] = req.body[k];
         }
       }
-      if (Object.keys(updates).length === 0) return res.json(existing);
+      if (Object.keys(updates).length === 0) return res.json(hidePrice(existing));
 
       if (updates.name && updates.name !== existing.name) {
         await pool.query('UPDATE tasks SET project = ? WHERE project = ?', [updates.name, existing.name]);

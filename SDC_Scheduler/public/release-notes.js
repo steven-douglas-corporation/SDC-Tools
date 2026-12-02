@@ -4,6 +4,17 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.42',
+    date: '2026-12-02',
+    notes: [
+      'Only the ELT can change a job’s sales price, and it is no longer sent back to anyone.',
+      '',
+      'PROJECTS:',
+      '   ▸ A save that includes a sales price (contract value) now needs the ELT. Anyone else gets a "Only the ELT can change the sales price" error and nothing is changed. No screen sends a sales price today, so this closes a gap in the server, not something people were doing in the app.',
+      '   ▸ Saving a job with nothing to change, or adding a job that already exists, no longer sends back the sales price.',
+    ],
+  },
+  {
     version: '13.41',
     date: '2026-12-01',
     notes: [
