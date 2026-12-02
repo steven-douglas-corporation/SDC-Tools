@@ -538,43 +538,38 @@ export function Board({ board, canEdit }: { board: BoardData; canEdit: boolean }
     />
   );
 
-  // Only offer a grouping the project can actually use: an Epic lane needs an epic, a Feature lane a
-  // feature. A project with neither keeps the flat board and never sees the control.
-  const hasEpic = board.tasks.some((t) => t.kindLabel === "Epic");
-  const hasFeature = board.tasks.some((t) => t.kindLabel === "Feature");
-  const options: [GroupBy, string][] = [["none", "None"]];
-  if (hasEpic) options.push(["epic", "Epic"]);
-  if (hasFeature) options.push(["feature", "Feature"]);
-  // Fall back to the flat board if the chosen grouping stopped being available (the last epic moved,
-  // say): never render a lane view the options no longer offer.
-  const grouping: GroupBy = options.some(([v]) => v === groupBy) ? groupBy : "none";
+  // The same three groupings on every board, so the control is where people expect it whatever a
+  // project happens to hold. Grouping by a kind a project has no card of just yields one lane that
+  // gathers everything (a "No epic" catch-all), which is harmless.
+  const grouping = groupBy;
+  const options: [GroupBy, string][] = [
+    ["none", "None"],
+    ["feature", "Feature"],
+    ["epic", "Epic"],
+  ];
 
-  const toolbar = (options.length > 1 || mayChange) && (
+  const toolbar = (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      {options.length > 1 ? (
-        <div className="flex items-center gap-2">
-          <span className="text-sm text-sdc-gray-600">Group by</span>
-          <div className="flex overflow-hidden rounded-md border border-sdc-border text-sm">
-            {options.map(([value, label], i) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={grouping === value}
-                onClick={() => setGroupBy(value)}
-                className={`px-3 py-1.5 ${i > 0 ? "border-l border-sdc-border" : ""} ${
-                  grouping === value
-                    ? "bg-sdc-blue font-semibold text-white"
-                    : "bg-white text-sdc-navy hover:bg-sdc-gray-100"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+      <div className="flex items-center gap-2">
+        <span className="text-sm text-sdc-gray-600">Group by</span>
+        <div className="flex overflow-hidden rounded-md border border-sdc-border text-sm">
+          {options.map(([value, label], i) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={grouping === value}
+              onClick={() => setGroupBy(value)}
+              className={`px-3 py-1.5 ${i > 0 ? "border-l border-sdc-border" : ""} ${
+                grouping === value
+                  ? "bg-sdc-blue font-semibold text-white"
+                  : "bg-white text-sdc-navy hover:bg-sdc-gray-100"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-      ) : (
-        <span />
-      )}
+      </div>
       {mayChange && <NewCardDialog board={board} />}
     </div>
   );
