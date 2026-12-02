@@ -4,6 +4,25 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.41',
+    date: '2026-12-01',
+    notes: [
+      'Sales price, margin, Service PO value and quote amounts are for the ELT. Everyone else sees "Withheld".',
+      '',
+      'TOTAL ETO ACTUALS (PROJECT QUOTE VS SCHEDULE):',
+      '   ▸ The margin in the "Total ETO actuals" strip shows only for the ELT, and says "Withheld" for everyone else. Hours and the material, labor and total cost figures are unchanged. The sales price is no longer sent to anyone but the ELT.',
+      '',
+      'SERVICE LOG:',
+      '   ▸ The PO value on a request, the quote amount in the log, the amount on each quote and the dollar amounts in a request’s history show only for the ELT. For everyone else the PO Value and quote Value boxes are locked and say "Withheld — ELT only", so nothing can be typed that would be ignored.',
+      '',
+      'ASSISTANT:',
+      '   ▸ The in-app assistant no longer reads out sales price, PO value, quote amounts, milestone amounts or service-history dollar amounts for anyone but the ELT.',
+      '',
+      'NOT CHANGED:',
+      '   ▸ Vendor PO prices, PO line prices, materials purchased / received / paid, and the material, labor and total cost figures are still visible to everyone who can see them today. Who should see those is being decided separately.',
+    ],
+  },
+  {
     version: '13.40',
     date: '2026-11-30',
     notes: [

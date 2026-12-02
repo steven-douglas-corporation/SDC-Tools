@@ -12867,8 +12867,10 @@ async function _loadQuoteEtoActuals(project, overlay) {
     const box = overlay.querySelector('#quote-eto-actuals');
     if (!box) return;
     const hrs = v => v == null ? '—' : Math.round(Number(v)).toLocaleString();
+    // Margin is ELT-only: the server nulls it and sets money_hidden, so say
+    // "Withheld" rather than "—" (which reads as "no costing in Total ETO").
     const usd = v => v == null ? '—' : '$' + Math.round(Number(v)).toLocaleString();
-    const pct = v => v == null ? '—' : Number(v).toFixed(1) + '%';
+    const pct = v => c.money_hidden ? 'Withheld' : v == null ? '—' : Number(v).toFixed(1) + '%';
     const over = (est, act) => est != null && act != null && Number(act) > Number(est);
     const cell = (label, estStr, actStr, isOver, tip) => `
       <div class="eto-stat" title="${escapeHtml(tip)}">
