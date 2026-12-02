@@ -81,7 +81,16 @@ SELECT
     nullif(btrim(d."RowJson" ->> 'Position Job Title'), '')       AS "PositionJobTitle",
     d."FileId",
     d."RemoteModifiedUtc"                                         AS "SnapshotUtc",
-    d."FileId" = l."FileId"                                       AS "IsLatest"
+    d."FileId" = l."FileId"                                       AS "IsLatest",
+    -- Asked of Paylocity, not in the report yet (2026-12-02): these four are NULL
+    -- until the roster report carries columns with exactly these headers. Like every
+    -- other column they are read by header text, so they fill in with no change here
+    -- on the first file that has them. New columns go at the end: CREATE OR REPLACE
+    -- VIEW cannot insert one in the middle.
+    nullif(btrim(d."RowJson" ->> 'Department'), '')               AS "Department",
+    "Integration"."TryDate"(d."RowJson" ->> 'Hire Date')          AS "HireDate",
+    "Integration"."TryDate"(d."RowJson" ->> 'Termination Date')   AS "TerminationDate",
+    nullif(btrim(d."RowJson" ->> 'Employment Status'), '')        AS "EmploymentStatus"
 FROM "RawPaylocity"."DataRow" AS d
 LEFT JOIN "RawPaylocity"."LatestFile" AS l ON l."ReportKey" = d."ReportKey"
 WHERE d."ReportKey" = 'employee_information';
@@ -89,7 +98,8 @@ WHERE d."ReportKey" = 'employee_information';
 -- The current roster: the latest snapshot only.
 CREATE OR REPLACE VIEW "Paylocity"."EmployeeInformation" AS
 SELECT "EmployeeId", "FirstName", "LastName", "JobTitle", "SupervisorEmployeeId", "IsActive",
-       "PositionCode", "PositionJobTitle", "FileId", "SnapshotUtc"
+       "PositionCode", "PositionJobTitle", "FileId", "SnapshotUtc",
+       "Department", "HireDate", "TerminationDate", "EmploymentStatus"
 FROM "Paylocity"."EmployeeInformationSnapshot"
 WHERE "IsLatest";
 
@@ -106,6 +116,20 @@ SELECT
     d."RemoteModifiedUtc"                                       AS "SnapshotUtc"
 FROM "RawPaylocity"."DataRow" AS d
 JOIN "RawPaylocity"."LatestFile" AS l USING ("FileId")
+WHERE d."ReportKey" = 'position_families';
+
+-- Every Position_Families file ever loaded, so the employee dimension can use the
+-- families as they stood when each roster was taken ("Dimension"."LoadEmployee").
+-- "PositionFamily" above stays the latest file only.
+CREATE OR REPLACE VIEW "Paylocity"."PositionFamilySnapshot" AS
+SELECT
+    nullif(btrim(d."RowJson" ->> 'Family Code'), '')            AS "FamilyCode",
+    nullif(btrim(d."RowJson" ->> 'Family Name'), '')            AS "FamilyName",
+    nullif(btrim(d."RowJson" ->> 'Position Code'), '')          AS "PositionCode",
+    nullif(btrim(d."RowJson" ->> 'Title'), '')                  AS "Title",
+    d."FileId",
+    d."RemoteModifiedUtc"                                       AS "SnapshotUtc"
+FROM "RawPaylocity"."DataRow" AS d
 WHERE d."ReportKey" = 'position_families';
 
 -- Our position family overrides were a hand-maintained file on the share

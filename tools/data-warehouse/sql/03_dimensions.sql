@@ -111,6 +111,177 @@ VALUES ('Dimension.Employee', '2026-10-02 14:31:41',
         'Starts at the first Employee_Information file with Position Code / Position Job Title columns')
 ON CONFLICT ("TableName") DO NOTHING;
 
+-- ── Employee: department, position family, team (2026-12-02) ────────────────
+-- Ten more tracked attributes, in three groups by where the value comes from.
+-- All are NULL where the value isn't known; nothing is defaulted.
+--
+--   From the roster report, once it carries them (asked of Paylocity; see
+--   02_paylocity_staging.sql for the headers):
+--     "Department"         the department HR has the person assigned to
+--     "HireDate", "TerminationDate", "EmploymentStatus"
+--
+--   Worked out here on every roster snapshot ("Dimension"."ResolveEmployeeTeam"):
+--     "PositionFamilyCode", "PositionFamily"   the family the person's position is in
+--     "TeamCode", "Team"                       where they sit by reporting line
+--     "BillingGroup"                           the team's group: Engineering, Shop, ...
+--
+--   Not filled yet:
+--     "IsTeamOverride"     true when "Team" was set by hand instead of by the rule.
+--                          Hand-set teams live in the reports app and are not copied
+--                          here yet, so this stays NULL and "Team" is the rule's
+--                          answer for everyone.
+ALTER TABLE "Dimension"."Employee" ADD COLUMN IF NOT EXISTS "Department"         text;
+ALTER TABLE "Dimension"."Employee" ADD COLUMN IF NOT EXISTS "HireDate"           date;
+ALTER TABLE "Dimension"."Employee" ADD COLUMN IF NOT EXISTS "TerminationDate"    date;
+ALTER TABLE "Dimension"."Employee" ADD COLUMN IF NOT EXISTS "EmploymentStatus"   text;
+ALTER TABLE "Dimension"."Employee" ADD COLUMN IF NOT EXISTS "PositionFamilyCode" text;
+ALTER TABLE "Dimension"."Employee" ADD COLUMN IF NOT EXISTS "PositionFamily"     text;
+ALTER TABLE "Dimension"."Employee" ADD COLUMN IF NOT EXISTS "TeamCode"           text;
+ALTER TABLE "Dimension"."Employee" ADD COLUMN IF NOT EXISTS "Team"               text;
+ALTER TABLE "Dimension"."Employee" ADD COLUMN IF NOT EXISTS "BillingGroup"       text;
+ALTER TABLE "Dimension"."Employee" ADD COLUMN IF NOT EXISTS "IsTeamOverride"     boolean;
+
+-- Which team a position family means, as data. Until now this was a table in the
+-- reports app's code (FAMILY_TEAM in apps/reports/src/lib/team-resolution.ts, team
+-- names in employee-teams.ts, groups in employee-workforce-groups.ts); the rows
+-- below are a copy of it as of 2026-12-02. Seeded only when missing, so a row
+-- changed here by hand survives a re-run. The reports app still uses its own copy:
+-- change both until it reads this one.
+CREATE SCHEMA IF NOT EXISTS "Reference";
+
+CREATE TABLE IF NOT EXISTS "Reference"."Team" (
+    "TeamCode"     text PRIMARY KEY,          -- the code the apps store: 'mech', 'build', ...
+    "Team"         text NOT NULL UNIQUE,      -- the name people see
+    "BillingGroup" text NOT NULL
+);
+
+INSERT INTO "Reference"."Team" ("TeamCode", "Team", "BillingGroup") VALUES
+    ('mech',     'Mechanical Engineering',        'Engineering'),
+    ('controls', 'Controls Engineering',          'Engineering'),
+    ('service',  'Service Engineering',           'Engineering'),
+    ('ai',       'AI',                            'Engineering'),
+    ('build',    'Mechanical Build',              'Shop'),
+    ('wire',     'Electrical Build',              'Shop'),
+    ('mfgops',   'Manufacturing Operations',      'Shop'),
+    ('pm',       'Project Management',            'PM'),
+    ('growth',   'Growth / Business Development', 'Growth / Business Development'),
+    ('sales',    'Sales',                         'Growth / Business Development'),
+    ('finance',  'Finance',                       'Finance'),
+    ('exec',     'Executive Leadership',          'Executive Leadership'),
+    ('ops',      'Procurement',                   'Operations'),
+    ('hr',       'Human Resources',               'Operations')
+ON CONFLICT ("TeamCode") DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS "Reference"."PositionFamilyTeam" (
+    "FamilyCode" text PRIMARY KEY,            -- Paylocity's position family code
+    "TeamCode"   text NOT NULL REFERENCES "Reference"."Team" ("TeamCode")
+);
+
+-- Family 100 (Leadership) has no row on purpose: it is a level, not a team.
+INSERT INTO "Reference"."PositionFamilyTeam" ("FamilyCode", "TeamCode") VALUES
+    ('102', 'growth'),    -- Marketing
+    ('103', 'hr'),        -- Human Resources
+    ('104', 'finance'),   -- Finance
+    ('105', 'sales'),     -- Sales
+    ('106', 'pm'),        -- Project Management
+    ('107', 'ops'),       -- Procurement
+    ('108', 'ai'),        -- AI + Internal Processes
+    ('201', 'mech'),      -- Mechanical Engineering
+    ('301', 'controls'),  -- Electrical Controls Engineering
+    ('401', 'build'),     -- Mechanical Assembly
+    ('402', 'wire'),      -- Electrical Assembly
+    ('404', 'mfgops'),    -- Manufacturing Operations
+    ('500', 'service')    -- Service
+ON CONFLICT ("FamilyCode") DO NOTHING;
+
+-- Everyone in one roster file, with their position family and team worked out
+-- against one Position_Families file. The reports app's team rule
+-- (apps/reports/src/lib/team-resolution.ts, settled 2026-10-02), in SQL:
+--
+--   1. A position code can be in several families. Family 100 marks Leadership.
+--      Of the rest, 500 (Service) decides; otherwise the lowest family number.
+--   2. Leadership gets no team here. In the reports app they keep the team they
+--      were given by hand, and that is not copied into the warehouse yet.
+--   3. Everyone else takes the team of their branch head: follow "reports to"
+--      upward until the next person up is Leadership or missing. The person
+--      reached heads the branch, and their family's team applies.
+--   4. Branch head with no family, or a family with no team: the person's own
+--      family decides. Neither has one: no team.
+--
+-- Two things the reports app applies that this does not have yet, so its answer
+-- can differ for the people they touch: position-family overrides (codes Paylocity's
+-- report lacks) and a team set by hand on one person.
+--
+-- Position codes match ignoring case and surrounding spaces, as in the app.
+CREATE OR REPLACE FUNCTION "Dimension"."ResolveEmployeeTeam"(roster_file_id bigint, family_file_id bigint)
+RETURNS TABLE ("EmployeeId" text, "PositionFamilyCode" text, "PositionFamily" text, "IsLeadership" boolean,
+               "BranchHeadEmployeeId" text, "TeamCode" text)
+LANGUAGE sql STABLE AS $$
+    WITH RECURSIVE
+    family_row AS (
+        SELECT DISTINCT ON (lower(btrim(f."PositionCode")), family_code)
+               lower(btrim(f."PositionCode")) AS code_key, family_code, f."FamilyName" AS family_name
+        FROM "Paylocity"."PositionFamilySnapshot" AS f,
+             -- a re-export can turn 108 into '108.0'; both are family 108
+             LATERAL (SELECT CASE WHEN f."FamilyCode" ~ '^[0-9]+\.0+$'
+                                  THEN regexp_replace(f."FamilyCode", '\.0+$', '')
+                                  ELSE f."FamilyCode" END AS family_code) AS n
+        WHERE f."FileId" = family_file_id AND f."PositionCode" IS NOT NULL AND f."FamilyCode" IS NOT NULL
+        ORDER BY lower(btrim(f."PositionCode")), family_code, f."FamilyName"
+    ),
+    code_family AS (
+        SELECT code_key,
+               bool_or(family_code = '100') AS is_leader,
+               (array_agg(family_code ORDER BY (family_code = '500') DESC,
+                                               "Integration"."TryNumeric"(family_code) NULLS LAST,
+                                               family_code)
+                    FILTER (WHERE family_code <> '100'))[1] AS deciding_family
+        FROM family_row
+        GROUP BY code_key
+    ),
+    person AS (
+        SELECT DISTINCT ON (s."EmployeeId")
+               s."EmployeeId" AS employee_id, s."SupervisorEmployeeId" AS supervisor_id,
+               lower(btrim(s."PositionCode")) AS code_key,
+               coalesce(cf.is_leader, false) AS is_leader,
+               -- Leadership with no other family is shown as family 100
+               coalesce(cf.deciding_family, CASE WHEN cf.is_leader THEN '100' END) AS family_code,
+               t."TeamCode" AS own_team
+        FROM "Paylocity"."EmployeeInformationSnapshot" AS s
+        LEFT JOIN code_family AS cf ON cf.code_key = lower(btrim(s."PositionCode"))
+        LEFT JOIN "Reference"."PositionFamilyTeam" AS t ON t."FamilyCode" = cf.deciding_family
+        WHERE s."FileId" = roster_file_id AND s."EmployeeId" IS NOT NULL
+        ORDER BY s."EmployeeId"
+    ),
+    -- Up the reporting line, one step per row. "seen" stops a loop in the data.
+    walk AS (
+        SELECT p.employee_id, p.employee_id AS head_id, 0 AS depth, ARRAY[p.employee_id] AS seen
+        FROM person AS p
+        WHERE NOT p.is_leader
+        UNION ALL
+        SELECT w.employee_id, sup.employee_id, w.depth + 1, w.seen || sup.employee_id
+        FROM walk AS w
+        JOIN person AS head ON head.employee_id = w.head_id
+        JOIN person AS sup  ON sup.employee_id = head.supervisor_id
+        WHERE NOT sup.is_leader AND sup.employee_id <> ALL (w.seen)
+    ),
+    branch AS (
+        SELECT DISTINCT ON (employee_id) employee_id, head_id
+        FROM walk
+        ORDER BY employee_id, depth DESC
+    )
+    SELECT p.employee_id,
+           p.family_code,
+           fr.family_name,
+           p.is_leader,
+           b.head_id,
+           CASE WHEN NOT p.is_leader THEN coalesce(head.own_team, p.own_team) END
+    FROM person AS p
+    LEFT JOIN family_row AS fr ON fr.code_key = p.code_key AND fr.family_code = p.family_code
+    LEFT JOIN branch AS b      ON b.employee_id = p.employee_id
+    LEFT JOIN person AS head   ON head.employee_id = b.head_id
+$$;
+
 -- Apply every roster snapshot not yet applied, oldest first. Returns counts.
 CREATE OR REPLACE FUNCTION "Dimension"."LoadEmployee"() RETURNS jsonb
 LANGUAGE plpgsql AS $$
@@ -118,6 +289,7 @@ DECLARE
     snapshot   record;
     history_start timestamp;
     applied_to timestamp;
+    family_file bigint;
     n int;
     n_snapshots int := 0;
     n_closed    int := 0;
@@ -130,7 +302,10 @@ BEGIN
     CREATE TEMP TABLE IF NOT EXISTS employee_snapshot (
         "EmployeeId" text PRIMARY KEY, "FirstName" text, "LastName" text, "JobTitle" text,
         "SupervisorEmployeeId" text, "IsActive" boolean, "PositionCode" text,
-        "PositionJobTitle" text, "RowHash" text
+        "PositionJobTitle" text,
+        "Department" text, "HireDate" date, "TerminationDate" date, "EmploymentStatus" text,
+        "PositionFamilyCode" text, "PositionFamily" text, "TeamCode" text, "Team" text,
+        "BillingGroup" text, "IsTeamOverride" boolean, "RowHash" text
     ) ON COMMIT DROP;
     CREATE TEMP TABLE IF NOT EXISTS employee_gone (LIKE "Dimension"."Employee") ON COMMIT DROP;
 
@@ -143,16 +318,48 @@ BEGIN
     LOOP
         n_snapshots := n_snapshots + 1;
 
+        -- The Position_Families file in effect when this roster was taken: the
+        -- newest one not after it, or the earliest there is when the roster is older
+        -- than every families file. NULL (no families file at all) leaves family
+        -- and team empty.
+        SELECT f."FileId" INTO family_file
+        FROM (SELECT DISTINCT "FileId", "SnapshotUtc" FROM "Paylocity"."PositionFamilySnapshot") AS f
+        ORDER BY (f."SnapshotUtc" <= snapshot."SnapshotUtc") DESC,
+                 CASE WHEN f."SnapshotUtc" <= snapshot."SnapshotUtc" THEN f."SnapshotUtc" END DESC NULLS LAST,
+                 f."SnapshotUtc", f."FileId"
+        LIMIT 1;
+
         TRUNCATE employee_snapshot;
         INSERT INTO employee_snapshot
+            ("EmployeeId", "FirstName", "LastName", "JobTitle", "SupervisorEmployeeId", "IsActive",
+             "PositionCode", "PositionJobTitle", "Department", "HireDate", "TerminationDate", "EmploymentStatus")
         SELECT DISTINCT ON ("EmployeeId")
                "EmployeeId", "FirstName", "LastName", "JobTitle", "SupervisorEmployeeId", "IsActive",
-               "PositionCode", "PositionJobTitle",
-               md5(jsonb_build_array("FirstName", "LastName", "JobTitle", "SupervisorEmployeeId",
-                                     "IsActive", "PositionCode", "PositionJobTitle")::text)
+               "PositionCode", "PositionJobTitle", "Department", "HireDate", "TerminationDate", "EmploymentStatus"
         FROM "Paylocity"."EmployeeInformationSnapshot"
         WHERE "FileId" = snapshot."FileId" AND "EmployeeId" IS NOT NULL
         ORDER BY "EmployeeId";
+
+        -- Family and team, worked out across the whole roster (a person's team
+        -- depends on who is above them). "IsTeamOverride" stays NULL: see the note
+        -- where the columns are added.
+        UPDATE employee_snapshot AS s
+        SET "PositionFamilyCode" = r."PositionFamilyCode",
+            "PositionFamily"     = r."PositionFamily",
+            "TeamCode"           = r."TeamCode",
+            "Team"               = t."Team",
+            "BillingGroup"       = t."BillingGroup"
+        FROM "Dimension"."ResolveEmployeeTeam"(snapshot."FileId", family_file) AS r
+        LEFT JOIN "Reference"."Team" AS t ON t."TeamCode" = r."TeamCode"
+        WHERE r."EmployeeId" = s."EmployeeId";
+
+        -- Every tracked attribute is in the hash, so a change in any of them,
+        -- including a team that moved because a manager did, starts a new version.
+        UPDATE employee_snapshot
+        SET "RowHash" = md5(jsonb_build_array(
+                "FirstName", "LastName", "JobTitle", "SupervisorEmployeeId", "IsActive", "PositionCode",
+                "PositionJobTitle", "Department", "HireDate", "TerminationDate", "EmploymentStatus",
+                "PositionFamilyCode", "PositionFamily", "TeamCode", "Team", "BillingGroup", "IsTeamOverride")::text);
 
         -- Close the current version of anyone whose attributes changed, or who is
         -- back after being deleted.
@@ -167,10 +374,15 @@ BEGIN
         -- employees, plus those just closed above.
         INSERT INTO "Dimension"."Employee"
             ("EmployeeId", "FirstName", "LastName", "FullName", "JobTitle", "SupervisorEmployeeId",
-             "IsActive", "PositionCode", "PositionJobTitle", "ValidFrom", "IsCurrent", "RowHash", "SourceFileId")
+             "IsActive", "PositionCode", "PositionJobTitle",
+             "Department", "HireDate", "TerminationDate", "EmploymentStatus",
+             "PositionFamilyCode", "PositionFamily", "TeamCode", "Team", "BillingGroup", "IsTeamOverride",
+             "ValidFrom", "IsCurrent", "RowHash", "SourceFileId")
         SELECT s."EmployeeId", s."FirstName", s."LastName",
                nullif(concat_ws(' ', s."FirstName", s."LastName"), ''),
                s."JobTitle", s."SupervisorEmployeeId", s."IsActive", s."PositionCode", s."PositionJobTitle",
+               s."Department", s."HireDate", s."TerminationDate", s."EmploymentStatus",
+               s."PositionFamilyCode", s."PositionFamily", s."TeamCode", s."Team", s."BillingGroup", s."IsTeamOverride",
                snapshot."SnapshotUtc", true, s."RowHash", snapshot."FileId"
         FROM employee_snapshot AS s
         WHERE NOT EXISTS (SELECT 1 FROM "Dimension"."Employee" AS e
@@ -191,11 +403,15 @@ BEGIN
 
         INSERT INTO "Dimension"."Employee"
             ("EmployeeId", "FirstName", "LastName", "FullName", "JobTitle", "SupervisorEmployeeId",
-             "IsActive", "PositionCode", "PositionJobTitle", "IsDeleted", "ValidFrom", "IsCurrent",
-             "RowHash", "SourceFileId")
+             "IsActive", "PositionCode", "PositionJobTitle",
+             "Department", "HireDate", "TerminationDate", "EmploymentStatus",
+             "PositionFamilyCode", "PositionFamily", "TeamCode", "Team", "BillingGroup", "IsTeamOverride",
+             "IsDeleted", "ValidFrom", "IsCurrent", "RowHash", "SourceFileId")
         SELECT g."EmployeeId", g."FirstName", g."LastName", g."FullName", g."JobTitle", g."SupervisorEmployeeId",
-               g."IsActive", g."PositionCode", g."PositionJobTitle", true, snapshot."SnapshotUtc", true,
-               g."RowHash", snapshot."FileId"
+               g."IsActive", g."PositionCode", g."PositionJobTitle",
+               g."Department", g."HireDate", g."TerminationDate", g."EmploymentStatus",
+               g."PositionFamilyCode", g."PositionFamily", g."TeamCode", g."Team", g."BillingGroup", g."IsTeamOverride",
+               true, snapshot."SnapshotUtc", true, g."RowHash", snapshot."FileId"
         FROM employee_gone AS g;
         GET DIAGNOSTICS n = ROW_COUNT; n_deleted := n_deleted + n;
 

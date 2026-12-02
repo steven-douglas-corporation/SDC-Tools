@@ -37,7 +37,7 @@ Most urgent first.
 ```
 sql/      01_schema.sql             tracking tables ("Integration") and raw layer ("RawPaylocity")
           02_paylocity_staging.sql  typed staging views ("Paylocity")
-          03_dimensions.sql         "Dimension"."Date", "Dimension"."Employee" and its load
+          03_dimensions.sql         "Dimension"."Date", "Dimension"."Employee" and its load, "Reference" (family → team)
           04_facts.sql              "Fact"."JobHours", its load, and "Integration"."RefreshWarehouse"()
           05_access.sql             read-only login for the reports app (reports_app)
           06_people.sql             people's Windows sign-in roles
@@ -58,6 +58,7 @@ join across databases in a query.
 |---|---|---|
 | Raw | `"RawPaylocity"` | `"FileRow"`: every row of every file as delivered, as JSON keyed by the sheet's own headers. Never interpreted, so a new or changed report never breaks the load |
 | Staging | `"Paylocity"` | One view per report, typed (dates, numbers, true/false) with parsed codes beside the original text. Source-faithful: no business rules beyond picking the authoritative file for each year of hours |
+| Reference | `"Reference"` | Small lookups we own, not delivered by a source: `"Team"` and `"PositionFamilyTeam"`. Edited by hand; seeded only when a row is missing |
 | Dimensions | `"Dimension"` | `"Date"` (2015–2035) and `"Employee"`: full history, a new version whenever a tracked attribute changes, soft delete when someone leaves the roster. Every dimension has an Unknown row, key -1 |
 | Facts | `"Fact"` | `"JobHours"`: one row per Paylocity punch, keyed to the employee version in effect on the work date, Travel relabelled (Not Defined → Concord, TRAVEL → Travel), plus the pre-Paylocity migration snapshot unpivoted to one row per job and section-function (Employee Unknown, date 2025-01-31). Punches are loaded by replacing whole years, since they have no ID. **Total with `WHERE NOT "SupersededBySnapshot"`**: January 2025 punches on snapshot jobs are already inside the snapshot. See [HOURS-RULES.md](HOURS-RULES.md) |
 
@@ -82,12 +83,53 @@ different position column, which would have looked like a position change for ev
 Hours dated before the history starts are keyed to the employee's earliest version.
 
 Still to come: a job dimension matched to Total ETO's job master (punches keep
-`"JobCode"` / `"JobNumber"` until then), and the position-family dimension. Eight position
-codes sit in more than one family, so that dimension needs a decision on how to handle them.
+`"JobCode"` / `"JobNumber"` until then).
+
+### Employee department, position family and team (2026-12-02)
+
+`"Dimension"."Employee"` carries ten more tracked attributes. A change in any of them starts
+a new version, like the others.
+
+| Column | What it is | Filled from |
+|---|---|---|
+| `"PositionFamilyCode"`, `"PositionFamily"` | The family the person's position is in | Paylocity's Position_Families report, as it stood when the roster was taken. A code in several families: 500 (Service) decides, otherwise the lowest number. Family 100 (Leadership) is used only when it is the code's only family |
+| `"TeamCode"`, `"Team"` | Where the person sits by reporting line. **The column to use when a report says "department" or "team"** | The team rule (below) and `"Reference"."PositionFamilyTeam"` |
+| `"BillingGroup"` | The team's group: Engineering, Shop, PM, ... | `"Reference"."Team"` |
+| `"Department"`, `"HireDate"`, `"TerminationDate"`, `"EmploymentStatus"` | HR's own record | **NULL today.** The roster report doesn't carry them; they fill in on the first file that has columns headed exactly `Department`, `Hire Date`, `Termination Date`, `Employment Status` |
+| `"IsTeamOverride"` | The team was set by hand, not by the rule | **NULL today.** Hand-set teams live in the reports app and aren't copied here yet |
+
+**The team rule** is the reports app's (`apps/reports/src/lib/team-resolution.ts`), in SQL as
+`"Dimension"."ResolveEmployeeTeam"(roster file, families file)`: Leadership gets no team;
+everyone else takes the team of their branch head (follow "reports to" upward until the next
+person up is Leadership or missing); if the branch head's family has no team, the person's own
+family decides. Because a team depends on the people above, someone's team can change, and
+start a new version, when only their manager's record changed.
+
+**Which team a family means** is data now: `"Reference"."PositionFamilyTeam"` (family → team)
+and `"Reference"."Team"` (team → name and billing group). They were seeded from the reports
+app's code, which still has its own copy: change both until the app reads these.
+
+**Known gaps** against the reports app, until its data is copied here: position-family
+overrides (codes Paylocity's report lacks) and a team set by hand on one person. Checked
+read-only against the live roster on 2026-12-02: of 87 active people, 77 get a team (all
+through their branch head), 5 are Leadership, and 5 get none. Across the 87, 3 have no
+position code and 4 have a code that is in no family.
+
+**To apply:** as `dw_loader`, `02_paylocity_staging.sql`, `03_dimensions.sql`, `04_facts.sql`;
+then `05_access.sql` as an admin (the new `"Reference"` schema needs its read grant). The next
+load then gives every employee a new version carrying the new attributes. To have the history
+since 2026-10-02 show them too, run once:
+
+```sql
+SELECT "Integration"."RebuildEmployeeHistory"();
+```
+
+It replays every roster and reloads the job hours in one transaction. Every `"EmployeeKey"`
+is issued again, so check first that nothing outside `"Fact"."JobHours"` has stored one.
 
 Staging views: `"EmployeeInformation"` (current roster), `"EmployeeInformationSnapshot"`
 (every daily roster), `"JobHours"`, `"TempPunch"`, `"PaidExpense"` (all daily files combined, overlap
-removed), `"PositionFamily"`, `"HiringPosition"`. Which file owns
+removed), `"PositionFamily"` (latest file), `"PositionFamilySnapshot"` (every file), `"HiringPosition"`. Which file owns
 which years of hours is the `"Paylocity"."JobHoursSource"` table; add a row when a new
 yearly archive file appears.
 
