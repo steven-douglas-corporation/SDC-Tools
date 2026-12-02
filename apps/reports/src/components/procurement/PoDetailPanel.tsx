@@ -7,6 +7,7 @@ import { usd, usd2 } from "@/components/ui/format";
 import { TOOLBAR_BTN_COMPACT, TOOLBAR_BTN_NEUTRAL } from "@/components/ui/classnames";
 import { useColumnSort } from "@/components/useColumnSort";
 import { SortableTh } from "@/components/ui/SortableHeader";
+import { PoTrackingRow } from "@/components/procurement/PoTrackingRow";
 import { sortRows, type SortColumns } from "@/lib/table-sort";
 import { useStableNow } from "@/lib/use-stable-now";
 import {
@@ -996,6 +997,8 @@ export function PoPanel({
             <Stat label="Invoiced" value={stats.invoicedTotal > 0 ? usd(stats.invoicedTotal) : "—"} />
             <Stat label="PO Value" value={stats.value > 0 ? usd(stats.value) : "—"} />
           </div>
+          {/* Tracking numbers from Total ETO, looked up on open (PoTrackingRow). */}
+          {po.poNumber && <PoTrackingRow poNumber={po.poNumber} />}
 
           {/* Progress bars — authoritative PO-line status (when matched) plus the
               BOM assembly-readiness bar. */}
