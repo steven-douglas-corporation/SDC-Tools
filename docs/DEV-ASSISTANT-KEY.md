@@ -90,16 +90,25 @@ API / `ant beta:organization`):
 
 1. Register a **federation issuer** for GitHub's OIDC provider — issuer
    `https://token.actions.githubusercontent.com`.
-2. Create a **federation rule** that maps a GitHub subject to a **service account** in the Dev
-   workspace, and sets the **audience** the token must carry. Scope the subject as tightly as the use
-   allows, e.g. `repo:steven-douglas-corporation/SDC-Tools:ref:refs/heads/master`.
-3. Note the returned **rule id** and SDC's **organization id** — these become
+2. Create a **federation rule** targeting a **service account**, and match on the repository claims —
+   `repository = steven-douglas-corporation/SDC-Tools`, `repository_owner_id = 328777858`,
+   `event_name = push` — which are exact and rename-immune.
+   **Subject-claim gotcha:** SDC's GitHub org customizes the OIDC subject to embed numeric IDs, so a
+   token's `sub` is `repo:steven-douglas-corporation@328777858/SDC-Tools@1368574859:ref:…`, not the
+   default `repo:…/SDC-Tools:…`. The rule's **Subject prefix** must use that `@`-id format (or be
+   broadened and backed by the claims above), or the token is rejected (a 401, shown as a subject
+   mismatch in the Console's **Authentication events**).
+3. Add the service account to the **Dev workspace** as `workspace:developer` (Service accounts →
+   Workspaces) — a rule only grants a workspace the account is a member of, or requests 401.
+4. Note the returned **rule id** and SDC's **organization id** — these become
    `ANTHROPIC_FEDERATION_RULE_ID` and `ANTHROPIC_ORGANIZATION_ID`.
 
 ### 2. GitHub Actions workflow (OIDC → Anthropic)
 
-Give the job `id-token: write`, fetch the OIDC token to a file with the audience you set on the rule,
-point the SDK at it, and leave `ANTHROPIC_API_KEY` unset:
+Give the job `id-token: write`, mint the OIDC token with **`audience: https://api.anthropic.com`**
+(the fixed value Anthropic's token endpoint requires — no path, no trailing slash), write it to a
+file, point the SDK at it, and leave `ANTHROPIC_API_KEY` unset. This block is verified end-to-end
+(2026-12-02):
 
 ```yaml
 permissions:
@@ -112,22 +121,28 @@ jobs:
     env:
       ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
       ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
-      ANTHROPIC_IDENTITY_TOKEN_FILE: ${{ runner.temp }}/anthropic-oidc.jwt
+      OIDC_AUDIENCE: https://api.anthropic.com   # fixed; Anthropic validates the token's aud against this
     steps:
       - uses: actions/checkout@v4
       - name: Mint Anthropic OIDC token
         run: |
+          TOKEN_FILE="$RUNNER_TEMP/anthropic-oidc.jwt"
           curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=<the audience set on the rule>" \
-            | python -c 'import sys,json; sys.stdout.write(json.load(sys.stdin)["value"])' \
-            > "$ANTHROPIC_IDENTITY_TOKEN_FILE"
-      # No ANTHROPIC_API_KEY here — the SDK uses WIF because the three vars above are set.
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$OIDC_AUDIENCE" \
+            | jq -r '.value' > "$TOKEN_FILE"
+          echo "ANTHROPIC_IDENTITY_TOKEN_FILE=$TOKEN_FILE" >> "$GITHUB_ENV"
+      # No ANTHROPIC_API_KEY — the SDK uses WIF from the three vars above.
       - run: npm run <whatever exercises the assistant>
         working-directory: apps/reports
 ```
 
-The IDs are **not secret** (they only name a rule and an org), so they can live in repo/environment
-**variables**, not secrets. The audience must match what the rule expects.
+Notes learned wiring this up:
+
+- Set `ANTHROPIC_ORGANIZATION_ID` and `ANTHROPIC_FEDERATION_RULE_ID` as repo/environment
+  **variables** — they only name a rule and an org, so they are not secrets.
+- Write `ANTHROPIC_IDENTITY_TOKEN_FILE` **in the step** via `$GITHUB_ENV`, not job-level `env`:
+  `${{ runner.temp }}` is not available in job-level `env` and makes the workflow fail to parse.
+- GitHub OIDC tokens are **single-use** (they carry `jti`), so mint a fresh one per run.
 
 ### 3. The deployed server
 
