@@ -159,7 +159,7 @@ function sampleLines(n: number): PartsCostLine[] {
  * assembly joins PO lines to BOM parts locally as it does live. Extra Costs keep none.
  */
 export function fakePartsLines(jobId: string): PartsCostLine[] {
-  const lines = rawFakePartsLines(jobId);
+  const lines = addReorderPo(jobId, rawFakePartsLines(jobId));
   const base = Number(jobId) * 10_000;
   const ids = new Map<string, number>();
   const withIds = lines.map((l) => {
@@ -169,6 +169,70 @@ export function fakePartsLines(jobId: string): PartsCostLine[] {
     return { ...l, itemId: id };
   });
   return shareAPo(jobId, withIds);
+}
+
+// ── A re-order of a part the job already has, with a $0 shipping line (2026-12-03) ──────────
+//
+// By request, to see how Open POs shows a case found live (PO 107664): a PO ordering 3 more
+// of a BOM part the job has already received on an earlier PO, nothing of it here yet, plus
+// a Shipping line of 189 at $0. The BOM's need for the part does not grow with the re-order
+// (dev-fake-bom.ts leaves REORDER lines out of ItemQty), so the job's readiness can't rise
+// from it: Open POs shows it as +0. Job 9005 (a seeded job with Build Readiness data), PO
+// T90058, expected in 6 days so "Expected in 7 days" lists it.
+const REORDER_JOB = "9005";
+const REORDER_INDEX = 900; // line ids pod:<job>900 and pod:<job>901, past the job's 24 lines
+
+/** Is this fake line the deliberate re-order (not part of the BOM's need)? */
+export const isFakeReorder = (l: Pick<PartsCostLine, "lineId">) => Number(l.lineId.slice(4)) % 1000 === REORDER_INDEX;
+
+function addReorderPo(jobId: string, lines: PartsCostLine[]): PartsCostLine[] {
+  if (jobId !== REORDER_JOB) return lines;
+  const n = Number(jobId);
+  // A BOM part fully received on one of the job's POs.
+  const had = lines.find((l) => l.partNumber?.startsWith("BOM-") && l.quantity > 0 && (l.receivedQty ?? 0) >= l.quantity);
+  if (!had) return lines;
+  const now = new Date();
+  const day = (plus: number) => ymd(new Date(now.getFullYear(), now.getMonth(), now.getDate() + plus));
+  const po = `T${String(n).padStart(4, "0").slice(-4)}8`;
+  const supplier = SUPPLIERS[(n + 8) % SUPPLIERS.length];
+  const base = {
+    purchaseDate: day(-1),
+    invoicedDate: null,
+    requiredDate: day(6),
+    expectedDate: day(6),
+    receivedQty: 0,
+    supplier,
+    manufacturer: had.manufacturer,
+    poNumber: po,
+    invoicedAmount: 0,
+    actualAmount: 0,
+  };
+  // After the job's own lines, so their item ids (given in order of first appearance) don't move.
+  return [
+    ...lines,
+    {
+      ...base,
+      lineId: `pod:${n * 1000 + REORDER_INDEX}`,
+      itemId: null,
+      category: had.category,
+      partNumber: had.partNumber,
+      description: `${had.description} (DEV re-order: the job already has it)`,
+      quantity: 3,
+      unitPrice: had.unitPrice,
+      totalPrice: r2(3 * had.unitPrice),
+    },
+    {
+      ...base,
+      lineId: `pod:${n * 1000 + REORDER_INDEX + 1}`,
+      itemId: null,
+      category: null,
+      partNumber: "Shipping",
+      description: "shipping",
+      quantity: 189,
+      unitPrice: 0,
+      totalPrice: 0,
+    },
+  ];
 }
 
 // ── Two POs that charge two jobs each (2026-12-03, by request) ───────────────────────────
