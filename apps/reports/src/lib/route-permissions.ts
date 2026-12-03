@@ -78,6 +78,16 @@ export const ROUTE_PERMISSIONS: readonly { path: string; permission: Permission 
   { path: "/tracker", permission: "tracker:view" },
 ];
 
+/**
+ * Pages every signed-in person may open, which therefore have no row above: permissionForPath
+ * returns null for them and proxy.ts lets any session through. Listed so the sidebar can show
+ * their links to everyone (the (app) layout adds them to what a role may see).
+ *
+ * Version History (2026-12-03) shows what was deployed and when: pull request titles and
+ * authors, no company data.
+ */
+export const OPEN_TO_ALL_PATHS: readonly string[] = ["/admin/version-history"];
+
 /** Longest-prefix match. "/" is the tools page and needs no permission of its own. */
 export function permissionForPath(pathname: string): Permission | null {
   const hit = ROUTE_PERMISSIONS.filter((r) => pathname.startsWith(r.path)).sort(
