@@ -1,14 +1,15 @@
 import "server-only";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import type { AssemblyParts } from "@/lib/build-readiness-assembly-parts";
-import { assembliesForItems, type JobAssemblies } from "@/lib/open-pos-assemblies";
+import { parseReadinessParts } from "@/lib/build-readiness-assembly-parts";
+import { assembliesForItems, readinessForItems, type JobAssemblies } from "@/lib/open-pos-assemblies";
 
-// Open POs' Split by assembly: each job's assemblies, from the Build Readiness snapshot (the
-// pass writes assemblyPartsJson; see build-readiness-assembly-parts.ts), cut down to the
-// assemblies with a part on the page's open PO lines. Raw SQL like every Build Readiness table
-// (schema.prisma). A job with no snapshot, or one written before the column existed, is
-// simply absent from `byJob`: the page says so on that job's card.
+// Open POs' Split by assembly and readiness bar: each job's assemblies and its own parts, from
+// the Build Readiness snapshot (the pass writes assemblyPartsJson; see
+// build-readiness-assembly-parts.ts), cut down to the assemblies with a part on the page's
+// open PO lines. Raw SQL like every Build Readiness table (schema.prisma). A job with no
+// snapshot, or one written before the column existed, is simply absent from `byJob`: the page
+// says so on that job's card.
 
 export type OpenPoAssemblies = { ok: true; byJob: Record<string, JobAssemblies> } | { ok: false; error: string };
 
@@ -22,15 +23,14 @@ export async function getOpenPoAssemblies(itemsByJob: Readonly<Record<string, re
       WHERE jobId IN (${Prisma.join(jobs)}) AND assemblyPartsJson IS NOT NULL`;
     const byJob: Record<string, JobAssemblies> = {};
     for (const r of rows) {
-      let units: AssemblyParts[];
-      try {
-        units = JSON.parse(r.assemblyPartsJson ?? "[]");
-      } catch {
-        console.error(`[open-pos] assemblyPartsJson for job ${r.jobId} is not JSON; skipped`);
+      const parts = parseReadinessParts(r.assemblyPartsJson);
+      if (!parts) {
+        console.error(`[open-pos] assemblyPartsJson for job ${r.jobId} is not readable; skipped`);
         continue;
       }
-      if (!Array.isArray(units)) continue;
-      byJob[r.jobId] = { computedAt: r.computedAt.toISOString(), units: assembliesForItems(units, new Set(itemsByJob[r.jobId] ?? [])) };
+      const items = new Set(itemsByJob[r.jobId] ?? []);
+      const job = readinessForItems(parts.job, items);
+      byJob[r.jobId] = { computedAt: r.computedAt.toISOString(), units: assembliesForItems(parts.units, items), job: job.requiredQty > 0 ? job : null };
     }
     return { ok: true, byJob };
   } catch (error) {

@@ -596,6 +596,10 @@ function cardChip(late: number, oldestLate: number, linesPct: number): { text: s
 }
 const linesBar = (p: number) => (p >= 90 ? "bg-sdc-green" : p >= 60 ? "bg-sdc-yellow" : "bg-sdc-blue");
 const linesText = (p: number) => (p >= 90 ? "text-sdc-green-text" : p >= 60 ? "text-sdc-yellow-text" : "text-sdc-blue-dark");
+// A project card's readiness bar (2026-12-03, by request: one colour, no traffic lights): now,
+// then a lighter tint of the same colour for what the card's POs add once they arrive.
+const READY_NOW_BAR = "bg-sdc-blue";
+const READY_THEN_BAR = "bg-sdc-blue/30";
 
 /** The selected tile's figure, as the card subtitle says it: "$180,928 left to invoice". */
 const METRIC_PHRASE: Record<MetricId, string> = {
@@ -633,6 +637,7 @@ function OpenPoCard({
   supplierColumn,
   amountInHeader,
   listHeight,
+  readiness,
   today,
   requiredState,
   requiredByLine,
@@ -670,6 +675,11 @@ function OpenPoCard({
   amountInHeader?: boolean;
   /** The PO list's height in CSS px, from the Card size slider. */
   listHeight: number;
+  /**
+   * Project cards: the bar is the job's readiness now → once the card's POs arrive (percent,
+   * null when there is none to show), with its hover text. Without it, lines received.
+   */
+  readiness?: { now: number | null; after: number | null; title: string };
 }) {
   const p = pct(counts.received, counts.lines);
   const valuePct = pct(money.received, money.ordered);
@@ -846,13 +856,35 @@ function OpenPoCard({
       figure={amountInHeader ? { value: usd(money[metric.metric]), label: METRIC_PHRASE[metric.metric], title: `${amountTip}. The cards are ordered by this, biggest first` } : undefined}
       avatar={avatar}
       badge={{ text: chip.text, className: chip.cls, title: chip.tip }}
-      progress={{
-        pct: p,
-        barClassName: linesBar(p),
-        label: `${p}%`,
-        labelClassName: `w-9 ${linesText(p)}`,
-        title: `${p}% received: ${countsText(counts)}. By value, ${valuePct}% has arrived (${usdExact(money.received)} of ${usdExact(money.ordered)})`,
-      }}
+      progress={
+        readiness
+          ? // Project cards (2026-12-03, by request): job readiness in one colour, and a lighter
+            // segment on from it for what the POs on the card add once they arrive.
+            {
+              pct: readiness.now ?? 0,
+              barClassName: READY_NOW_BAR,
+              then: readiness.after != null ? { pct: readiness.after, barClassName: READY_THEN_BAR } : undefined,
+              label:
+                readiness.now == null ? (
+                  "–"
+                ) : readiness.after != null && readiness.after > readiness.now ? (
+                  <>
+                    {readiness.now}% <span className="font-normal text-sdc-gray-400">→</span> {readiness.after}%
+                  </>
+                ) : (
+                  `${readiness.now}%`
+                ),
+              labelClassName: `whitespace-nowrap ${readiness.now == null ? "text-sdc-gray-400" : "text-sdc-navy"}`,
+              title: readiness.title,
+            }
+          : {
+              pct: p,
+              barClassName: linesBar(p),
+              label: `${p}%`,
+              labelClassName: `w-9 ${linesText(p)}`,
+              title: `${p}% received: ${countsText(counts)}. By value, ${valuePct}% has arrived (${usdExact(money.received)} of ${usdExact(money.ordered)})`,
+            }
+      }
       columns={columns}
       rows={listed}
       // A PO under two assemblies is two rows: keyed by both, so each opens on its own.
@@ -1560,6 +1592,8 @@ export function OpenPosClient({
   // a PO that is partly in assemblies is listed under those only, not under its loose-parts
   // headings as well.
   const dropLoose = filterMode === "basic" ? assemblyFilter : adv.assembly.size > 0 && !adv.assembly.has("loose");
+  /** When Build Readiness last read a job's BOM, for hover text: "Dec 3, 2:34 PM". */
+  const asOfText = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const assemblyHeadsFor = (jobId: string, pos: CardPo[]): AssemblyHeads | undefined => {
     if (!splitByAssembly) return undefined;
     const job = assemblies.byJob.get(jobId);
@@ -1571,9 +1605,7 @@ export function OpenPosClient({
     };
     const units = new Map(job?.units.map((u) => [u.key, u]) ?? []);
     const incoming = incomingByItem(pos.map((c) => c.row), jobId);
-    const asOf = job
-      ? new Date(job.computedAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
-      : "";
+    const asOf = job ? asOfText(job.computedAt) : "";
     const qty = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 1 });
     const poCount = (rows: CardPo[]) => `${rows.length} ${rows.length === 1 ? "PO" : "POs"}`;
     return {
@@ -1625,6 +1657,45 @@ export function OpenPosClient({
       },
     };
   };
+  // A project card's bar (2026-12-03, by request): the job's readiness now, Build Readiness's
+  // own figure, and once the POs on the card arrive. The top layer means the same for every
+  // pick, what these POs add; the hover says which POs those are.
+  const jobReadinessFor =(jobId: string, pos: CardPo[]): { now: number | null; after: number | null; title: string } => {
+    if (assemblies.state !== "ok")
+      return {
+        now: null,
+        after: null,
+        title: assemblies.state === "loading" ? "Loading job readiness from Build Readiness…" : "Job readiness couldn't be read from Build Readiness",
+      };
+    const job = assemblies.byJob.get(jobId);
+    if (!job?.job)
+      return {
+        now: null,
+        after: null,
+        title:
+          "No job readiness yet: Build Readiness hasn't read this job's BOM since this was added, or nothing on it is released. It covers Active jobs; HeadStart jobs aren't in it",
+      };
+    const r = assemblyReadiness(job.job, incomingByItem(pos.map((c) => c.row), jobId));
+    const n = `${pos.length} ${pos.length === 1 ? "PO" : "POs"} on this card`;
+    const which =
+      filterMode === "basic" && basicTile === "soon"
+        ? `the ${n}, expected ${soonRange(data.asOf, soonDays)},`
+        : filterMode === "basic" && basicTile === "late"
+          ? `the ${n}, late ones,`
+          : `the ${n}`;
+    const qty = (x: number) => x.toLocaleString(undefined, { maximumFractionDigits: 1 });
+    return {
+      now: r.now,
+      after: r.after,
+      title: `Job readiness by quantity, from Build Readiness's BOM as of ${asOfText(job.computedAt)}: ${r.now}% of what this job needs is in hand now (${qty(r.coveredQty)} of ${qty(
+        r.requiredQty,
+      )}), the same figure as on Build Readiness. ${
+        r.after != null && r.now != null && r.after > r.now
+          ? `${r.after}% once ${which}${trackFilter ? " those with tracking," : ""} arrive, the lighter part of the bar.`
+          : "The POs on this card add nothing to it."
+      } What's left is on no PO shown here: not ordered, or filtered out`,
+    };
+  };
   // The cards, one per project or supplier.
   const cardEls =
     groupBy === "projects"
@@ -1646,6 +1717,7 @@ export function OpenPosClient({
             pos={p.pos}
             bySupplier={bySupplier}
             byAssembly={assemblyHeadsFor(p.jobId, p.pos)}
+            readiness={jobReadinessFor(p.jobId, p.pos)}
             supplierColumn={supplierColumn}
             amountInHeader={sort === "amount"}
             listHeight={cardDims.list}

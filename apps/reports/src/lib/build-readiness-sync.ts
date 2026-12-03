@@ -34,7 +34,7 @@ import {
 } from "@/lib/job-bom-rules";
 import { flattenBomParts } from "@/lib/po-detail";
 import { walkJobBomUnits } from "@/lib/build-readiness-tree";
-import { assemblyPartsOf, type AssemblyParts } from "@/lib/build-readiness-assembly-parts";
+import { assemblyPartsOf, jobPartsOf, type ReadinessParts } from "@/lib/build-readiness-assembly-parts";
 import { etcActiveJobFilter } from "@/lib/job-filters";
 import type { BlockerEntry, BlockerReason, AssemblyDetail, JobDetail, UpcomingDeliveryEntry } from "@/lib/build-readiness-types";
 
@@ -296,8 +296,11 @@ export function classifyJobBom(bom: JobBom, jobId: string, jobName: string, now:
   materialValueTotal: number;
   materialValueAtRisk: number;
   nextUnlockDate: string | null;
-  /** Each unit's own parts, for Open POs' Split by assembly: stored apart from `detail` (build-readiness-assembly-parts.ts). */
-  assemblyParts: AssemblyParts[];
+  /**
+   * Each unit's own parts and the job's parts once each, for Open POs' Split by assembly and
+   * its readiness bar: stored apart from `detail` (build-readiness-assembly-parts.ts).
+   */
+  readinessParts: ReadinessParts;
 } {
   const assemblies: AssemblyDetail[] = [];
   const blockers: BlockerEntry[] = [];
@@ -337,7 +340,10 @@ export function classifyJobBom(bom: JobBom, jobId: string, jobName: string, now:
   // the exact same function+dedup JobProcurement.tsx's own top-of-page
   // summary uses, so the two can never disagree about the same job again.
   // partsLines ([]) is PO/cost enrichment this calc never reads.
-  const { requiredQty: requiredQtyTotal, coveredQty: coveredQtyTotal, pct: overallReadinessPct } = quantityReadiness(flattenBomParts(bom, []));
+  // The flat list is kept for Open POs' readiness bar too (readinessParts.job), so the page's
+  // "now" is this same figure from this same list.
+  const flatParts = flattenBomParts(bom, []);
+  const { requiredQty: requiredQtyTotal, coveredQty: coveredQtyTotal, pct: overallReadinessPct } = quantityReadiness(flatParts);
 
   const now0 = now;
   const weekEnd = now0 + 7 * DAY;
@@ -411,7 +417,7 @@ export function classifyJobBom(bom: JobBom, jobId: string, jobName: string, now:
     materialValueTotal,
     materialValueAtRisk,
     nextUnlockDate,
-    assemblyParts: assemblyPartsOf(bom),
+    readinessParts: { units: assemblyPartsOf(bom), job: jobPartsOf(flatParts) },
   };
 }
 
@@ -427,7 +433,7 @@ async function upsertSnapshot(jobId: string, jobName: string, customer: string |
     overallReadinessPct: 0, requiredQtyTotal: 0, coveredQtyTotal: 0, assembliesTotal: 0, assembliesReady: 0, assembliesPartial: 0, assembliesBlocked: 0,
     partsUncovered: 0, partsOnOrder: 0, partsPastDue: 0, partsDueSoon7d: 0,
     materialValueTotal: 0, materialValueAtRisk: 0, nextUnlockDate: null as string | null,
-    assemblyParts: null,
+    readinessParts: null,
   };
   // ── computedAt is a JS Date, never NOW(3) (2026-08-24) ────────────────────
   //
@@ -449,7 +455,7 @@ async function upsertSnapshot(jobId: string, jobName: string, customer: string |
   // established fix, so it is what is used here.
   const detailJson = JSON.stringify(c.detail);
   // Null with no BOM walked (failed / empty), as `detail` is emptied: Open POs then says so.
-  const assemblyPartsJson = c.assemblyParts ? JSON.stringify(c.assemblyParts) : null;
+  const assemblyPartsJson = c.readinessParts ? JSON.stringify(c.readinessParts) : null;
   await prisma.$executeRaw`
     INSERT INTO BuildReadinessJobSnapshot
       (jobId, jobName, customer, status, overallReadinessPct, requiredQtyTotal, coveredQtyTotal, assembliesTotal, assembliesReady, assembliesPartial, assembliesBlocked,

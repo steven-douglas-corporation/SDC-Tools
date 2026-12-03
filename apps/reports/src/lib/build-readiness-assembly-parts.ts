@@ -35,6 +35,41 @@ const num = (v: unknown) => {
   return Number.isFinite(n) ? n : 0;
 };
 
+// ── And the job's own parts, for the project cards' readiness bar (2026-12-03) ────────────
+//
+// The card's bar is job readiness now, and once the POs on the card arrive. "Now" must be
+// Build Readiness's own job figure, overallReadinessPct = quantityReadiness(flattenBomParts(bom)):
+// every BOM part once (deduped by part id, first edge), not the units added up. So the pass
+// stores that same list beside the units, and the page runs the same formula over it.
+
+/** What assemblyPartsJson holds: each unit's own parts, and the job's parts once each. */
+export type ReadinessParts = { units: AssemblyParts[]; job: AssemblyPart[] };
+
+/** The job's parts as flattenBomParts lists them (the list behind overallReadinessPct). Pure. */
+export function jobPartsOf(flat: readonly { id: number; qty: number; receivedQty: number }[]): AssemblyPart[] {
+  return flat.filter((p) => Number.isSafeInteger(p.id) && p.id > 0).map((p) => [p.id, num(p.qty), num(p.receivedQty)]);
+}
+
+/**
+ * assemblyPartsJson parsed: the current shape, or a bare array of units (written before the
+ * job's parts were added: no job readiness until the next pass). Null when it isn't either.
+ */
+export function parseReadinessParts(json: string | null): ReadinessParts | null {
+  if (!json) return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (Array.isArray(v)) return { units: v as AssemblyParts[], job: [] };
+  if (v && typeof v === "object" && Array.isArray((v as ReadinessParts).units)) {
+    const r = v as ReadinessParts;
+    return { units: r.units, job: Array.isArray(r.job) ? r.job : [] };
+  }
+  return null;
+}
+
 /** Every unit of a job's BOM with at least one part, in the walk's order. Pure. */
 export function assemblyPartsOf(bom: JobBom): AssemblyParts[] {
   const out: AssemblyParts[] = [];

@@ -1,5 +1,5 @@
 import { quantityReadiness } from "@/lib/job-bom-rules";
-import type { AssemblyParts } from "@/lib/build-readiness-assembly-parts";
+import type { AssemblyPart, AssemblyParts } from "@/lib/build-readiness-assembly-parts";
 import { isLooseUnitKey } from "@/lib/build-readiness-tree";
 import { isChargeLine, type OpenPoRow } from "@/lib/open-pos-rules";
 
@@ -21,21 +21,28 @@ export { isLooseUnitKey };
 // In hand and still-to-arrive are per part across the whole job, as the BOM counts receipts:
 // a part used in two assemblies counts toward both, the same as on Build Readiness.
 
-/** One assembly as Open POs gets it: the totals over all its parts, and the parts on open POs. */
-export type OpenPoAssembly = {
-  key: string;
-  label: string;
-  /** Over every part of the assembly (quantityReadiness). */
+/** A set of parts' readiness as Open POs gets it: totals over ALL the parts, details of those on open POs. */
+export type ReadinessBase = {
+  /** Over every part (quantityReadiness). */
   requiredQty: number;
   coveredQty: number;
   /** Only the parts on the page's open PO lines, by ItemID: [quantity needed, in hand]. */
   items: Record<string, [qty: number, inHand: number]>;
 };
 
+/** One assembly as Open POs gets it. */
+export type OpenPoAssembly = ReadinessBase & { key: string; label: string };
+
 export type JobAssemblies = {
   /** When Build Readiness last walked this job's BOM, ISO. */
   computedAt: string;
   units: OpenPoAssembly[];
+  /**
+   * The whole job (2026-12-03), for the project card's readiness bar: the same parts and
+   * formula as Build Readiness's job figure. Null when the pass stored no job parts, or the
+   * BOM needs nothing yet (nothing released).
+   */
+  job: ReadinessBase | null;
 };
 
 /** The heading for PO lines whose part is not on the job's BOM at all (or is a charge). */
@@ -63,18 +70,19 @@ export function assembliesForItems(units: readonly AssemblyParts[], itemIds: Rea
   const out: OpenPoAssembly[] = [];
   for (const u of units) {
     if (!u || !Array.isArray(u.parts)) continue;
-    const items: OpenPoAssembly["items"] = {};
-    let any = false;
-    for (const [id, qty, inHand] of u.parts) {
-      if (!itemIds.has(id)) continue;
-      items[String(id)] = [safe(qty), safe(inHand)];
-      any = true;
-    }
-    if (!any) continue;
-    const r = quantityReadiness(u.parts.map(([, qty, inHand]) => ({ qty, receivedQty: inHand })));
-    out.push({ key: String(u.key), label: String(u.label ?? ""), requiredQty: r.requiredQty, coveredQty: r.coveredQty, items });
+    const r = readinessForItems(u.parts, itemIds);
+    if (Object.keys(r.items).length === 0) continue;
+    out.push({ key: String(u.key), label: String(u.label ?? ""), ...r });
   }
   return out;
+}
+
+/** A set of parts' totals over all of them, and the details of those in `itemIds`. */
+export function readinessForItems(parts: readonly AssemblyPart[], itemIds: ReadonlySet<number>): ReadinessBase {
+  const items: ReadinessBase["items"] = {};
+  for (const [id, qty, inHand] of parts) if (itemIds.has(id)) items[String(id)] = [safe(qty), safe(inHand)];
+  const r = quantityReadiness(parts.map(([, qty, inHand]) => ({ qty, receivedQty: inHand })));
+  return { requiredQty: r.requiredQty, coveredQty: r.coveredQty, items };
 }
 
 /** ItemID → the keys of the assemblies it is in, for one job. */
@@ -158,8 +166,8 @@ export type AssemblyReadiness = {
 
 const pctOf = (covered: number, required: number) => (required > 0 ? Math.min(100, Math.max(0, Math.round((covered / required) * 100))) : null);
 
-/** An assembly's readiness now, and once `incoming` (incomingByItem) has arrived. */
-export function assemblyReadiness(unit: OpenPoAssembly, incoming: ReadonlyMap<number, number>): AssemblyReadiness {
+/** An assembly's (or the whole job's) readiness now, and once `incoming` (incomingByItem) has arrived. */
+export function assemblyReadiness(unit: ReadinessBase, incoming: ReadonlyMap<number, number>): AssemblyReadiness {
   let gain = 0;
   for (const [id, [qty, inHand]] of Object.entries(unit.items)) {
     const add = incoming.get(Number(id)) ?? 0;

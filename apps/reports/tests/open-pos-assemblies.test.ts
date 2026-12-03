@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import type { PartsCostLine } from "../src/lib/sync-totaleto";
 import type { BomNode, BomPart } from "../src/lib/job-bom-rules";
 import type { JobBom } from "../src/lib/job-bom";
-import { assemblyPartsOf } from "../src/lib/build-readiness-assembly-parts";
+import { assemblyPartsOf, parseReadinessParts } from "../src/lib/build-readiness-assembly-parts";
+import { classifyJobBom } from "../src/lib/build-readiness-sync";
+import { quantityReadiness } from "../src/lib/job-bom-rules";
 import { buildOpenPos, type OpenPoJob } from "../src/lib/open-pos-rules";
 import {
+  readinessForItems,
   assembliesForItems,
   assemblyIndex,
   assemblyKeysOf,
@@ -162,7 +165,50 @@ test("Basic's Exclude loose parts hides only POs known to be all loose", () => {
 });
 
 test("an assembly that needs nothing has no readiness to show", () => {
-  const r = assemblyReadiness({ key: "Z", label: "Z", requiredQty: 0, coveredQty: 0, items: {} }, new Map());
+  const r = assemblyReadiness({ requiredQty: 0, coveredQty: 0, items: {} }, new Map());
   assert.equal(r.now, null);
   assert.equal(r.after, null);
+});
+
+// ── The project card's bar: job readiness now, and once the card's POs arrive ─────────────
+
+test("the job parts the pass stores give exactly Build Readiness's own job figure", () => {
+  const c = classifyJobBom(BOM, "1101", "Alpha", Date.UTC(2026, 10, 6));
+  const r = quantityReadiness(c.readinessParts.job.map(([, qty, inHand]) => ({ qty, receivedQty: inHand })));
+  assert.equal(r.pct, c.overallReadinessPct);
+  assert.equal(Math.round(r.requiredQty), c.requiredQtyTotal);
+  assert.equal(Math.round(r.coveredQty), c.coveredQtyTotal);
+  // Each part once (part 11 sits under A twice), as flattenBomParts lists them.
+  assert.equal(new Set(c.readinessParts.job.map(([id]) => id)).size, c.readinessParts.job.length);
+  assert.deepEqual(
+    c.readinessParts.units.map((u) => u.key),
+    ["A", "A/B", "s1/s1-loose"],
+  );
+});
+
+test("stored readiness parts read back in both shapes; anything else is unreadable", () => {
+  const job: [number, number, number][] = [[11, 10, 2]];
+  assert.deepEqual(parseReadinessParts(JSON.stringify({ units: [], job })), { units: [], job });
+  // Written before the job's parts were added: units only, no job readiness yet.
+  assert.deepEqual(parseReadinessParts(JSON.stringify([{ key: "A", label: "A", parts: [] }])), { units: [{ key: "A", label: "A", parts: [] }], job: [] });
+  assert.equal(parseReadinessParts("not json"), null);
+  assert.equal(parseReadinessParts(JSON.stringify({ nope: true })), null);
+  assert.equal(parseReadinessParts(null), null);
+});
+
+test("job readiness after: what the card's POs bring, each part capped at what the job needs", () => {
+  // Job needs 10 of part 11 (2 in hand) and 6 of part 12 (6 in hand): 8 of 16 now.
+  const job = readinessForItems(
+    [
+      [11, 10, 2],
+      [12, 6, 6],
+    ],
+    new Set([11]),
+  );
+  assert.deepEqual(job, { requiredQty: 16, coveredQty: 8, items: { "11": [10, 2] } });
+  // MIX brings 6 of part 11: 14 of 16. MIX and MORE bring 21: capped at 10, so 16 of 16.
+  assert.deepEqual(assemblyReadiness(job, incomingByItem([row("MIX")], "1101")), { now: 50, after: 88, requiredQty: 16, coveredQty: 8, coveredAfter: 14 });
+  assert.equal(assemblyReadiness(job, incomingByItem([row("MIX"), row("MORE")], "1101")).after, 100);
+  // No POs on the card: after is now.
+  assert.equal(assemblyReadiness(job, new Map()).after, 50);
 });

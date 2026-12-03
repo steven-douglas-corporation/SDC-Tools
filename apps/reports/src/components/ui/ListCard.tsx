@@ -55,8 +55,12 @@ export type ListCardProps<T> = {
   badge?: { text: string; className: string; title?: string };
   /** A figure at the header's right, before the badge: e.g. the amount the cards are ordered by, with what it is under it. */
   figure?: { value: ReactNode; label?: ReactNode; title?: string };
-  /** One bar under the header. `pct` is clamped to 0–100 for drawing; `label` sits to its right. */
-  progress?: { pct: number; barClassName: string; label: ReactNode; labelClassName?: string; title?: string };
+  /**
+   * One bar under the header. `pct` is clamped to 0–100 for drawing; `label` sits to its right.
+   * `then`: a second, lighter segment from `pct` up to `then.pct` (e.g. readiness once these POs
+   * arrive), drawn after the first, never over it.
+   */
+  progress?: { pct: number; barClassName: string; label: ReactNode; labelClassName?: string; title?: string; then?: { pct: number; barClassName: string } };
   columns: ListCardColumn<T>[];
   rows: T[];
   rowKey: (row: T) => string;
@@ -288,8 +292,17 @@ export function ListCard<T>({
         </div>
         {progress && (
           <div className="flex items-center gap-2" title={progress.title}>
-            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-sdc-gray-100">
-              <div className={`h-full rounded-full ${progress.barClassName}`} style={{ width: `${Math.max(0, Math.min(100, progress.pct))}%` }} />
+            <div className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-sdc-gray-100">
+              {(() => {
+                const now = Math.max(0, Math.min(100, progress.pct));
+                const then = progress.then ? Math.max(now, Math.min(100, progress.then.pct)) : now;
+                return (
+                  <>
+                    <div className={`h-full ${then > now ? "" : "rounded-full"} ${progress.barClassName}`} style={{ width: `${now}%` }} />
+                    {then > now && <div className={`h-full ${progress.then!.barClassName}`} style={{ width: `${then - now}%` }} />}
+                  </>
+                );
+              })()}
             </div>
             <span className={`shrink-0 text-right text-note font-semibold tabular-nums ${progress.labelClassName ?? ""}`}>{progress.label}</span>
           </div>
