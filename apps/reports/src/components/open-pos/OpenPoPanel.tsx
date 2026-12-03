@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { BuildReadinessDrawer, type DrawerBadge } from "@/components/build-readiness/BuildReadinessDrawer";
 import { Stat } from "@/components/procurement/PoDetailPanel";
 import { PoTrackingRow } from "@/components/procurement/PoTrackingRow";
-import { ReadinessBar } from "@/components/open-pos/ReadinessBar";
+import { READY_NOW_BAR, READY_THEN_BAR, ReadinessBar } from "@/components/open-pos/ReadinessBar";
 import type { RequiredState } from "@/components/open-pos/PoTimeline";
 import { TOOLBAR_BTN_COMPACT, TOOLBAR_BTN_NEUTRAL } from "@/components/ui/classnames";
 import { usd, usdExact } from "@/components/ui/format";
@@ -12,7 +12,7 @@ import { useWorkspaceActions } from "@/components/useWorkspaceActions";
 import { useSplitNav } from "@/components/useSplitNav";
 import { fmtDate } from "@/lib/po-detail";
 import { fitsSplit } from "@/lib/split-view";
-import { isChargeLine, type OpenPoLine, type OpenPoRow } from "@/lib/open-pos-rules";
+import { isChargeLine, poDates, vsRequired, type OpenPoLine, type OpenPoRow } from "@/lib/open-pos-rules";
 import { poImpact, type AssemblyReadiness, type JobAssemblies } from "@/lib/open-pos-assemblies";
 import type { PoBomContext, PoBomUse } from "@/lib/open-po-bom";
 import { loadPoBomContext } from "@/lib/open-pos-actions";
@@ -124,6 +124,7 @@ function JobImpact({
         <div className="flex items-center gap-3">
           <span className="w-28 shrink-0 text-label font-semibold text-sdc-gray-600">Job readiness</span>
           <ReadinessBar
+            tall
             className="flex-1"
             now={job?.now ?? null}
             after={job?.after ?? null}
@@ -191,6 +192,7 @@ export function OpenPoPanel({
   badge,
   jobName,
   readiness,
+  required,
   schedulerVendorPosUrl,
   onSeeOnTimeline,
   onClose,
@@ -202,6 +204,8 @@ export function OpenPoPanel({
   jobName: (jobId: string) => string;
   /** The page's Build Readiness read (assemblies and job parts per job). */
   readiness: { state: RequiredState; byJob: ReadonlyMap<string, JobAssemblies> };
+  /** The page's BOM required dates by line (`pod:<id>`), the cards' Required column. */
+  required: { state: RequiredState; byLine: ReadonlyMap<string, string> };
   schedulerVendorPosUrl?: string;
   /** Switches Open POs to its Timeline, landed on this PO (absent on the Timeline itself). */
   onSeeOnTimeline?: () => void;
@@ -242,6 +246,15 @@ export function OpenPoPanel({
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   const lines = [...row.items].sort((a, b) => outstanding(b) - outstanding(a) || (a.expected ?? "9").localeCompare(b.expected ?? "9"));
+  // The PO's next part to arrive, dated as the cards' Expected and Required columns (poDates).
+  const dates = poDates(row.items, undefined, required.byLine);
+  /** A line still to come that is expected after the BOM's required date for it. */
+  const lineAfter = (l: OpenPoLine) => {
+    const req = required.byLine.get(l.lineId);
+    return outstanding(l) > 0 && !!req && !!l.expected && l.expected > req;
+  };
+  const vs = dates.outstanding ? vsRequired(dates.expected, dates.required) : null;
+  const expectedLate = dates.outstanding && !!dates.expected && dates.expected < today;
 
   return (
     <BuildReadinessDrawer
@@ -253,13 +266,42 @@ export function OpenPoPanel({
       onClose={onClose}
     >
       <div className="flex flex-col gap-4 p-4">
+        {/* When it comes against when the build needs it (2026-12-03, by request): the PO's next
+            part to arrive, as the cards' Expected and Required columns date it. */}
+        <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
+          <Stat label="Expected" value={dates.outstanding ? (dates.expected ? fmtDate(dates.expected) : "No date") : "All here"} tone={expectedLate ? "danger" : undefined} />
+          <Stat
+            label="Required"
+            value={!dates.outstanding ? "–" : required.state === "loading" ? "…" : dates.required ? fmtDate(dates.required) : "Not on the BOM"}
+            tone={vs && !vs.onTime ? "danger" : undefined}
+          />
+          {vs && (
+            <span
+              className={`text-note font-semibold ${vs.onTime ? "text-sdc-green-text" : "text-sdc-red-text"}`}
+              title="The PO's next part to arrive: its expected date against the BOM's required date for it"
+            >
+              {vs.onTime ? (vs.days === 0 ? "On the day it's required" : `${vs.days} ${vs.days === 1 ? "day" : "days"} before it's required`) : `${vs.days} ${vs.days === 1 ? "day" : "days"} after it's required`}
+            </span>
+          )}
+        </div>
+
         <div className="flex flex-col gap-3">
-          <h3
-            className="text-xs font-semibold uppercase tracking-wide text-sdc-muted"
-            title="Readiness by quantity, as on the cards and the assembly headings: in hand now (solid), and once this PO's lines arrive (the lighter part)"
-          >
-            What this PO does for the build
-          </h3>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3
+              className="text-xs font-semibold uppercase tracking-wide text-sdc-muted"
+              title="Readiness by quantity, as on the cards and the assembly headings: in hand now (solid), and once this PO's lines arrive (the lighter part)"
+            >
+              What this PO does for the build
+            </h3>
+            <span className="flex items-center gap-3 text-micro text-sdc-gray-400" aria-hidden>
+              <span className="flex items-center gap-1">
+                <span className={`inline-block h-2 w-3 rounded-sm ${READY_NOW_BAR}`} /> In hand now
+              </span>
+              <span className="flex items-center gap-1">
+                <span className={`inline-block h-2 w-3 rounded-sm ${READY_THEN_BAR}`} /> Once this PO arrives
+              </span>
+            </span>
+          </div>
           {jobs.map((j) => (
             <JobImpact key={j} row={row} jobId={j} jobName={jobName(j)} readiness={readiness} lineById={lineById} />
           ))}
@@ -282,6 +324,9 @@ export function OpenPoPanel({
                 </th>
                 <th className="px-2 py-1.5" title="When the line is expected. ↻ means the vendor re-promised a new date">
                   Expected
+                </th>
+                <th className="px-2 py-1.5" title="When the BOM needs the part: its required date (the earliest, when the part is used in more than one place). Red when it is expected after that">
+                  Required
                 </th>
                 <th className="px-2 py-1.5 text-right" title="Value still to be invoiced on this line">
                   Left to invoice
@@ -347,6 +392,12 @@ export function OpenPoPanel({
                     >
                       {l.quantity <= 0 || isChargeLine(l) ? "–" : outstanding(l) <= 0 ? "Here" : l.expected ? fmtDate(l.expected) : "No date"}
                       {repromised && <span className="text-sdc-blue"> ↻</span>}
+                    </td>
+                    <td
+                      className={`whitespace-nowrap px-2 py-1.5 font-mono text-label ${lineAfter(l) ? "font-semibold text-sdc-red-text" : "text-sdc-gray-600"}`}
+                      title={lineAfter(l) ? "Expected after the BOM needs it" : undefined}
+                    >
+                      {l.quantity <= 0 || isChargeLine(l) ? "–" : required.state === "loading" ? "…" : (required.byLine.get(l.lineId) ? fmtDate(required.byLine.get(l.lineId)!) : "–")}
                     </td>
                     <td className="px-2 py-1.5 text-right font-mono text-label tabular-nums text-sdc-navy" title={usdExact(l.leftToInvoice)}>
                       {l.leftToInvoice === 0 ? "–" : usd(l.leftToInvoice)}

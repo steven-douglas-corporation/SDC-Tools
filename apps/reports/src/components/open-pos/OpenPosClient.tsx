@@ -2431,6 +2431,7 @@ export function OpenPosClient({
           })()}
           jobName={(j) => jobName.get(j) ?? ""}
           readiness={assemblies}
+          required={required}
           schedulerVendorPosUrl={schedulerVendorPosUrl}
           onSeeOnTimeline={
             view === "timeline"
