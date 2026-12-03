@@ -20,7 +20,12 @@ running as `SYSTEM`, 2-hour limit, catches up if the server was off.
 2. PostgreSQL: `pg_dump` of `DataWarehouse` (custom format) and the roles (globals only, **no
    Postgres password hashes**) to `D:\Backups\postgres`.
 3. Checks each file: size, a "Dump completed" marker for MySQL, `pg_restore --list` for Postgres.
-4. Deletes files older than 7 days, **only after a fully clean run**.
+4. Housekeeping, at the start and again after the dumps: removes `*.partial` leftovers of a killed run
+   and deletes files older than 7 days. **The newest file of each kind is always kept**, so a database
+   that keeps failing leaves its last good copy, and a failure can never stop cleanup. (Files for a
+   database that was dropped keep their newest copy until someone deletes it.)
+   Files are written as `*.partial` and renamed only after they pass the checks, so a half-written file
+   never looks like a backup.
 5. Posts to a Teams chat on failure only. Add `-NotifyOnSuccess $true` to the task's command line for a daily "backup OK" post too.
    A success post names nothing. A failure post lists which dumps failed (for example a database name)
    but no data, customers or details. The log is `D:\Backups\logs\backup_<date>.log`.
@@ -51,7 +56,8 @@ Do not commit these. The scripts only read them.
 4. Create a Teams **Workflows** webhook ("Send webhook alerts to a chat") and save its URL in `teams-webhook.txt`.
 5. Copy `run-backup.ps1` to `D:\Backups`, run it once by hand, and check the files and the log.
 6. From an administrator PowerShell run `register-task.ps1`.
-7. Send a test post to Teams: `powershell -File D:\Backups\run-backup.ps1 -TestTeams`.
+7. Send a test post to Teams: `powershell -File D:\Backups\run-backup.ps1 -TestTeams`. It exits 0 only if
+   Teams accepted the post, and 1 if the webhook is missing or unreachable.
 
 ## Restoring
 
@@ -68,8 +74,10 @@ database of that name**.
 
 Both restores were tested on 2026-12-02 against the live data (tables and row counts matched; one
 warehouse table had one row added after the dump, as expected). Repeat a restore test about once a quarter.
-The MySQL users-and-grants file was **not** restore-tested; its hashes may not round-trip as text, so
-check it before relying on it. The `mysql` database dump holds the same accounts as a second copy.
+The MySQL users-and-grants file writes password hashes as hex (`print_identified_with_as_hex`). On
+2026-12-03 its `CREATE USER` lines were loaded as throwaway accounts: all 7 hashes came out identical
+to the real ones (the `GRANT` lines were not run). The `mysql` database dump holds the same accounts
+as a second copy.
 
 ## Limits
 
