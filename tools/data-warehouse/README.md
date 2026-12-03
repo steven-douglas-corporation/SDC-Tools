@@ -43,6 +43,8 @@ sql/      01_schema.sql             tracking tables (integration) and raw layer 
           06_people.sql             people's Windows sign-in roles
           07_monitoring.sql         expected jobs, holidays, integration.job_health (see Monitoring)
           08_catalog.sql            the model's design as data (see The catalog); re-run 05 after it
+          10_deploy_history.sql     integration.deploy and integration.deploy_pull_request: what the server updater
+                                    deployed and when (docs/RUNBOOK.md, "Deploy history"); re-run 05 after it
           (all safe to re-run; apply in order)
 catalog/  model.toml (the model's design), load_catalog.py and its tests
 checks/   read-only queries to run after a change or when something looks off (temp_punches.sql)
@@ -318,6 +320,7 @@ their Windows account name as the login (e.g. `dbelliveau`). Who has access is
 | `dw_loader` | The loader | Owns the database and its objects | Password |
 | `reports_app` | The reports app | Read-only | Password |
 | `reports_dev` | A developer laptop running the reports app | Read-only: a member of `reports_app`, so it has exactly its rights | Password |
+| `deploy_recorder` | The server updater, for the deploy history | Reads and adds rows in `integration.deploy` and `integration.deploy_pull_request`; nothing else, and no changing or removing a row | Password |
 | `postgres` | Built-in admin | Superuser | Password, on the server only |
 
 `reports_dev` was added on 2026-11-15 so that a development copy of the reports app never needs the
