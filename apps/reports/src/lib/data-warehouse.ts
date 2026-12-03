@@ -18,7 +18,7 @@ import { Pool } from "pg";
 // with whatever stale copy happened to be lying around, which is the failure
 // paylocity-sources.ts's "no default path" note exists to prevent.
 //
-// Names in the warehouse are PascalCase and so are always double-quoted in SQL.
+// Names in the warehouse are lowercase with underscores (ADR 0006), never double-quoted in SQL.
 
 export function warehouseConfigured(): boolean {
   return !!process.env.DATAWAREHOUSE_URL?.trim();

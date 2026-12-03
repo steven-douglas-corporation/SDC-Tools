@@ -20,10 +20,10 @@ These must move before either is switched off, or the reports app breaks or goes
 
 | Reports module | Reads | From | Move to |
 |---|---|---|---|
-| `src/lib/sync-etc-history.ts` | ETC history (hours and costs), Standard Fees | Power BI (DAX) **and** Fabric (SQL) | Warehouse `"Fact"."EstimateToComplete"` + Standard Fees reference table (ROADMAP Phase 3) |
-| `src/lib/etc-period.ts` | ETC periods (name, begin date) | Power BI | `"Dimension"."EtcPeriod"` |
-| `src/lib/job-cost-source.ts` | Job sales price (`[Sales Total Amount]`) | Power BI | `"Fact"."JobSales"`; first find what feeds the Job Sales workbook |
-| `src/lib/job-hours-source.ts` `buildColumnResolver()` | Function Hierarchy (what a section/function code means) | Power BI | `"Dimension"."Function"`. Falls back to the hand-written `SECTION_ALIASES` if Power BI is unreachable, so this one degrades rather than breaks |
+| `src/lib/sync-etc-history.ts` | ETC history (hours and costs), Standard Fees | Power BI (DAX) **and** Fabric (SQL) | Warehouse `fact.estimate_to_complete` + Standard Fees reference table (ROADMAP Phase 3) |
+| `src/lib/etc-period.ts` | ETC periods (name, begin date) | Power BI | `dimension.etc_period` |
+| `src/lib/job-cost-source.ts` | Job sales price (`[Sales Total Amount]`) | Power BI | `fact.job_sales`; first find what feeds the Job Sales workbook |
+| `src/lib/job-hours-source.ts` `buildColumnResolver()` | Function Hierarchy (what a section/function code means) | Power BI | `dimension.function`. Falls back to the hand-written `SECTION_ALIASES` if Power BI is unreachable, so this one degrades rather than breaks |
 | `src/lib/job-hours-source.ts` hours readers | Hours from Power BI | Power BI | Opt-in/backfill only (`HOURS_SOURCE=power_bi`); delete with Power BI |
 
 Because the Power BI inputs are frozen, **the job sales price and anything else fed from the
@@ -34,7 +34,7 @@ flow that's now off, or are edited directly in SharePoint.
 ## Order of shutdown
 
 1. **Capture the baseline from Power BI (before anything is deleted).** Snapshot the key
-   measures (hours, ETC, profitability) by month, job and department into a `"Baseline"`
+   measures (hours, ETC, profitability) by month, job and department into a `baseline`
    schema in the warehouse. The reports app's Power BI API connection (`powerbi-client.ts`)
    can run the queries. Once the dataset is gone, so is the reference every rebuilt measure
    has to match.

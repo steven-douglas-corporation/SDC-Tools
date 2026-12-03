@@ -116,7 +116,7 @@ otherwise. The rule for where data lives (direction set 2026-11-20):
 Reporting and dev read business data and the copied source data from the
 warehouse, never from the app's production database.
 
-**What the warehouse has today:** Paylocity punches (`"Fact"."JobHours"`), the
+**What the warehouse has today:** Paylocity punches (`fact.job_hours`), the
 roster, position families and job postings.
 
 **What it does not have yet:** anything entered in Reports. The copy of that

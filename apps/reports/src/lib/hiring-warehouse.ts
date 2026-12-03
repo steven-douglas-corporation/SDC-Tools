@@ -7,7 +7,7 @@ import { devFakeHiringEnabled, fakeWarehouseHiringRows } from "@/lib/dev-fake-hi
 // ── Open positions, read from the DataWarehouse ─────────────────────────────
 //
 // The Paylocity Recruiting export no longer sits on the share as Job.xlsx: the
-// warehouse loader takes it, and "Paylocity"."HiringPosition" is its latest file.
+// warehouse loader takes it, and paylocity.hiring_position is its latest file.
 // Same arrangement as the roster and position families (paylocity-warehouse.ts):
 // when the warehouse isn't configured or can't be read this throws, and
 // hiring-positions.ts turns that into the page's hiring error note while
@@ -15,7 +15,7 @@ import { devFakeHiringEnabled, fakeWarehouseHiringRows } from "@/lib/dev-fake-hi
 // a stale copy answering for a live requisition list is the failure
 // data-warehouse.ts exists to prevent.
 
-export const WAREHOUSE_HIRING_LABEL = 'DataWarehouse "Paylocity"."HiringPosition"';
+export const WAREHOUSE_HIRING_LABEL = 'DataWarehouse paylocity.hiring_position';
 
 export async function readHiringPositionsFromWarehouse(): Promise<WarehouseHiringPosition[]> {
   // Local development only: fake postings instead of the warehouse (dev-fake-hiring.ts).
@@ -25,11 +25,11 @@ export async function readHiringPositionsFromWarehouse(): Promise<WarehouseHirin
   }
   const rows = await warehouseSnapshot((q) =>
     q<WarehouseHiringRow>(
-      `SELECT "HiringJobId" AS "hiringJobId", "JobTitle" AS "jobTitle", "HiringDepartment" AS "hiringDepartment",
-              "HiringManagers" AS "hiringManagers", "JobStatus" AS "jobStatus", "JobSubStatus" AS "jobSubStatus",
-              "PublishedAt" AS "publishedAt"
-       FROM "Paylocity"."HiringPosition"
-       ORDER BY "PublishedAt" DESC NULLS LAST, "HiringJobId"`,
+      `SELECT hiring_job_id AS "hiringJobId", job_title AS "jobTitle", hiring_department AS "hiringDepartment",
+              hiring_managers AS "hiringManagers", job_status AS "jobStatus", job_sub_status AS "jobSubStatus",
+              published_at AS "publishedAt"
+       FROM paylocity.hiring_position
+       ORDER BY published_at DESC NULLS LAST, hiring_job_id`,
     ),
   );
   return toHiringPositions(rows);

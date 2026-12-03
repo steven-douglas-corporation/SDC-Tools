@@ -4,21 +4,21 @@ One run, in order:
   1. Download: every file on the SFTP server that hasn't been seen before is
      copied to <root>/incoming, checked (local size matches, and the remote file
      didn't change while it was read), hashed, and recorded in
-     "Integration"."SourceFile".
+     integration.source_file.
   2. Remote delete (when sftp.delete_after_download is on): a file is removed
      from the SFTP server only once its local copy has passed those checks and
      been recorded, and only if it still hasn't changed on the server.
-  3. Load: each spreadsheet in incoming is loaded into "RawPaylocity"."FileRow",
+  3. Load: each spreadsheet in incoming is loaded into raw_paylocity.file_row,
      one JSON row per spreadsheet row. Files that aren't spreadsheets (the PDFs)
      are marked skipped; a file whose exact content was already loaded (Paylocity
      renames yesterday's file with a timestamp, so the same bytes arrive twice)
      is marked duplicate.
   4. Archive: loaded, skipped and duplicate files move from incoming to
      <root>/archive/<yyyy>/<mm>/<folder>/.
-  5. Refresh: "Integration"."RefreshWarehouse"() loads the dimensions and facts
+  5. Refresh: integration.refresh_warehouse() loads the dimensions and facts
      from the staging views, all or nothing.
   6. Purge: archived files past the retention setting are deleted from disk.
-     Their rows stay in the database; "Integration"."SourceFile" keeps the record.
+     Their rows stay in the database; integration.source_file keeps the record.
 
 A file that fails to load stays in incoming and is retried on the next run. The
 run exits non-zero if anything failed, so the scheduled task shows as failed.
@@ -245,10 +245,9 @@ def download(sftp, remote: RemoteFile, incoming: Path) -> tuple[Path, str]:
 # ── Warehouse ───────────────────────────────────────────────────────────────
 
 class Warehouse:
-    """The PostgreSQL side: "Integration" tracking tables and "RawPaylocity"."FileRow".
+    """The PostgreSQL side: integration tracking tables and raw_paylocity.file_row.
 
-    Names are quoted PascalCase, so the SQL here is in single-quoted Python
-    strings to keep the double quotes readable.
+    Names are lowercase with underscores (ADR 0006) and need no quotes.
     """
 
     def __init__(self, cfg: dict):
@@ -278,64 +277,64 @@ class Warehouse:
         return self._one('SELECT pg_try_advisory_lock(hashtext(%s))', JOB_NAME)[0]
 
     def start_batch(self) -> int:
-        return self._one('INSERT INTO "Integration"."Batch" ("JobName") VALUES (%s) RETURNING "BatchId"', JOB_NAME)[0]
+        return self._one('INSERT INTO integration.batch (job_name) VALUES (%s) RETURNING batch_id', JOB_NAME)[0]
 
     def finish_batch(self, batch_id: int, counts: dict, errors: list[str]) -> None:
-        self._exec('UPDATE "Integration"."Batch" SET "FinishedAt" = now(), "Status" = %s, "Counts" = %s, '
-                   '"ErrorMessage" = %s WHERE "BatchId" = %s',
+        self._exec('UPDATE integration.batch SET finished_at = now(), status = %s, counts = %s, '
+                   'error_message = %s WHERE batch_id = %s',
                    "failed" if errors else "succeeded", self.Jsonb(counts), "\n".join(errors) or None, batch_id)
 
     def find_version(self, remote: RemoteFile):
         """(file_id, remote_deleted_at) if this exact file version was already copied."""
-        return self._one('SELECT "FileId", "RemoteDeletedAt" FROM "Integration"."SourceFile" '
-                         'WHERE "Source" = %s AND "RemotePath" = %s AND "RemoteSize" = %s '
-                         'AND "RemoteModifiedUtc" = %s ORDER BY "FileId" LIMIT 1',
+        return self._one('SELECT file_id, remote_deleted_at FROM integration.source_file '
+                         'WHERE source = %s AND remote_path = %s AND remote_size = %s '
+                         'AND remote_modified_utc = %s ORDER BY file_id LIMIT 1',
                          SOURCE, remote.path, remote.size, remote.modified)
 
     def record_download(self, batch_id: int, remote: RemoteFile, key: str, sha: str, local: Path) -> int:
-        self.cn.execute('INSERT INTO "Integration"."SourceReport" ("Source", "ReportKey") VALUES (%s, %s) '
+        self.cn.execute('INSERT INTO integration.source_report (source, report_key) VALUES (%s, %s) '
                         'ON CONFLICT DO NOTHING', (SOURCE, key))
         return self._one(
-            'INSERT INTO "Integration"."SourceFile" ("BatchId", "Source", "ReportKey", "RemotePath", "RemoteSize", '
-            '"RemoteModifiedUtc", "Sha256", "LocalPath", "Status") '
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'downloaded') RETURNING \"FileId\"",
+            'INSERT INTO integration.source_file (batch_id, source, report_key, remote_path, remote_size, '
+            'remote_modified_utc, sha256, local_path, status) '
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'downloaded') RETURNING file_id",
             batch_id, SOURCE, key, remote.path, remote.size, remote.modified, sha, str(local))[0]
 
     def mark_remote_deleted(self, file_id: int) -> None:
-        self._exec('UPDATE "Integration"."SourceFile" SET "RemoteDeletedAt" = now() WHERE "FileId" = %s', file_id)
+        self._exec('UPDATE integration.source_file SET remote_deleted_at = now() WHERE file_id = %s', file_id)
 
     def pending_files(self) -> list:
         return self._all(
-            'SELECT f."FileId", f."LocalPath", f."Sha256", r."LoadEnabled", r."HeaderRow" '
-            'FROM "Integration"."SourceFile" f JOIN "Integration"."SourceReport" r '
-            'ON r."Source" = f."Source" AND r."ReportKey" = f."ReportKey" '
-            "WHERE f.\"Source\" = %s AND f.\"Status\" IN ('downloaded', 'failed') "
-            'ORDER BY f."RemoteModifiedUtc", f."FileId"', SOURCE)
+            'SELECT f.file_id, f.local_path, f.sha256, r.load_enabled, r.header_row '
+            'FROM integration.source_file f JOIN integration.source_report r '
+            'ON r.source = f.source AND r.report_key = f.report_key '
+            "WHERE f.source = %s AND f.status IN ('downloaded', 'failed') "
+            'ORDER BY f.remote_modified_utc, f.file_id', SOURCE)
 
     def loaded_file_with_sha(self, sha: str, file_id: int):
-        row = self._one('SELECT "FileId" FROM "Integration"."SourceFile" WHERE "Source" = %s AND "Sha256" = %s '
-                        "AND \"Status\" = 'loaded' AND \"FileId\" <> %s ORDER BY \"FileId\" LIMIT 1",
+        row = self._one('SELECT file_id FROM integration.source_file WHERE source = %s AND sha256 = %s '
+                        "AND status = 'loaded' AND file_id <> %s ORDER BY file_id LIMIT 1",
                         SOURCE, sha, file_id)
         return row[0] if row else None
 
     def set_status(self, file_id: int, status: str, duplicate_of: int | None = None, error: str | None = None) -> None:
-        self._exec('UPDATE "Integration"."SourceFile" SET "Status" = %s, "DuplicateOfFileId" = %s, "ErrorMessage" = %s '
-                   'WHERE "FileId" = %s', status, duplicate_of, error, file_id)
+        self._exec('UPDATE integration.source_file SET status = %s, duplicate_of_file_id = %s, error_message = %s '
+                   'WHERE file_id = %s', status, duplicate_of, error, file_id)
 
     def load_file(self, file_id: int, path: Path, header_row: int) -> int:
-        """Replace this file's rows in "RawPaylocity"."FileRow" and mark it loaded, in one transaction."""
+        """Replace this file's rows in raw_paylocity.file_row and mark it loaded, in one transaction."""
         total = 0
         try:
             with self.cn.cursor() as cur:
-                cur.execute('DELETE FROM "RawPaylocity"."FileRow" WHERE "FileId" = %s', (file_id,))
-                with cur.copy('COPY "RawPaylocity"."FileRow" ("FileId", "SheetName", "SheetRow", "RowKind", "RowJson") '
+                cur.execute('DELETE FROM raw_paylocity.file_row WHERE file_id = %s', (file_id,))
+                with cur.copy('COPY raw_paylocity.file_row (file_id, sheet_name, sheet_row, row_kind, row_json) '
                               'FROM STDIN') as copy:
                     for sheet_name, rows in read_workbook(path):
                         for sheet_row, kind, row_json in sheet_rows(rows, header_row):
                             copy.write_row((file_id, sheet_name, sheet_row, kind, row_json))
                             total += 1
-                cur.execute("UPDATE \"Integration\".\"SourceFile\" SET \"Status\" = 'loaded', \"RowsLoaded\" = %s, "
-                            '"LoadedAt" = now(), "ErrorMessage" = NULL WHERE "FileId" = %s', (total, file_id))
+                cur.execute("UPDATE integration.source_file SET status = 'loaded', rows_loaded = %s, "
+                            'loaded_at = now(), error_message = NULL WHERE file_id = %s', (total, file_id))
             self.cn.commit()
         except Exception:
             self.cn.rollback()
@@ -343,31 +342,31 @@ class Warehouse:
         return total
 
     def unarchived_done_files(self) -> list:
-        return self._all('SELECT "FileId", "LocalPath", "RemotePath", "RemoteModifiedUtc" FROM "Integration"."SourceFile" '
-                         "WHERE \"Source\" = %s AND \"Status\" IN ('loaded', 'duplicate', 'skipped') "
-                         'AND "ArchivedAt" IS NULL ORDER BY "FileId"', SOURCE)
+        return self._all('SELECT file_id, local_path, remote_path, remote_modified_utc FROM integration.source_file '
+                         "WHERE source = %s AND status IN ('loaded', 'duplicate', 'skipped') "
+                         'AND archived_at IS NULL ORDER BY file_id', SOURCE)
 
     def set_archived(self, file_id: int, path: Path) -> None:
-        self._exec('UPDATE "Integration"."SourceFile" SET "LocalPath" = %s, "ArchivedAt" = now() WHERE "FileId" = %s',
+        self._exec('UPDATE integration.source_file SET local_path = %s, archived_at = now() WHERE file_id = %s',
                    str(path), file_id)
 
     def purgeable_files(self, archive_days: int, unloaded_archive_days: int) -> list:
         """Archived files past retention. 0 days means keep forever."""
         return self._all(
-            'SELECT "FileId", "LocalPath" FROM "Integration"."SourceFile" '
-            'WHERE "Source" = %s AND "ArchivedAt" IS NOT NULL AND "PurgedAt" IS NULL AND ('
-            "  (\"Status\" IN ('loaded', 'duplicate') AND %s > 0 "
-            '   AND "ArchivedAt" < now() - make_interval(days => %s))'
-            "  OR (\"Status\" = 'skipped' AND %s > 0 AND \"ArchivedAt\" < now() - make_interval(days => %s)))",
+            'SELECT file_id, local_path FROM integration.source_file '
+            'WHERE source = %s AND archived_at IS NOT NULL AND purged_at IS NULL AND ('
+            "  (status IN ('loaded', 'duplicate') AND %s > 0 "
+            '   AND archived_at < now() - make_interval(days => %s))'
+            "  OR (status = 'skipped' AND %s > 0 AND archived_at < now() - make_interval(days => %s)))",
             SOURCE, archive_days, archive_days, unloaded_archive_days, unloaded_archive_days)
 
     def set_purged(self, file_id: int) -> None:
-        self._exec('UPDATE "Integration"."SourceFile" SET "PurgedAt" = now() WHERE "FileId" = %s', file_id)
+        self._exec('UPDATE integration.source_file SET purged_at = now() WHERE file_id = %s', file_id)
 
     def refresh_warehouse(self) -> dict:
         """Load dimensions and facts from staging, in one transaction (all or nothing)."""
         try:
-            return self._one('SELECT "Integration"."RefreshWarehouse"()')[0]
+            return self._one('SELECT integration.refresh_warehouse()')[0]
         except Exception:
             self.cn.rollback()
             raise
