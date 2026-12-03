@@ -242,3 +242,45 @@ export function poImpact(row: OpenPoRow, jobId: string, ja: JobAssemblies | unde
     .sort((a, b) => gain(b.readiness) - gain(a.readiness) || a.label.localeCompare(b.label));
   return { jobId, job: ja.job ? assemblyReadiness(ja.job, incoming) : null, assemblies, notOnBom, charges };
 }
+
+// ── How much the build depends on one supplier: supplier cards (2026-12-03, by request) ───
+//
+// Readiness is a job's, and a supplier's POs feed several jobs, so a supplier card can't show
+// readiness. It shows dependence instead: over the jobs its POs (the ones on the card, so the
+// filters apply) charge, of everything those jobs still miss (needed less in hand, by quantity,
+// Build Readiness's parts), the share this supplier's lines would bring once they arrive. A
+// supplier at 60% is the one those jobs are waiting on. Each job's own figure is its readiness
+// now and once this supplier's lines arrive, as on the project cards. Jobs with no readiness
+// in Build Readiness (HeadStart) are listed apart and left out of the share.
+
+export type SupplierDependence = {
+  /** Percent of the missing quantity this supplier's lines bring; null when nothing is missing or no job has data. */
+  pct: number | null;
+  missingQty: number;
+  bringsQty: number;
+  /** Each job with readiness data: now and once this supplier's lines arrive. */
+  jobs: (AssemblyReadiness & { jobId: string })[];
+  /** Jobs the POs charge that have no readiness in Build Readiness. */
+  noData: string[];
+};
+
+export function supplierDependence(rows: readonly OpenPoRow[], byJob: ReadonlyMap<string, JobAssemblies>): SupplierDependence {
+  const jobIds = [...new Set(rows.flatMap((r) => r.jobIds))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const jobs: SupplierDependence["jobs"] = [];
+  const noData: string[] = [];
+  let missingQty = 0;
+  let bringsQty = 0;
+  for (const jobId of jobIds) {
+    const job = byJob.get(jobId)?.job;
+    if (!job) {
+      noData.push(jobId);
+      continue;
+    }
+    const r = assemblyReadiness(job, incomingByItem(rows, jobId));
+    jobs.push({ jobId, ...r });
+    missingQty += Math.max(0, r.requiredQty - r.coveredQty);
+    bringsQty += Math.max(0, r.coveredAfter - r.coveredQty);
+  }
+  const pct = missingQty > 0 ? Math.min(100, Math.round((bringsQty / missingQty) * 100)) : null;
+  return { pct, missingQty, bringsQty, jobs, noData };
+}

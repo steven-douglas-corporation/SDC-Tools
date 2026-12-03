@@ -11,6 +11,7 @@ import {
   readinessForItems,
   readinessOrder,
   poImpact,
+  supplierDependence,
   assembliesForItems,
   assemblyIndex,
   assemblyKeysOf,
@@ -259,4 +260,24 @@ test("one PO's effect on its job: the job and each assembly it feeds, not-on-BOM
   assert.deepEqual(pn(i.charges), ["SHIPPING"]);
   // A job with no assemblies in Build Readiness: nothing to say.
   assert.equal(poImpact(mix, "1102", undefined), null);
+});
+
+test("a supplier's dependence: the share of its jobs' missing quantity its POs bring; jobs without data apart", () => {
+  // Job 1101 needs 20, has 8: 12 missing, part 11 needing 10 with 2 in hand. 1102 has no data.
+  const byJob = new Map([
+    ["1101", { computedAt: "2026-11-06T12:00:00.000Z", units: [], job: { requiredQty: 20, coveredQty: 8, items: { "11": [10, 2] as [number, number] } } }],
+  ]);
+  // MIX brings 6 of part 11: 6 of the 12 missing.
+  const one = supplierDependence([row("MIX")], byJob);
+  assert.equal(one.pct, 50);
+  assert.deepEqual([one.missingQty, one.bringsQty], [12, 6]);
+  assert.deepEqual(one.jobs.map((j) => [j.jobId, j.now, j.after]), [["1101", 40, 70]]);
+  assert.deepEqual(one.noData, ["1102"]);
+  // MIX and MORE bring 21 of part 11, capped at the 8 it lacks: 8 of 12.
+  assert.equal(supplierDependence([row("MIX"), row("MORE")], byJob).pct, 67);
+  // Nothing missing: no share to show.
+  const full = new Map([["1101", { computedAt: "", units: [], job: { requiredQty: 10, coveredQty: 10, items: {} } }]]);
+  assert.equal(supplierDependence([row("MORE")], full).pct, null);
+  // No job with data at all.
+  assert.equal(supplierDependence([row("MIX")], new Map()).pct, null);
 });

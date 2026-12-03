@@ -23,6 +23,8 @@ import {
   NO_ASSEMBLY,
   onlyLooseParts,
   readinessOrder,
+  supplierDependence,
+  type SupplierDependence,
   type CardReadiness,
   type JobAssemblies,
 } from "@/lib/open-pos-assemblies";
@@ -98,7 +100,7 @@ type Mode = "open" | "here";
 type FilterMode = "basic" | "advanced";
 type View = OpenPosView;
 type GroupBy = "projects" | "suppliers";
-type CardSort = "next" | "amount" | "name" | "gain" | "least" | "needed";
+type CardSort = "next" | "amount" | "name" | "gain" | "least" | "needed" | "depends";
 
 /** What the Timeline lands on: the group by either grouping, and a PO in it. See OpenPosClient. */
 type Focus = { job?: string; supplier?: string; po?: string; seq: number };
@@ -464,10 +466,10 @@ type AssemblyHeads = {
 // Biggest readiness gain, Least ready first and Needed soonest (the Timeline's). Supplier cards
 // keep the amount: readiness is a job's, not a supplier's.
 const PROJECT_SORTS: CardSort[] = ["name", "gain", "least", "needed", "next"];
-const SUPPLIER_SORTS: CardSort[] = ["name", "next", "amount"];
+const SUPPLIER_SORTS: CardSort[] = ["name", "depends", "next", "amount"];
 // The Timeline's own (2026-11-30): Needed soonest first and its default, then the cards' three.
 const TIMELINE_SORTS: TimelineGroupSort[] = ["needed", "name", "next", "amount"];
-type CardOrderable = { totals: Record<MetricId, number>; next: string | null; needed: string | null; ready?: CardReadiness };
+type CardOrderable = { totals: Record<MetricId, number>; next: string | null; needed: string | null; ready?: CardReadiness; dep?: number | null };
 const byDay = (a: string | null, b: string | null) => (a ?? "9999").localeCompare(b ?? "9999");
 const NO_READINESS: CardReadiness = { now: null, after: null };
 
@@ -480,6 +482,8 @@ function cardOrder(sort: CardSort, metric: MetricId, a: CardOrderable, b: CardOr
   // The earliest BOM required date among the card's POs still to arrive; none last.
   if (sort === "needed") return byDay(a.needed, b.needed) || byName();
   if (sort === "gain" || sort === "least") return readinessOrder(sort, a.ready ?? NO_READINESS, b.ready ?? NO_READINESS) || byName();
+  // Supplier cards: the most depended on first (the biggest share of missing); none last.
+  if (sort === "depends") return (b.dep ?? -1) - (a.dep ?? -1) || amount || byName();
   return amount;
 }
 
@@ -592,6 +596,7 @@ function OpenPoCard({
   amountInHeader,
   listHeight,
   readiness,
+  dependence,
   foldDefault,
   requiredState,
   tracking,
@@ -630,6 +635,8 @@ function OpenPoCard({
    * null when there is none to show), with its hover text. Without it, lines received.
    */
   readiness?: { now: number | null; after: number | null; title: string };
+  /** Supplier cards: how much their POs' jobs depend on them (percent of missing; null: nothing to show), with hover text. */
+  dependence?: { pct: number | null; title: string };
   /** Project cards: how their headings start, from the page's Collapse all / Expand all (ListCard's foldDefault). */
   foldDefault?: { collapsed: boolean; reset: number };
 }) {
@@ -802,7 +809,24 @@ function OpenPoCard({
       avatar={avatar}
       badge={{ text: chip.text, className: chip.cls, title: chip.tip }}
       progress={
-        readiness
+        dependence
+          ? // Supplier cards (2026-12-03, by request): the share of what their jobs still miss
+            // that this supplier's POs bring. One colour, as the readiness bar.
+            {
+              pct: dependence.pct ?? 0,
+              barClassName: READY_NOW_BAR,
+              label:
+                dependence.pct == null ? (
+                  "–"
+                ) : (
+                  <>
+                    {dependence.pct}% <span className="font-normal text-sdc-gray-400">of missing</span>
+                  </>
+                ),
+              labelClassName: `whitespace-nowrap ${dependence.pct == null ? "text-sdc-gray-400" : "text-sdc-navy"}`,
+              title: dependence.title,
+            }
+          : readiness
           ? // Project cards (2026-12-03, by request): job readiness in one colour, and a lighter
             // segment on from it for what the POs on the card add once they arrive.
             {
@@ -1325,10 +1349,14 @@ export function OpenPosClient({
       ]);
     }
     return [...by]
-      .map(([name, pos]) => ({ name, jobs: new Set(pos.flatMap((p) => p.row.jobIds)).size, ...groupCard(pos, metric) }))
+      .map(([name, pos]) => {
+        // How much the jobs these POs charge depend on this supplier (open-pos-assemblies.ts).
+        const dependence = assemblies.state === "ok" ? supplierDependence(pos.map((p) => p.row), assemblies.byJob) : null;
+        return { name, jobs: new Set(pos.flatMap((p) => p.row.jobIds)).size, ...groupCard(pos, metric), dependence, dep: dependence?.pct ?? null };
+      })
       .sort((a, b) => cardOrder(sort, metric, a, b, () => a.name.localeCompare(b.name)));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- data.asOf: as for projects above
-  }, [shown, metric, sort, data.asOf, required.byLine]);
+  }, [shown, metric, sort, data.asOf, required.byLine, assemblies.state, assemblies.byJob]);
 
   const tableColumns = useMemo(() => listColumns((r) => poDates(r.items, undefined, required.byLine), required.state, tracking), [required, tracking]);
 
@@ -1510,6 +1538,8 @@ export function OpenPosClient({
         ? "Biggest readiness gain"
         : id === "least"
           ? "Least ready first"
+          : id === "depends"
+            ? "Most depended on"
           : id === "next"
             ? "Most overdue first"
             : id === "amount"
@@ -1526,7 +1556,9 @@ export function OpenPosClient({
         ? "The jobs whose readiness would rise the most once the POs on their card arrive go first: the light part of the bar, in points of the job (so a small job going 40% → 90% comes before a big one going 60% → 65%). It follows the filters: with Expected in n days, the biggest gain by that date. Ties go to the less ready job; jobs with no readiness data go last"
         : id === "least"
           ? "The jobs with the lowest readiness now go first: the solid part of the bar, the same figure as Build Readiness. It doesn't change with the filters. Ties go to the bigger gain; jobs with no readiness data go last"
-          : id === "next"
+          : id === "depends"
+            ? "The suppliers the build waits on most go first: the biggest share of what their POs' jobs still miss that their POs bring (the bar). It follows the filters. Suppliers with no readiness data go last"
+            : id === "next"
       ? `The ${things} whose oldest undelivered line was due longest ago come first, then those with the soonest delivery still to come. Those with everything here go last`
       : id === "amount"
         ? `Largest ${amountName} first`
@@ -1661,6 +1693,35 @@ export function OpenPosClient({
       } What's left is on no PO shown here: not ordered, or filtered out`,
     };
   };
+  // A supplier card's bar (2026-12-03, by request): how much the jobs its POs charge depend on
+  // it, with each job's readiness now → once this supplier's POs arrive on hover.
+  const supplierDependenceText = (name: string, d: SupplierDependence | null): { pct: number | null; title: string } => {
+    if (assemblies.state !== "ok" || !d)
+      return {
+        pct: null,
+        title: assemblies.state === "failed" ? "Readiness couldn't be read from Build Readiness" : "Loading readiness from Build Readiness…",
+      };
+    if (!d.jobs.length)
+      return { pct: null, title: "None of the jobs these POs charge has readiness in Build Readiness yet (it covers Active jobs, not HeadStart)" };
+    const per = d.jobs
+      .map((j) => {
+        const gain = (j.after ?? 0) - (j.now ?? 0);
+        return `${j.jobId}${jobName.get(j.jobId) ? ` · ${jobName.get(j.jobId)}` : ""}: ${j.now}% → ${j.after}%${gain > 0 ? ` (+${gain})` : ""}`;
+      })
+      .join("; ");
+    const qty = (x: number) => x.toLocaleString(undefined, { maximumFractionDigits: 1 });
+    const n = `${d.jobs.length} ${d.jobs.length === 1 ? "job" : "jobs"}`;
+    return {
+      pct: d.pct,
+      title: `${
+        d.pct == null
+          ? `Nothing is missing on the ${n} these POs charge`
+          : `${d.pct}% of missing: of everything still missing on the ${n} these POs charge (${qty(d.missingQty)}, by quantity, from Build Readiness's BOM), ${name}'s POs here bring ${qty(d.bringsQty)} once they arrive`
+      }. Job readiness now → once they arrive: ${per}${
+        d.noData.length ? `. No readiness data for ${d.noData.join(", ")}, left out` : ""
+      }. It follows the filters, like the light part of the project cards' bar`,
+    };
+  };
   // The cards, one per project or supplier.
   const cardEls =
     groupBy === "projects"
@@ -1709,6 +1770,7 @@ export function OpenPosClient({
             pos={s.pos}
             amountInHeader={sort === "amount"}
             listHeight={cardDims.list}
+            dependence={supplierDependenceText(s.name, s.dependence)}
             onOpenPo={openRow}
             poSort={poSort}
             onPoSort={onPoSort}
