@@ -1641,7 +1641,7 @@ export function OpenPosClient({
         ? "The groups whose earliest BOM required date, among their POs still to arrive, comes soonest go first: what the build needs next. Inside each, the PO needed soonest first. Groups with no required date go last"
         : "The jobs whose earliest BOM required date, among the POs on their card still to arrive, comes soonest go first: what the build needs next. Cards with no required date go last"
       : id === "gain"
-        ? "The jobs whose readiness would rise the most once the POs on their card arrive go first: the light part of the bar, in points of the job (so a small job going 40% → 90% comes before a big one going 60% → 65%). It follows the filters: with Expected in n days, the biggest gain by that date. Ties go to the less ready job; jobs with no readiness data go last"
+        ? "The jobs whose readiness would rise the most once the POs on their card arrive go first: the light part of the bar, in percentage points of the whole job (so a small job going 40% → 90% comes before a big one going 60% → 65%). It follows the filters: with Expected in n days, the biggest gain by that date. Ties go to the less ready job; jobs with no readiness data go last"
         : id === "least"
           ? "The jobs with the lowest readiness now go first: the solid part of the bar, the same figure as Build Readiness. It doesn't change with the filters. Ties go to the bigger gain; jobs with no readiness data go last"
           : id === "depends"
@@ -1760,7 +1760,7 @@ export function OpenPosClient({
         now: null,
         after: null,
         title:
-          "No job readiness yet: Build Readiness hasn't read this job's BOM since this was added, or nothing on it is released. It covers Active jobs; HeadStart jobs aren't in it",
+          "No job readiness yet: it fills in with Build Readiness's next refresh of this job, unless nothing on its BOM is released. Build Readiness covers Active jobs; HeadStart jobs aren't in it",
       };
     const r = assemblyReadiness(job.job, incomingByItem(pos.map((c) => c.row), jobId));
     const n = `${pos.length} ${pos.length === 1 ? "PO" : "POs"} on this card`;
@@ -2160,7 +2160,7 @@ export function OpenPosClient({
                     type="button"
                     aria-pressed={byAssembly}
                     onClick={() => setByAssembly((v) => !v)}
-                    title="Inside each project, list the supplier's POs under the assembly their parts are for, each headed by its readiness now → once the POs listed under it arrive. Turns Split by project on too: an assembly is one job's"
+                    title="Inside each project, list the supplier's POs under the assembly their parts are for, each headed by its readiness now → once the POs listed under it arrive. Also turns on Split by project, since each assembly belongs to one job"
                     className={`${TOOLBAR_BTN_COMPACT} ${byAssembly ? TOOLBAR_BTN_ACTIVE : TOOLBAR_BTN_NEUTRAL} justify-start`}
                   >
                     {byAssembly ? "☑" : "☐"} Split by assembly
@@ -2249,7 +2249,7 @@ export function OpenPosClient({
           {filterMode === "basic" && view === "timeline" && (
             <SideGroup
               title="Show"
-              tip="The Timeline's own list, one at a time, starting on Arrives after it's required: the POs whose next part is expected after the BOM's required date, drawn red. Late is POs past their expected date and still not here; Not yet received is every PO still to arrive. Has tracking, above, narrows any of them to POs with a tracking number. Cards and Table keep their own pick"
+              tip="The Timeline's own list, one at a time, starting on Arrives after it's required: the POs whose next part is expected after the BOM's required date, drawn red. Late is POs past their expected date and still not here; Not yet received is every PO still to arrive. Has tracking, above, narrows any of them to POs with a tracking number, and Exclude loose parts hides POs whose parts are all loose. Cards and Table keep their own pick"
             >
               {trackingBox}
               {assemblyBox}
@@ -2281,7 +2281,7 @@ export function OpenPosClient({
           {filterMode === "basic" && view !== "timeline" && (
             <SideGroup
               title="Show"
-              tip="One at a time, starting on Not yet received. All open is every PO still owing a delivery or an invoice; Late and Not yet received narrow that to deliveries still owed. Each shows how many POs it lists; hover for the value, which is also what the cards show and Biggest amount first sorts by. Here is POs with parts that have arrived, closed ones included. Expected in n days goes by the next part to arrive (the Expected column): type the number of days in its box. Has tracking, above, narrows any open pick to POs with a tracking number in Total ETO or the Scheduler's Vendor POs. To filter by invoice, use Advanced. The Timeline has its own list"
+              tip="One at a time, starting on Not yet received. All open is every PO still owing a delivery or an invoice; Late and Not yet received narrow that to deliveries still owed. Each shows how many POs it lists; hover for the value, which is also what the cards show. Here is POs with parts that have arrived, closed ones included. Expected in n days goes by the next part to arrive (the Expected column): type the number of days in its box. Has tracking, above, narrows any open pick to POs with a tracking number in Total ETO or the Scheduler's Vendor POs, and Exclude loose parts hides POs whose parts are all loose. To filter by invoice, use Advanced. The Timeline has its own list"
             >
               {trackingBox}
               {assemblyBox}

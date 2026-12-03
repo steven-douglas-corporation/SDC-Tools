@@ -171,7 +171,7 @@ function JobImpact({
       {impact.notOnBom.length > 0 && (
         <div
           className="flex flex-wrap items-baseline gap-x-2 text-label"
-          title="On no assembly of this job's BOM, as Build Readiness last read it, so they add nothing to readiness. Often a part-number or BOM data error worth checking with the buyer"
+          title="Parts that aren't on this job's BOM at all, as Build Readiness last read it, so they add nothing to readiness. Often a part-number or BOM data error worth checking with the buyer"
         >
           <span className="font-semibold text-sdc-gray-600">Not on the BOM:</span>
           <LinesFeeding lineIds={impact.notOnBom} lineById={lineById} />
@@ -269,10 +269,30 @@ export function OpenPoPanel({
         {/* When it comes against when the build needs it (2026-12-03, by request): the PO's next
             part to arrive, as the cards' Expected and Required columns date it. */}
         <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
-          <Stat label="Expected" value={dates.outstanding ? (dates.expected ? fmtDate(dates.expected) : "No date") : "All here"} tone={expectedLate ? "danger" : undefined} />
-          <Stat
+          <TipStat
+            tip="When the PO's next part to arrive is expected: the vendor's re-promised date when there is one, as in the cards' Expected column. Red when that is before today"
+            label="Expected"
+            value={dates.outstanding ? (dates.expected ? fmtDate(dates.expected) : "No date") : "All here"}
+            tone={expectedLate ? "danger" : undefined}
+          />
+          <TipStat
+            tip={
+              required.state === "failed"
+                ? "The BOM's required dates couldn't be read"
+                : "When the BOM needs the PO's next part to arrive: its required date, as in the cards' Required column. Red when it is expected after that"
+            }
             label="Required"
-            value={!dates.outstanding ? "–" : required.state === "loading" ? "…" : dates.required ? fmtDate(dates.required) : "Not on the BOM"}
+            value={
+              !dates.outstanding
+                ? "–"
+                : required.state === "loading"
+                  ? "…"
+                  : required.state === "failed"
+                    ? "Unavailable"
+                    : dates.required
+                      ? fmtDate(dates.required)
+                      : "Not on the BOM"
+            }
             tone={vs && !vs.onTime ? "danger" : undefined}
           />
           {vs && (
@@ -415,12 +435,25 @@ export function OpenPoPanel({
 
         {/* The money, after the build: what it costs and what is still to be billed. */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          <Stat label="Ordered" value={usd(m.ordered)} />
-          <Stat label="Not yet received" value={usd(m.notReceived)} />
-          <Stat label="Late" value={usd(m.late)} tone={m.late > 0 ? "danger" : undefined} />
-          <Stat label="Invoiced, not received" value={usd(m.invoicedNotReceived)} />
-          <Stat label="Received, not invoiced" value={usd(m.receivedNotInvoiced)} />
-          <Stat label="Left to invoice" value={usd(m.leftToInvoice)} />
+          <TipStat tip={`The PO's parts at PO price: ${usdExact(m.ordered)}. Shipping, fee and tariff charges aren't counted here; they are in Left to invoice`} label="Ordered" value={usd(m.ordered)} />
+          <TipStat tip={`Ordered but not here yet, at PO price: ${usdExact(m.notReceived)}`} label="Not yet received" value={usd(m.notReceived)} />
+          <TipStat
+            tip={`Not here yet, on lines past their expected date: ${usdExact(m.late)}`}
+            label="Late"
+            value={usd(m.late)}
+            tone={m.late > 0 ? "danger" : undefined}
+          />
+          <TipStat
+            tip={`Invoiced (GL-posted) for parts that aren't here yet, such as a prepayment: ${usdExact(m.invoicedNotReceived)}. Charges aren't counted`}
+            label="Invoiced, not received"
+            value={usd(m.invoicedNotReceived)}
+          />
+          <TipStat
+            tip={`Here, at PO price, but not yet invoiced (GL-posted): ${usdExact(m.receivedNotInvoiced)}`}
+            label="Received, not invoiced"
+            value={usd(m.receivedNotInvoiced)}
+          />
+          <TipStat tip={`Still to be invoiced on the PO, received or not, charges included: ${usdExact(m.leftToInvoice)}`} label="Left to invoice" value={usd(m.leftToInvoice)} />
         </div>
         <div className="flex items-center gap-2" title={`${p}% of the PO's value has arrived: ${usdExact(m.received)} of ${usdExact(m.ordered)}, at PO price`}>
           <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-sdc-gray-100">
@@ -461,6 +494,15 @@ export function OpenPoPanel({
         </div>
       </div>
     </BuildReadinessDrawer>
+  );
+}
+
+/** A figure with a hover note (the shared Stat has none). */
+function TipStat({ tip, ...stat }: { tip: string } & Parameters<typeof Stat>[0]) {
+  return (
+    <div title={tip}>
+      <Stat {...stat} />
+    </div>
   );
 }
 
