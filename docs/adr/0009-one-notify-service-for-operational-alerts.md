@@ -45,11 +45,13 @@ HTTP on localhost. It owns delivery; callers only say what happened.
 
 ### How this fits ADR 0006
 
-ADR 0006 says no new app is started and tools become modules of the one app. This service is
-an exception on purpose, and a narrow one:
+ADR 0006 says no new app is started. An app there means something people open and use: a web
+app with screens and a sign-in. This service is a tool, not an app, so that rule does not
+apply to it. It has no screens, no users and no business data, and it sits under `tools/`
+beside the backup script and the warehouse load.
 
-- It is infrastructure with no screens, no users and no business data, like the backup script
-  and the warehouse load beside it under `tools/`.
+It is also kept out of the one app deliberately:
+
 - It must keep working when the one app is down or mid-deploy, because that is one of the
   things it reports. A monitor inside the thing it monitors goes quiet at the wrong moment.
 - For the same reason it does not use MySQL or PostgreSQL: it has to be able to say that a
