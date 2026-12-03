@@ -86,6 +86,9 @@ export function walkJobBomUnits(bom: JobBom): BomUnit[] {
   return units;
 }
 
+/** Is this unit key a section's synthetic "Loose parts" bucket (walkJobBomUnits' `<section>-loose`)? */
+export const isLooseUnitKey = (key: string) => key.endsWith("-loose");
+
 // Locates the same unit a stored `AssemblyDetail.key` refers to, in a FRESH
 // (live) BomBom tree. Returns null when the BOM has changed shape since the
 // snapshot was built (a real, expected possibility — callers treat this the

@@ -1,6 +1,9 @@
 import { quantityReadiness } from "@/lib/job-bom-rules";
 import type { AssemblyParts } from "@/lib/build-readiness-assembly-parts";
+import { isLooseUnitKey } from "@/lib/build-readiness-tree";
 import { isChargeLine, type OpenPoRow } from "@/lib/open-pos-rules";
+
+export { isLooseUnitKey };
 
 // ── Open POs: Split by assembly (2026-12-03, by request) ─────────────────────────────────
 //
@@ -35,8 +38,17 @@ export type JobAssemblies = {
   units: OpenPoAssembly[];
 };
 
-/** The heading for PO lines whose part is in no assembly of the job's BOM (or is a charge). */
+/** The heading for PO lines whose part is not on the job's BOM at all (or is a charge). */
 export const NO_ASSEMBLY = "";
+
+// ── Loose parts (2026-12-03, by request) ─────────────────────────────────────────────────
+// A part line that is in no real assembly: a section's own "Loose parts" (on the BOM, under no
+// assembly), or a part not on the BOM at all (NO_ASSEMBLY), which the Parts List also reads as
+// "Loose parts". Opening such a PO shows nothing an assembly is waiting on, so Basic can
+// exclude them and Advanced can list only them, to check with the buyer for data errors.
+// Charges (shipping, fees, tariffs) are not parts and count as neither.
+/** Is this heading key a loose-parts one: not on the BOM, or a section's loose parts? */
+export const isLooseKey = (key: string) => key === NO_ASSEMBLY || isLooseUnitKey(key);
 
 const safe = (n: unknown) => {
   const v = typeof n === "number" ? n : Number(n);
@@ -96,25 +108,29 @@ export function assemblyKeysOf(row: OpenPoRow, jobId: string, index: ReadonlyMap
 }
 
 /**
- * Where a PO's lines' parts sit, over every job it charges, for the Assembly filters
- * (2026-12-03): "in" an assembly, "none" (in no assembly, or a charge), "nodata" (a job with
- * no assemblies in Build Readiness yet: `indexByJob` has no entry for it). Can be several.
+ * Where a PO's part lines sit, over every job it charges, for the Assembly filters: "in" a
+ * real assembly, "loose" (a section's loose parts, or not on the BOM), "nodata" (its job has
+ * no assemblies in Build Readiness yet: `indexByJob` has no entry for it). Can be several;
+ * empty for a PO of charges alone.
  */
-export function assemblyStatusOf(row: OpenPoRow, indexByJob: ReadonlyMap<string, ReadonlyMap<number, readonly string[]>>): Set<"in" | "none" | "nodata"> {
-  const out = new Set<"in" | "none" | "nodata">();
-  for (const jobId of row.jobIds) {
-    const index = indexByJob.get(jobId);
+export function assemblyStatusOf(row: OpenPoRow, indexByJob: ReadonlyMap<string, ReadonlyMap<number, readonly string[]>>): Set<"in" | "loose" | "nodata"> {
+  const out = new Set<"in" | "loose" | "nodata">();
+  for (const l of row.items) {
+    if (isChargeLine(l)) continue;
+    const index = indexByJob.get(l.jobId);
     if (!index) {
       out.add("nodata");
       continue;
     }
-    for (const k of assemblyKeysOf(row, jobId, index)) out.add(k === NO_ASSEMBLY ? "none" : "in");
+    const keys = l.itemId != null ? index.get(l.itemId) : undefined;
+    if (!keys?.length) out.add("loose");
+    else for (const k of keys) out.add(isLooseUnitKey(k) ? "loose" : "in");
   }
   return out;
 }
 
-/** Basic's "Hide POs not in an assembly": a PO with nothing in an assembly, and no job left unknown. */
-export const onlyOutsideAssemblies = (s: ReadonlySet<string> | undefined) => !!s && s.has("none") && !s.has("in") && !s.has("nodata");
+/** Basic's "Exclude loose parts": a PO whose part lines are all loose, with no job left unknown. */
+export const onlyLooseParts = (s: ReadonlySet<string> | undefined) => !!s && s.has("loose") && !s.has("in") && !s.has("nodata");
 
 /**
  * Still to arrive on one job's lines of these POs, per ItemID: quantity less received, on part

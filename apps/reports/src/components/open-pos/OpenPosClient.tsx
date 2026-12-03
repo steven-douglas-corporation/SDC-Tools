@@ -18,8 +18,9 @@ import {
   assemblyReadiness,
   assemblyStatusOf,
   incomingByItem,
+  isLooseKey,
   NO_ASSEMBLY,
-  onlyOutsideAssemblies,
+  onlyLooseParts,
   type JobAssemblies,
 } from "@/lib/open-pos-assemblies";
 import { card, TOOLBAR_BTN_COMPACT, TOOLBAR_BTN_ACTIVE, TOOLBAR_BTN_NEUTRAL } from "@/components/ui/classnames";
@@ -1176,14 +1177,14 @@ export function OpenPosClient({
     };
   }, [data.rows]);
   // Each job's ItemID → assemblies lookup, and each open PO's place against them ("in",
-  // "none", "nodata") for the Assembly filters. Empty until the assemblies are read.
+  // "loose", "nodata") for the Assembly filters. Empty until the assemblies are read.
   const assemblyIndexByJob = useMemo(() => new Map([...assemblies.byJob].map(([j, a]) => [j, assemblyIndex(a.units)])), [assemblies.byJob]);
   const assemblyOf = useMemo(
     () => (assemblies.state === "ok" ? new Map(data.rows.map((r) => [r.poNumber, assemblyStatusOf(r, assemblyIndexByJob)])) : new Map<string, Set<string>>()),
     [assemblies.state, data.rows, assemblyIndexByJob],
   );
-  // Basic's "Hide POs not in an assembly" (2026-12-03, by request), on top of either list's pick.
-  const [hideNoAssembly, setHideNoAssembly] = useState(false);
+  // Basic's "Exclude loose parts" (2026-12-03, by request), on top of either list's pick.
+  const [excludeLoose, setExcludeLoose] = useState(false);
 
   // Here has no timeline (nothing to place on it), but the Timeline has its own Basic list
   // without Here (2026-11-20), so every view can always be picked.
@@ -1247,9 +1248,9 @@ export function OpenPosClient({
   // Basic's Has tracking box narrows the open POs under either list's pick. Here isn't read for
   // tracking (open POs only), so it doesn't apply there.
   const trackFilter = filterMode === "basic" && mode === "open" && trackedOnly;
-  // Basic's Hide POs not in an assembly: only once the assemblies are read (until then nothing
-  // is known to be outside one). Open POs only, like Has tracking.
-  const assemblyFilter = filterMode === "basic" && mode === "open" && hideNoAssembly && assemblies.state === "ok";
+  // Basic's Exclude loose parts: only once the assemblies are read (until then no part is known
+  // to be loose). Open POs only, like Has tracking.
+  const assemblyFilter = filterMode === "basic" && mode === "open" && excludeLoose && assemblies.state === "ok";
   const shown = useMemo(
     () =>
       searchRows(
@@ -1260,7 +1261,7 @@ export function OpenPosClient({
                 (r) =>
                   inTile(r, basicTile as TileId, advCtx, soonDays) &&
                   (!trackFilter || trackedPos.has(r.poNumber)) &&
-                  (!assemblyFilter || !onlyOutsideAssemblies(assemblyOf.get(r.poNumber))),
+                  (!assemblyFilter || !onlyLooseParts(assemblyOf.get(r.poNumber))),
               )
             : data.rows.filter((r) => advMatch(r, adv, advCtx)),
         searchIn,
@@ -1271,12 +1272,12 @@ export function OpenPosClient({
 
   // Each pick's POs, value and jobs, with Basic's two boxes applied when ticked, so a count is
   // what picking it lists. For the boxes: `tracked`, how many of the pick's POs have tracking
-  // (with the assembly box applied); `outside`, how many are in no assembly (with tracking applied).
+  // (with the loose-parts box applied); `loose`, how many are loose parts only (with tracking applied).
   const tiles = useMemo(
     () =>
       TILES.map((t) => {
         const all = data.rows.filter((r) => inTile(r, t.id, advCtx, soonDays));
-        const keepAssembly = (r: OpenPoRow) => !(hideNoAssembly && assemblies.state === "ok") || !onlyOutsideAssemblies(assemblyOf.get(r.poNumber));
+        const keepAssembly = (r: OpenPoRow) => !(excludeLoose && assemblies.state === "ok") || !onlyLooseParts(assemblyOf.get(r.poNumber));
         const keepTracking = (r: OpenPoRow) => !trackedOnly || trackedPos.has(r.poNumber);
         const rows = all.filter((r) => keepAssembly(r) && keepTracking(r));
         const jobs = new Set(rows.flatMap((r) => jobsFor(r, t.id, data.asOf, required.byLine, soonDays))).size;
@@ -1286,10 +1287,10 @@ export function OpenPosClient({
           pos: rows.length,
           jobs,
           tracked: all.filter((r) => keepAssembly(r) && trackedPos.has(r.poNumber)).length,
-          outside: all.filter((r) => keepTracking(r) && onlyOutsideAssemblies(assemblyOf.get(r.poNumber))).length,
+          loose: all.filter((r) => keepTracking(r) && onlyLooseParts(assemblyOf.get(r.poNumber))).length,
         };
       }),
-    [data.rows, data.asOf, required.byLine, advCtx, soonDays, trackedOnly, trackedPos, hideNoAssembly, assemblies.state, assemblyOf],
+    [data.rows, data.asOf, required.byLine, advCtx, soonDays, trackedOnly, trackedPos, excludeLoose, assemblies.state, assemblyOf],
   );
   // The timeline drawing only the rows that arrive after they're required (its Basic pick):
   // on a project row a split PO is dated by that job's lines, so not every row of a listed PO is.
@@ -1445,7 +1446,7 @@ export function OpenPosClient({
     setTile(DEFAULT_TILE);
     setTimelineTile(DEFAULT_TIMELINE_TILE);
     setTrackedOnly(false);
-    setHideNoAssembly(false);
+    setExcludeLoose(false);
     setAdv(NO_ADV_FILTERS);
     setQuery("");
   };
@@ -1489,26 +1490,26 @@ export function OpenPosClient({
         countOf={`of ${pickTile.label}`}
       />
     );
-  // Basic's Hide POs not in an assembly, under Has tracking. Its count is how many of the
-  // pick's POs it hides. Nothing on Here (the tracking box already says open POs only).
+  // Basic's Exclude loose parts, under Has tracking. Its count is how many of the pick's POs
+  // it hides. Nothing on Here (the tracking box already says open POs only).
   const assemblyBox = !pickTile ? null : assemblies.state !== "ok" ? (
     <span className="text-note text-sdc-gray-400" title="Assemblies come from Build Readiness's last walk of each job's BOM">
       {assemblies.state === "loading" ? "Loading assemblies from Build Readiness…" : "Assemblies couldn't be read from Build Readiness"}
     </span>
   ) : (
     <CheckList
-      label="Hide POs not in an assembly"
+      label="Exclude loose parts"
       options={[
         {
-          id: "hide",
-          label: "Hide POs not in an assembly",
-          count: pickTile.outside,
-          tip: "Hide POs whose parts are in no assembly on their job's BOM (as Build Readiness last read it), and POs of charges alone. A PO with some parts in an assembly stays, listed under those assemblies only. A job with no assembly data yet is never hidden",
+          id: "exclude",
+          label: "Exclude loose parts",
+          count: pickTile.loose,
+          tip: "Hide POs whose parts are all loose: in no assembly on their job's BOM (a section's own loose parts, or not on the BOM at all), as Build Readiness last read it. A PO with some parts in an assembly stays, listed under those assemblies only. Charges such as shipping don't count, and a job with no assembly data yet is never hidden",
         },
       ]}
-      selected={hideNoAssembly ? new Set(["hide"]) : new Set<string>()}
-      onToggle={() => setHideNoAssembly((v) => !v)}
-      countOf={`not in an assembly, of ${pickTile.label}`}
+      selected={excludeLoose ? new Set(["exclude"]) : new Set<string>()}
+      onToggle={() => setExcludeLoose((v) => !v)}
+      countOf={`of only loose parts, of ${pickTile.label}`}
     />
   );
   const things = shownView === "timeline" ? "groups" : "cards";
@@ -1555,18 +1556,18 @@ export function OpenPosClient({
   // assembly's: NO_ASSEMBLY, and two that stand in while there are no assemblies to show.
   const ASSEMBLY_WAIT = "\u0001wait";
   const ASSEMBLY_NO_DATA = "\u0001none";
-  // With "not in an assembly" filtered out (Basic's box, or Advanced's Assembly ticks without
-  // it), a PO that is partly in assemblies is listed under those only, not under "Not in an
-  // assembly" as well.
-  const dropNoAssembly = filterMode === "basic" ? assemblyFilter : adv.assembly.size > 0 && !adv.assembly.has("none");
+  // With loose parts excluded (Basic's box, or Advanced's Assembly ticks without Loose parts),
+  // a PO that is partly in assemblies is listed under those only, not under its loose-parts
+  // headings as well.
+  const dropLoose = filterMode === "basic" ? assemblyFilter : adv.assembly.size > 0 && !adv.assembly.has("loose");
   const assemblyHeadsFor = (jobId: string, pos: CardPo[]): AssemblyHeads | undefined => {
     if (!splitByAssembly) return undefined;
     const job = assemblies.byJob.get(jobId);
     const index = assemblyIndexByJob.get(jobId) ?? new Map<number, string[]>();
     const keysOf = (row: OpenPoRow) => {
       const keys = assemblyKeysOf(row, jobId, index);
-      const inOne = keys.filter((k) => k !== NO_ASSEMBLY);
-      return dropNoAssembly && inOne.length ? inOne : keys;
+      const inOne = keys.filter((k) => !isLooseKey(k));
+      return dropLoose && inOne.length ? inOne : keys;
     };
     const units = new Map(job?.units.map((u) => [u.key, u]) ?? []);
     const incoming = incomingByItem(pos.map((c) => c.row), jobId);
@@ -1587,7 +1588,7 @@ export function OpenPosClient({
             : key === ASSEMBLY_NO_DATA
               ? "No assemblies for this job in Build Readiness yet"
               : key === NO_ASSEMBLY || !unit
-                ? "Not in an assembly on the BOM"
+                ? "Loose parts · not on the BOM"
                 : unit.label;
         const r = unit ? assemblyReadiness(unit, incoming) : null;
         return (
@@ -1615,7 +1616,8 @@ export function OpenPosClient({
           return `Assemblies come from Build Readiness's last walk of each job's BOM. ${
             key === ASSEMBLY_NO_DATA ? "This job has none there yet: it shows after Build Readiness's next refresh. " : ""
           }Click to show or hide these POs`;
-        if (!unit) return `${poCount(rows)} with parts that aren't in any assembly on this job's BOM (or charges such as shipping). Click to show or hide them`;
+        if (!unit)
+          return `${poCount(rows)} with parts that aren't on this job's BOM at all, as Build Readiness last read it (or of charges such as shipping). Often a part-number or BOM data error worth checking with the buyer. Click to show or hide them`;
         const r = assemblyReadiness(unit, incoming);
         return `${unit.label}. Readiness by quantity, from Build Readiness's BOM as of ${asOf}: ${r.now}% of what this assembly needs is in hand now (${qty(r.coveredQty)} of ${qty(
           r.requiredQty,
@@ -2074,7 +2076,7 @@ export function OpenPosClient({
               </SideGroup>
               <SideGroup
                 title="Assembly"
-                tip="Whether the PO's parts are in an assembly on its job's BOM, as Build Readiness last read it. A PO with parts both in and out of assemblies is in both. Nothing ticked shows them all. To turn off the POs in no assembly, tick In an assembly (and No assembly data yet to keep those jobs); tick Not in an assembly alone to see only them. With Split by assembly on and Not in an assembly left out, a PO partly in assemblies shows under those only"
+                tip="Whether the PO's parts are in an assembly on its job's BOM, as Build Readiness last read it. Loose parts are parts in no assembly: a section's own loose parts, or parts not on the BOM at all. A PO with parts both in assemblies and loose is in both. Nothing ticked shows them all. Tick Loose parts alone to see only POs with loose parts, e.g. to check with the buyer for data errors; tick In an assembly (and No assembly data yet to keep those jobs) to turn them off. With Split by assembly on and Loose parts left out, a PO partly in assemblies shows under those only"
               >
                 {assemblies.state === "ok" ? (
                   <CheckList

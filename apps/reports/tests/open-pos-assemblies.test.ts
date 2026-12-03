@@ -12,8 +12,9 @@ import {
   assemblyReadiness,
   assemblyStatusOf,
   incomingByItem,
+  isLooseKey,
   NO_ASSEMBLY,
-  onlyOutsideAssemblies,
+  onlyLooseParts,
 } from "../src/lib/open-pos-assemblies";
 
 // Open POs' Split by assembly: which assembly a PO line goes under, and each assembly's
@@ -136,18 +137,28 @@ test("readiness now, and after the POs shown arrive: each part capped at what th
   assert.deepEqual(assemblyReadiness(unit, both), { now: 44, after: 94, requiredQty: 16, coveredQty: 7, coveredAfter: 15 });
 });
 
-test("a PO's place against assemblies, over every job it charges; Basic's box hides only POs known to be in none", () => {
-  const index = assemblyIndex(UNITS);
-  // 1101 has assemblies; 1102 has none read yet.
-  const only1101 = new Map([["1101", index]]);
+test("loose parts: a section's own loose parts and parts not on the BOM; charges are neither", () => {
+  assert.equal(isLooseKey(NO_ASSEMBLY), true);
+  assert.equal(isLooseKey("S10/S10-loose"), true);
+  assert.equal(isLooseKey("S10/123/456"), false);
+  // 1101: part 11 in a real assembly, part 99 among section S10's loose parts. 1102: no data yet.
+  const only1101 = new Map([["1101", new Map([[11, ["S10/1/2"]], [99, ["S10/S10-loose"]]])]]);
   assert.deepEqual([...assemblyStatusOf(row("MORE"), only1101)], ["in"]);
-  assert.deepEqual([...assemblyStatusOf(row("SHIP"), only1101)], ["none"]);
-  assert.deepEqual([...assemblyStatusOf(row("MIX"), only1101)].sort(), ["in", "nodata", "none"]);
-  assert.equal(onlyOutsideAssemblies(assemblyStatusOf(row("SHIP"), only1101)), true);
-  assert.equal(onlyOutsideAssemblies(assemblyStatusOf(row("MORE"), only1101)), false);
+  assert.deepEqual([...assemblyStatusOf(row("MIX"), only1101)].sort(), ["in", "loose", "nodata"]);
+  // A part on no BOM at all is loose too.
+  const noBom = new Map([["1101", new Map<number, string[]>()]]);
+  assert.deepEqual([...assemblyStatusOf(row("MORE"), noBom)], ["loose"]);
+  // Charges alone: nowhere, so neither listed by "Loose parts" nor hidden by "Exclude loose parts".
+  assert.deepEqual([...assemblyStatusOf(row("SHIP"), only1101)], []);
+});
+
+test("Basic's Exclude loose parts hides only POs known to be all loose", () => {
+  assert.equal(onlyLooseParts(new Set(["loose"])), true);
+  assert.equal(onlyLooseParts(new Set(["loose", "in"])), false);
   // Partly unknown (a job with no data yet): never hidden.
-  assert.equal(onlyOutsideAssemblies(new Set(["none", "nodata"])), false);
-  assert.equal(onlyOutsideAssemblies(undefined), false);
+  assert.equal(onlyLooseParts(new Set(["loose", "nodata"])), false);
+  assert.equal(onlyLooseParts(new Set()), false);
+  assert.equal(onlyLooseParts(undefined), false);
 });
 
 test("an assembly that needs nothing has no readiness to show", () => {

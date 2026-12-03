@@ -239,20 +239,20 @@ test("tracking: only POs Total ETO has a tracking number for", () => {
   assert.deepEqual(shown(pick({ tracking: ["has"] })), []);
 });
 
-test("assembly: any tick within the group, so 'In an assembly' alone turns off POs in none", () => {
+test("assembly: any tick within the group, so 'In an assembly' alone turns off POs of only loose parts", () => {
   const withAssemblies: AdvContext = {
     ...ctx,
     assemblyOf: new Map([
       ["LATE", new Set(["in"])],
-      ["SOON", new Set(["in", "none"])],
-      ["PAID", new Set(["none"])],
+      ["SOON", new Set(["in", "loose"])],
+      ["PAID", new Set(["loose"])],
       ["HALF", new Set(["nodata"])],
     ]),
   };
   const list = (f: AdvFilters) => r.rows.filter((x) => advMatch(x, f, withAssemblies)).map((x) => x.poNumber).sort();
   assert.deepEqual(list(pick({ assembly: ["in"] })), ["LATE", "SOON"]);
   assert.deepEqual(list(pick({ assembly: ["in", "nodata"] })), ["HALF", "LATE", "SOON"]);
-  assert.deepEqual(list(pick({ assembly: ["none"] })), ["PAID", "SOON"]);
+  assert.deepEqual(list(pick({ assembly: ["loose"] })), ["PAID", "SOON"]);
   // Not read yet: no PO is anywhere.
   assert.deepEqual(shown(pick({ assembly: ["in"] })), []);
 });

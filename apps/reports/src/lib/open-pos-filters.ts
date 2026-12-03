@@ -18,7 +18,7 @@ import { addDays, CHART_WEEKS, daysBetween, mondayOf, poDates, stateCounts, vsRe
 // pick in each, e.g. All here + Not invoiced yet). Timing is what is still to come: late or not.
 // Expected week and Tracking were added 2026-12-02 (by request): "filter by week" and "POs shipped
 // with tracking".
-// Assembly was added 2026-12-03 (by request): turn the POs that are in no assembly on and off.
+// Assembly was added 2026-12-03 (by request): turn POs of loose parts on and off.
 export type AdvCategory = "received" | "timing" | "invoiced" | "required" | "week" | "tracking" | "assembly" | "jobStatus";
 export type AdvFilters = Record<AdvCategory, ReadonlySet<string>>;
 
@@ -42,9 +42,9 @@ export type AdvContext = {
   /** PO numbers with a tracking number in Total ETO or the Scheduler (loadOpenPoTracking); empty until read. */
   trackedPos: ReadonlySet<string>;
   /**
-   * Per PO number, where its lines' parts sit (open-pos-assemblies.ts assemblyStatusOf): "in"
-   * an assembly, "none" (in no assembly, or a charge), "nodata" (its job has no assemblies in
-   * Build Readiness yet). A PO can be more than one. Empty until read.
+   * Per PO number, where its part lines sit (open-pos-assemblies.ts assemblyStatusOf): "in" an
+   * assembly, "loose" (a section's loose parts, or not on the BOM), "nodata" (its job has no
+   * assemblies in Build Readiness yet). A PO can be more than one. Empty until read.
    */
   assemblyOf: ReadonlyMap<string, ReadonlySet<string>>;
 };
@@ -78,10 +78,15 @@ export const ADV_OPTIONS: Record<"received" | "timing" | "invoiced" | "required"
       tip: "A tracking number is typed on the PO in Total ETO (the PO header's Custom2 field), or, when Total ETO has none, in the Scheduler's Vendor POs. Notes that aren't tracking numbers don't count",
     },
   ],
-  // A PO with parts both in and out of assemblies is in both; tick one to see only POs with it.
+  // A PO with parts both in assemblies and loose is in both; tick one to see only POs with it.
+  // (2026-12-03, by request: "Loose parts" alone lists them, to go through with the buyer.)
   assembly: [
     { id: "in", label: "In an assembly", tip: "A part on the PO is in an assembly on its job's BOM, as Build Readiness last read it" },
-    { id: "none", label: "Not in an assembly", tip: "A part on the PO is in no assembly on its job's BOM, or the line is a charge (shipping, a fee, a tariff)" },
+    {
+      id: "loose",
+      label: "Loose parts",
+      tip: "A part on the PO is in no assembly: a section's own loose parts, or a part not on the job's BOM at all (often a part-number or BOM data error). Charges such as shipping don't count",
+    },
     { id: "nodata", label: "No assembly data yet", tip: "The PO's job has no assemblies in Build Readiness yet: they come with its next refresh" },
   ],
 };
