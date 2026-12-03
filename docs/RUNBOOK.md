@@ -123,6 +123,30 @@ installer in GitHub Actions and publishes a Release; installed shells update
 within about 30 minutes. Shells installed before 2026-09-13 (v2.1.0) point at
 the retired personal repo and need one manual install of a current installer.
 
+## Database backups
+
+Every MySQL database and the PostgreSQL `DataWarehouse` are dumped nightly by the Windows
+scheduled task **"SDC Nightly DB Backup"** (19:00 server time, which is Eastern; runs as
+SYSTEM). It is not part of any app and is not managed by pm2, so it keeps running when an app
+is down. Script, setup and restore steps: [`tools/backup/README.md`](../tools/backup/README.md).
+
+- **Where:** `D:\Backups\mysql` (one gzip file per database, plus users and grants) and
+  `D:\Backups\postgres` (the warehouse dump and its roles). Kept 7 days. Log:
+  `D:\Backups\logs\backup_<date>.log`.
+- **Did last night's run work?** Open the newest log; a good run ends with `Backup OK`. Task
+  Scheduler shows the last result too. A failure posts to the Teams alert chat (the daily "OK"
+  post is off by default) and the task shows as failed.
+- **Run it now** (administrator PowerShell): `Start-ScheduledTask -TaskName 'SDC Nightly DB Backup'`.
+- **Restore:** always into a scratch name first and compare table and row counts with live. A
+  MySQL dump contains `CREATE DATABASE` and `USE`, so loading it unchanged overwrites the live
+  database of that name. The steps are in the README.
+- **Secrets stay on the server** in `D:\Backups\config` and `D:\Backups\teams-webhook.txt`
+  (administrators and SYSTEM only). Never commit them.
+- **Not covered:** the backups are on the same server (copy them to a restricted network share
+  before relying on them), the servers' config files and apps' `.env` files, and
+  `D:\DataWarehouse\paylocity\archive`. The Scheduler's own 02:00 backup is removed by PR #335
+  once that is merged and deployed; until then both run.
+
 ## Known sharp edges
 
 - The Scheduler is deployed by the main updater like the other apps (ADR 0007);
