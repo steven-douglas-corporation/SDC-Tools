@@ -48,6 +48,18 @@ export function effortDotSize(estimatedHours: number | null | undefined): number
 }
 
 /**
+ * How far a project's forecast finish lands past its target, in friendly units, for the timeline
+ * label — so "how late" is words, not a drawn line: "" when on time or early, then days, weeks or
+ * months. Days are whole; weeks and months are rounded, with the exact dates kept in the tooltip.
+ */
+export function lateness(daysLate: number): string {
+  if (daysLate <= 0) return "";
+  if (daysLate < 14) return `${daysLate} day${daysLate === 1 ? "" : "s"} late`;
+  if (daysLate < 60) return `${Math.round(daysLate / 7)} wks late`;
+  return `${Math.round(daysLate / 30)} mo late`;
+}
+
+/**
  * How the hours typed on a parent compare with what the cards under it add up to. This is the
  * check a person makes before clearing the parent's own hours, so the screen makes it for them.
  */
