@@ -61,7 +61,7 @@ import {
   SOON_DAYS_DEFAULT,
   SOON_DAYS_MAX,
   soonRange,
-  weekOptions,
+  expectedOptions,
   type AdvCategory,
   type AdvContext,
   type AdvFilters,
@@ -978,7 +978,8 @@ function CheckList({
   countOf = "with the other ticks",
 }: {
   label: string;
-  options: { id: string; label: string; count: number | undefined; tip: string }[];
+  /** `days`: a number typed in the box itself ("In [7] days"), as OptionList's; typing in it ticks it. */
+  options: { id: string; label: string; count: number | undefined; tip: string; days?: DaysInput }[];
   selected: ReadonlySet<string>;
   onToggle: (id: string) => void;
   countOf?: string;
@@ -987,22 +988,40 @@ function CheckList({
     <div role="group" aria-label={label} className="flex flex-col gap-0.5">
       {options.map((o) => {
         const on = selected.has(o.id);
+        const title = `${o.tip}. ${o.count ?? 0} ${o.count === 1 ? "PO" : "POs"} ${countOf}. Click to ${on ? "untick" : "tick"}`;
+        const cls = `flex items-baseline gap-2 rounded-md border px-2 py-1 text-left text-xs motion-interactive ${
+          on ? "border-sdc-navy bg-sdc-blue-light/50 font-semibold text-sdc-navy" : "border-transparent text-sdc-gray-600 hover:border-sdc-border hover:bg-white"
+        }`;
+        const count = <span className={`shrink-0 tabular-nums ${o.count ? "" : "text-sdc-gray-400"}`}>{o.count ?? 0}</span>;
+        // A box with a number in it: a button can't hold an input, so the row is a box and the
+        // button stretches over it (after:inset-0) with the input above, as in OptionList.
+        if (o.days)
+          return (
+            <div key={o.id} title={title} className={`relative ${cls}`}>
+              <button
+                type="button"
+                aria-pressed={on}
+                aria-label={`${o.days.before} ${o.days.value} ${o.days.after}`}
+                onClick={() => onToggle(o.id)}
+                className="w-3 shrink-0 text-left after:absolute after:inset-0 after:rounded-md after:content-['']"
+              >
+                <span aria-hidden>{on ? "☑" : "☐"}</span>
+              </button>
+              <span className="flex min-w-0 flex-1 items-baseline gap-1">
+                <span className="shrink-0">{o.days.before}</span>
+                <DaysField days={o.days} onFocus={() => !on && onToggle(o.id)} />
+                <span className="shrink-0">{o.days.after}</span>
+              </span>
+              {count}
+            </div>
+          );
         return (
-          <button
-            key={o.id}
-            type="button"
-            aria-pressed={on}
-            onClick={() => onToggle(o.id)}
-            title={`${o.tip}. ${o.count ?? 0} ${o.count === 1 ? "PO" : "POs"} ${countOf}. Click to ${on ? "untick" : "tick"}`}
-            className={`flex items-baseline gap-2 rounded-md border px-2 py-1 text-left text-xs motion-interactive ${
-              on ? "border-sdc-navy bg-sdc-blue-light/50 font-semibold text-sdc-navy" : "border-transparent text-sdc-gray-600 hover:border-sdc-border hover:bg-white"
-            }`}
-          >
+          <button key={o.id} type="button" aria-pressed={on} onClick={() => onToggle(o.id)} title={title} className={cls}>
             <span aria-hidden className="w-3 shrink-0">
               {on ? "☑" : "☐"}
             </span>
             <span className="min-w-0 flex-1 truncate">{o.label}</span>
-            <span className={`shrink-0 tabular-nums ${o.count ? "" : "text-sdc-gray-400"}`}>{o.count ?? 0}</span>
+            {count}
           </button>
         );
       })}
@@ -1222,11 +1241,11 @@ export function OpenPosClient({
   // date), Outstanding while any is past its expected date. A PO can be both.
   // What the Advanced tests need beyond the PO: today, the BOM's required dates, job statuses.
   const advCtx = useMemo(
-    () => ({ today: data.asOf, requiredByLine: required.byLine, jobStatus: new Map(data.allJobs.map((j) => [j.jobId, j.status])), trackedPos, assemblyOf }),
-    [data.asOf, required.byLine, data.allJobs, trackedPos, assemblyOf],
+    () => ({ today: data.asOf, requiredByLine: required.byLine, jobStatus: new Map(data.allJobs.map((j) => [j.jobId, j.status])), trackedPos, assemblyOf, soonDays }),
+    [data.asOf, required.byLine, data.allJobs, trackedPos, assemblyOf, soonDays],
   );
-  // Advanced's Expected week choices: before this week, this week and the next ones, later, no date.
-  const weekOpts = useMemo(() => weekOptions(data.asOf), [data.asOf]);
+  // Advanced's Expected choices: before today, in n days (Basic's n), later, no date.
+  const expectedOpts = useMemo(() => expectedOptions(data.asOf, soonDays), [data.asOf, soonDays]);
   // Advanced's job-status choices: every status of a loaded job.
   const statusOptions = useMemo(() => [...new Set(data.allJobs.map((j) => j.status))].sort(), [data.allJobs]);
   // How many POs each box would leave, on top of the search and the other groups' ticks.
@@ -1237,12 +1256,12 @@ export function OpenPosClient({
         timing: ADV_OPTIONS.timing.map((o) => o.id),
         invoiced: ADV_OPTIONS.invoiced.map((o) => o.id),
         required: ADV_OPTIONS.required.map((o) => o.id),
-        week: weekOpts.map((o) => o.id),
+        expected: expectedOpts.map((o) => o.id),
         tracking: ADV_OPTIONS.tracking.map((o) => o.id),
         assembly: ADV_OPTIONS.assembly.map((o) => o.id),
         jobStatus: statusOptions,
       }),
-    [data.rows, searchIn, query, adv, advCtx, weekOpts, statusOptions],
+    [data.rows, searchIn, query, adv, advCtx, expectedOpts, statusOptions],
   );
 
   // Basic's Has tracking box narrows the open POs under either list's pick. Here isn't read for
@@ -1920,7 +1939,7 @@ export function OpenPosClient({
 
           <div aria-hidden className="h-px shrink-0 bg-sdc-border" />
 
-          <SideGroup title="Filters" tip="Basic: one pick, by deliveries still owed, or Here. Advanced: any mix of received, still to come, invoiced, required date, expected week, tracking and job checkboxes, over open POs">
+          <SideGroup title="Filters" tip="Basic: one pick, by deliveries still owed, or Here. Advanced: any mix of received, still to come, invoiced, required date, expected, tracking, assembly and job checkboxes, over open POs">
             <Segmented
               label="Filters"
               value={filterMode}
@@ -2049,12 +2068,22 @@ export function OpenPosClient({
                   </span>
                 )}
               </SideGroup>
-              <SideGroup title="Expected week" tip="The calendar week (Monday to Sunday) the PO's next part to arrive is expected: the date in the Expected column">
+              <SideGroup
+                title="Expected"
+                tip="When the PO's next part to arrive is expected (the date in the Expected column): before today, in the number of days typed (the same number as Basic's Expected in n days), later, or not dated yet"
+              >
                 <CheckList
-                  label="Expected week"
-                  options={weekOpts.map((o) => ({ ...o, count: advCount.week[o.id] }))}
-                  selected={adv.week}
-                  onToggle={(id) => toggleAdv("week", id)}
+                  label="Expected"
+                  options={expectedOpts.map((o) => ({
+                    ...o,
+                    count: advCount.expected[o.id],
+                    days:
+                      o.id === "soon"
+                        ? { before: "In", after: soonDays === 1 ? "day" : "days", value: soonDays, onChange: (n: number) => setSoonDays(clampSoonDays(n)), max: SOON_DAYS_MAX, label: "Days ahead" }
+                        : undefined,
+                  }))}
+                  selected={adv.expected}
+                  onToggle={(id) => toggleAdv("expected", id)}
                 />
               </SideGroup>
               <SideGroup title="Tracking" tip="Tracking numbers buyers type on the PO in Total ETO, or in the Scheduler's Vendor POs when Total ETO has none. The Tracking column shows them">

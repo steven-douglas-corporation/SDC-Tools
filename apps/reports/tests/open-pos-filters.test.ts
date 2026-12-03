@@ -8,13 +8,13 @@ import {
   arrivesAfterRequired,
   clampSoonDays,
   datesArriveAfter,
-  expectedWeek,
+  expectedBand,
+  expectedOptions,
   expectedWithin,
   NO_ADV_FILTERS,
   shareMeetsPick,
   SOON_DAYS_MAX,
   soonRange,
-  weekOptions,
   type AdvContext,
   type AdvFilters,
 } from "../src/lib/open-pos-filters";
@@ -70,6 +70,7 @@ const ctx: AdvContext = {
   jobStatus: new Map(r.jobs.map((j) => [j.jobId, j.jobStatus])),
   trackedPos: new Set(),
   assemblyOf: new Map(),
+  soonDays: 7,
 };
 const pick =(f: Partial<Record<keyof AdvFilters, string[]>>): AdvFilters => ({
   ...NO_ADV_FILTERS,
@@ -177,7 +178,7 @@ test("a split PO goes on a job's project card only when that job's own lines mee
 
 test("a count is what ticking that box would leave, on top of the other groups", () => {
   const f = pick({ jobStatus: ["HeadStart"] });
-  const c = advCounts(r.rows, f, ctx, { received: [], timing: ["late", "coming"], invoiced: [], required: [], week: [], tracking: [], assembly: [], jobStatus: ["Active", "HeadStart"] });
+  const c = advCounts(r.rows, f, ctx, { received: [], timing: ["late", "coming"], invoiced: [], required: [], expected: [], tracking: [], assembly: [], jobStatus: ["Active", "HeadStart"] });
   // Timing counts are within HeadStart jobs; job-status counts ignore their own ticks.
   assert.deepEqual(c.timing, { late: 0, coming: 1 });
   assert.deepEqual(c.jobStatus, { Active: 3, HeadStart: 1 });
@@ -190,44 +191,52 @@ test("every loaded job comes back, not only those with open POs (a closed PO on 
   assert.deepEqual(withClosed.allJobs.map((j) => j.jobId), ["1101", "1102"]);
 });
 
-test("expected week: the calendar week of the next part to arrive, Monday to Sunday", () => {
-  // TODAY is Friday 2026-11-06, so this week starts Monday 2026-11-02.
-  const wk = (po: string) => expectedWeek(r.rows.find((x) => x.poNumber === po)!, TODAY);
-  assert.equal(wk("LATE"), "before"); // expected 2026-10-01
-  assert.equal(wk("SOON"), "2026-11-30"); // expected Tuesday 2026-12-01
-  assert.deepEqual(shown(pick({ week: ["2026-11-30"] })), ["HALF", "PAID", "SOON"]);
-  assert.deepEqual(shown(pick({ week: ["before", "2026-11-30"], timing: ["late"] })), ["LATE"]);
+test("expected: before today, in n days, later, not dated yet, by the next part to arrive", () => {
+  // TODAY is Friday 2026-11-06. LATE is expected 2026-10-01; SOON, PAID and HALF 2026-12-01.
+  const band = (po: string, days: number) => expectedBand(r.rows.find((x) => x.poNumber === po)!, TODAY, days);
+  assert.equal(band("LATE", 7), "before");
+  assert.equal(band("SOON", 7), "later");
+  assert.equal(band("SOON", 25), "soon"); // 2026-12-01 is today + 25: the last day in
+  assert.equal(band("SOON", 24), "later");
+  // Advanced's group follows the n in the context (Basic's, shared).
+  assert.deepEqual(shown(pick({ expected: ["soon"] })), []);
+  assert.deepEqual(
+    r.rows.filter((x) => advMatch(x, pick({ expected: ["soon"] }), { ...ctx, soonDays: 30 })).map((x) => x.poNumber).sort(),
+    ["HALF", "PAID", "SOON"],
+  );
+  assert.deepEqual(shown(pick({ expected: ["before", "later"], timing: ["late"] })), ["LATE"]);
 
   const more = buildOpenPos(
     new Map([
       [
         "1101",
         [
-          line({ po: "SUN", total: 10, requiredDate: "2026-11-08" }), // Sunday: still this week
-          line({ po: "MON", total: 10, requiredDate: "2026-11-09" }), // next Monday: next week
-          line({ po: "FAR", total: 10, requiredDate: "2027-02-01" }), // past the 8 weeks shown
           line({ po: "UNDATED", total: 10 }),
-          line({ po: "HERE", total: 10, requiredDate: "2026-11-20", receivedQty: 1 }), // all here: no week
+          line({ po: "HERE", total: 10, requiredDate: "2026-11-20", receivedQty: 1 }), // all here: in none
         ],
       ],
     ]),
     JOBS,
     TODAY,
   );
-  const of = (po: string) => expectedWeek(more.rows.find((x) => x.poNumber === po)!, TODAY);
-  assert.equal(of("SUN"), "2026-11-02");
-  assert.equal(of("MON"), "2026-11-09");
-  assert.equal(of("FAR"), "later");
+  const of = (po: string) => expectedBand(more.rows.find((x) => x.poNumber === po)!, TODAY, 7);
   assert.equal(of("UNDATED"), "none");
   assert.equal(of("HERE"), null);
 });
 
-test("expected week options: before, this week, next week, the rest by date, later, not dated", () => {
-  const o = weekOptions(TODAY);
-  assert.deepEqual(o.map((x) => x.id).slice(0, 3), ["before", "2026-11-02", "2026-11-09"]);
-  assert.deepEqual(o.map((x) => x.label).slice(0, 4), ["Before this week", "This week", "Next week", "Nov 16–22"]);
-  assert.deepEqual(o.map((x) => x.id).slice(-2), ["later", "none"]);
-  assert.equal(o.length, 1 + 8 + 2);
+test("expected options: before today, in [n] days, later, not dated yet", () => {
+  const o = expectedOptions(TODAY, 7);
+  assert.deepEqual(
+    o.map((x) => x.id),
+    ["before", "soon", "later", "none"],
+  );
+  assert.deepEqual(
+    o.map((x) => x.label),
+    ["Before today", "In 7 days", "Later", "Not dated yet"],
+  );
+  assert.match(o[1].tip, /Nov 6–Nov 13/);
+  assert.equal(o[2].tip, "Next part expected after Nov 13");
+  assert.equal(expectedOptions(TODAY, 1)[1].label, "In 1 day");
 });
 
 test("tracking: only POs Total ETO has a tracking number for", () => {
