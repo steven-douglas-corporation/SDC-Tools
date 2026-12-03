@@ -65,6 +65,33 @@ It does not run `npm install` or the Prisma steps. After a dependency or schema
 change, stop Reports first and run those by hand, then `npm run deploy`.
 Individual steps: `node scripts/deploy.mjs build | activate | restart`.
 
+## Deploy history
+
+Every deploy the main updater makes is recorded as one line of JSON in
+`D:\AI Projects\Centrailized library\deploy-history\deploys.jsonl` (not in git;
+`scripts/deploy-record.js` lists the fields). Each line has when it started and
+how long it took, the commit the server was on and the one it moved to, the
+pull requests in between (number, title, author), each build or restart step
+and whether it worked, and an outcome: `ok`, `partial` (the code moved but a
+step failed) or `failed`.
+
+A failed deploy is recorded too. One that fails before the code moves is tried
+again every 5 minutes; it is written once, not once per try.
+
+To read the last five:
+
+```powershell
+Get-Content "D:\AI Projects\Centrailized library\deploy-history\deploys.jsonl" -Tail 5 | ForEach-Object { $_ | ConvertFrom-Json } | Format-Table startedAt, outcome, @{ n = "PRs"; e = { $_.pullRequests.number -join ", " } }, error
+```
+
+Not recorded: a deploy done by hand (`npm run deploy`), and State Logic, which
+has its own updater. Writing the record cannot fail a deploy: if the file
+cannot be written the updater says so in its log and carries on. The file is
+the only copy, so do not delete the folder.
+
+Recording began when `sdc-updater-hub` was first restarted after this arrived
+(the updater loads its code when it starts).
+
 ## Restart, stop, start
 
 ```bash
