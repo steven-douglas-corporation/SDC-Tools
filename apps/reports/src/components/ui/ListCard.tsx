@@ -230,11 +230,30 @@ export function ListCard<T>({
         </Fragment>
       );
     }
+    // A clickable row is a div acting as a button, not a <button> (2026-12-03): a cell can hold
+    // its own link or button (e.g. a tracking number), which a <button> may not contain. Those
+    // keep their own click; Enter or Space on the focused row opens it.
     return onRowClick ? (
-      <button key={rowKey(row)} type="button" onClick={() => onRowClick(row)} title={rowTitle?.(row)} className={`${rowCls} hover:bg-sdc-blue-light/30`}>
+      <div
+        key={rowKey(row)}
+        data-row
+        role="button"
+        tabIndex={0}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest("a, button, input, select, label")) return;
+          onRowClick(row);
+        }}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+          e.preventDefault();
+          onRowClick(row);
+        }}
+        title={rowTitle?.(row)}
+        className={`${rowCls} cursor-pointer hover:bg-sdc-blue-light/30 focus-visible:bg-sdc-blue-light/30 focus-visible:outline-none`}
+      >
         {cells(row)}
         <Chevron />
-      </button>
+      </div>
     ) : (
       <div key={rowKey(row)} title={rowTitle?.(row)} className={rowCls}>
         {cells(row)}

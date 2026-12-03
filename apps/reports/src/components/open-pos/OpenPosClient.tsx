@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { CARD_SIZES, readCardSize, serverCardSize, subscribeCardSize, writeCardSize } from "@/lib/open-pos-card-size";
-import { OpenPoGroupDetail, STATE_CLS, STATE_LABEL, STATE_TIP } from "@/components/open-pos/OpenPoGroupDetail";
+import { OpenPoGroupDetail } from "@/components/open-pos/OpenPoGroupDetail";
 import { SupplierAvatar } from "@/components/procurement/PoDetailPanel";
 import { ListCard, ListCardGrid, type ListCardColumn, type ListCardGroupBy, type ListCardSort } from "@/components/ui/ListCard";
 import { Segmented } from "@/components/ui/Segmented";
@@ -33,12 +33,10 @@ import { hasInvoiceBalance } from "@/lib/left-to-invoice";
 import {
   addCounts,
   earliestDay,
-  isChargeLine,
   timelineGroupOrder,
   type TimelineGroupSort,
   lastReceived,
   lineCounts,
-  lineState,
   poDates,
   vsRequired,
   type LineCounts,
@@ -455,59 +453,6 @@ type AssemblyHeads = {
   title: (key: string, rows: CardPo[]) => string;
 };
 
-// A PO's parts, opened under its row on a card: one line each, most urgent first. Only the
-// card's job's lines on a project card. Description on hover, to keep each part to one line.
-const STATE_RANK: Record<string, number> = { outstanding: 0, coming: 1, here: 2 };
-function PoParts({ po, today, requiredByLine }: { po: CardPo; today: string; requiredByLine: ReadonlyMap<string, string> }) {
-  const lines = po.row.items
-    .filter((l) => po.jobId == null || l.jobId === po.jobId)
-    .map((l) => ({ l, s: lineState(l, today) }))
-    .sort((a, b) => (STATE_RANK[a.s ?? ""] ?? 3) - (STATE_RANK[b.s ?? ""] ?? 3) || (a.l.expected ?? "9").localeCompare(b.l.expected ?? "9"));
-  if (!lines.length) return <p className="text-label text-sdc-gray-400">No lines on this PO for this job.</p>;
-  return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto_auto_auto_auto] items-center gap-x-2.5 gap-y-1 pl-4 text-label">
-      {lines.map(({ l, s }) => {
-        const required = s && s !== "here" ? (requiredByLine.get(l.lineId) ?? null) : null;
-        const repromised = !!s && s !== "here" && !!l.original && !!l.expected && l.original !== l.expected;
-        return (
-          <Fragment key={l.lineId}>
-            <span className="truncate font-mono font-semibold text-sdc-navy" title={`${l.partNumber ?? "No part number"}${l.description ? `: ${l.description}` : ""}`}>
-              {l.partNumber ?? "–"}
-            </span>
-            <span className="text-right font-mono tabular-nums text-sdc-gray-600" title={l.receivedQty == null ? "No receiving data" : `${Math.min(l.receivedQty, l.quantity)} of ${l.quantity} received`}>
-              {l.quantity <= 0 ? "Credit" : isChargeLine(l) ? "Charge" : `${l.receivedQty == null ? "?" : Math.min(l.receivedQty, l.quantity)}/${l.quantity}`}
-            </span>
-            <span
-              className={`whitespace-nowrap font-mono ${
-                s === "outstanding"
-                  ? "font-semibold text-sdc-red-text"
-                  : s === "coming" && vsRequired(l.expected, required)?.onTime
-                    ? "text-sdc-green-text"
-                    : "text-sdc-gray-600"
-              }`}
-              title={repromised ? TIP.revised(l.original as string) : s === "outstanding" ? "Past its expected date and not all here" : undefined}
-            >
-              {!s ? "–" : s === "here" ? "Here" : l.expected ? fmtDate(l.expected) : "No date"}
-              {repromised && <span className="text-sdc-blue"> ↻</span>}
-            </span>
-            {/* When the BOM needs it; how Expected compares is on hover. */}
-            {s && s !== "here" ? <RequiredCell expected={l.expected} required={required} /> : <span className="text-sdc-gray-400">–</span>}
-            {s ? (
-              <span title={STATE_TIP[s]} className={`rounded-full px-1.5 text-micro font-bold ${STATE_CLS[s]}`}>
-                {STATE_LABEL[s]}
-              </span>
-            ) : (
-              <span className="text-sdc-gray-400" title="A credit, a shipping / fee / tariff charge, or no receiving data">
-                –
-              </span>
-            )}
-          </Fragment>
-        );
-      })}
-    </div>
-  );
-}
-
 // "Order cards by" (Cards) / "Order projects by" (Timeline) orders the cards or groups; the POs
 // inside the cards have their own order ("Order POs by", or a click on a column header).
 // Ties fall back to the selected tile's amount, biggest first.
@@ -647,16 +592,12 @@ function OpenPoCard({
   amountInHeader,
   listHeight,
   readiness,
-  today,
   requiredState,
-  requiredByLine,
   tracking,
   onOpenCard,
 }: {
   /** Tracking numbers by PO number, from Total ETO, for the Tracking column. */
   tracking: { state: RequiredState; byPo: ReadonlyMap<string, PoTrackingNumbers> };
-  /** BOM required dates by line, for the parts shown when a PO row is opened. */
-  requiredByLine: ReadonlyMap<string, string>;
   title: ReactNode;
   titleTip: string;
   /** What comes before "x/y items received", e.g. "8 POs" or "3 POs · 2 jobs". */
@@ -664,7 +605,6 @@ function OpenPoCard({
   avatar?: ReactNode;
   /** The selected tile; its `metric` is the money the subtitle shows. */
   metric: (typeof TILES)[number] | typeof HERE_TILE;
-  today: string;
   requiredState: RequiredState;
   /** A click anywhere on the card (not a row): the card's details, every PO line by line. */
   onOpenCard: () => void;
@@ -722,19 +662,12 @@ function OpenPoCard({
       // instead of all of it opening a gap after the PO number.
       width: "auto",
       sortValue: ({ row }) => row.poNumber,
-      // The PO number opens the PO panel; the rest of the row opens its parts in place.
+      // The whole row opens the PO panel (2026-12-03, by request: no more parts unfolding in
+      // the card; the panel shows the PO's lines and what they do for the build).
       render: ({ row }) => (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenPo(row);
-          }}
-          className="block max-w-full truncate font-mono text-note font-semibold text-sdc-blue underline decoration-dotted underline-offset-2 hover:text-sdc-navy"
-          title={`${poTip(row)}. Click to open the PO`}
-        >
+        <span className="block max-w-full truncate font-mono text-note font-semibold text-sdc-blue" title={poTip(row)}>
           {row.poNumber}
-        </button>
+        </span>
       ),
     },
     ...(supplierColumn
@@ -898,10 +831,8 @@ function OpenPoCard({
       rows={listed}
       // A PO under two assemblies is two rows: keyed by both, so each opens on its own.
       rowKey={({ row, assembly }) => (assembly == null ? row.poNumber : `${row.poNumber}\u0000${assembly}`)}
-      expand={{
-        render: (po) => <PoParts po={po} today={today} requiredByLine={requiredByLine} />,
-        title: (_, open) => (open ? "Click to hide the parts" : "Click to show this PO's parts. The PO number opens the full PO"),
-      }}
+      onRowClick={(po) => onOpenPo(po.row)}
+      rowTitle={({ row }) => `Open PO ${row.poNumber}: its lines, and what they do for the build`}
       sort={poSort}
       onSort={onPoSort}
       groupBy={byAssembly ? { key: (c) => c.assembly ?? "", label: byAssembly.label, title: byAssembly.title, sub: bySupplier ? supplierGroups : undefined } : bySupplier ? supplierGroups : undefined}
@@ -1751,9 +1682,7 @@ export function OpenPosClient({
             onOpenPo={(r) => openRow(r, p.jobId)}
             poSort={poSort}
             onPoSort={onPoSort}
-            today={data.asOf}
             requiredState={required.state}
-            requiredByLine={required.byLine}
             tracking={tracking}
             onOpenCard={() => setOpenCard({ kind: "projects", key: p.jobId })}
           />
@@ -1775,9 +1704,7 @@ export function OpenPosClient({
             onOpenPo={openRow}
             poSort={poSort}
             onPoSort={onPoSort}
-            today={data.asOf}
             requiredState={required.state}
-            requiredByLine={required.byLine}
             tracking={tracking}
             onOpenCard={() => setOpenCard({ kind: "suppliers", key: s.name })}
           />
