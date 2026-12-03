@@ -224,7 +224,7 @@ test("expected: before today, in n days, later, not dated yet, by the next part 
   assert.equal(of("HERE"), null);
 });
 
-test("expected options: before today, in [n] days, later, not dated yet", () => {
+test("expected options: before today, within and after the next n days, not dated yet", () => {
   const o = expectedOptions(TODAY, 7);
   assert.deepEqual(
     o.map((x) => x.id),
@@ -232,11 +232,11 @@ test("expected options: before today, in [n] days, later, not dated yet", () => 
   );
   assert.deepEqual(
     o.map((x) => x.label),
-    ["Before today", "In 7 days", "Later", "Not dated yet"],
+    ["Before today", "Within", "After", "Not dated yet"],
   );
   assert.match(o[1].tip, /Nov 6–Nov 13/);
-  assert.equal(o[2].tip, "Next part expected after Nov 13");
-  assert.equal(expectedOptions(TODAY, 1)[1].label, "In 1 day");
+  assert.equal(o[2].tip, "Next part expected after the next 7 days: after Nov 13");
+  assert.match(expectedOptions(TODAY, 1)[1].tip, /the next 1 day:/);
 });
 
 test("tracking: only POs Total ETO has a tracking number for", () => {

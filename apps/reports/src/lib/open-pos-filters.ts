@@ -132,13 +132,17 @@ export const expectedWithin = (r: OpenPoRow, today: string, days: number, jobId?
 /** The days "Expected in n days" covers, for hover text: "Dec 3–Dec 10". */
 export const soonRange = (today: string, days: number) => `${monthDay(today)}–${monthDay(addDays(today, days))}`;
 
-/** Advanced's Expected options, in order, for `today` and n. "soon" carries the typed n. */
+/**
+ * Advanced's Expected options, in order, for `today` and n. "soon" and "later" sit together
+ * under one heading that carries n and the dates (2026-12-03, by request): Within and After.
+ */
 export function expectedOptions(today: string, days: number): { id: ExpectedBand; label: string; tip: string }[] {
   const dayWord = days === 1 ? "day" : "days";
+  const end = monthDay(addDays(today, days));
   return [
     { id: "before", label: "Before today", tip: "Next part expected before today: late and still not here" },
-    { id: "soon", label: `In ${days} ${dayWord}`, tip: `Next part expected from today through ${days} ${dayWord} from now (${soonRange(today, days)}). Type the number of days in the box` },
-    { id: "later", label: "Later", tip: `Next part expected after ${monthDay(addDays(today, days))}` },
+    { id: "soon", label: "Within", tip: `Next part expected within the next ${days} ${dayWord}: today through ${end} (${soonRange(today, days)})` },
+    { id: "later", label: "After", tip: `Next part expected after the next ${days} ${dayWord}: after ${end}` },
     { id: "none", label: "Not dated yet", tip: "Parts still to come, with no expected date in Total ETO" },
   ];
 }

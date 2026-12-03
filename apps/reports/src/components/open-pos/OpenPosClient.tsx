@@ -944,7 +944,7 @@ type DaysInput = { before: string; after: string; value: number; onChange: (n: n
 
 // The typed n. What's typed shows as typed; a whole number from 1 to `max` applies at once,
 // anything else goes back to the last good one on leaving the box. The arrow keys step it.
-function DaysField({ days, onFocus }: { days: DaysInput; onFocus: () => void }) {
+function DaysField({ days, onFocus }: { days: DaysInput; onFocus?: () => void }) {
   const [draft, setDraft] = useState(String(days.value));
   return (
     <input
@@ -980,8 +980,7 @@ function CheckList({
   countOf = "with the other ticks",
 }: {
   label: string;
-  /** `days`: a number typed in the box itself ("In [7] days"), as OptionList's; typing in it ticks it. */
-  options: { id: string; label: string; count: number | undefined; tip: string; days?: DaysInput }[];
+  options: { id: string; label: string; count: number | undefined; tip: string }[];
   selected: ReadonlySet<string>;
   onToggle: (id: string) => void;
   countOf?: string;
@@ -995,28 +994,6 @@ function CheckList({
           on ? "border-sdc-navy bg-sdc-blue-light/50 font-semibold text-sdc-navy" : "border-transparent text-sdc-gray-600 hover:border-sdc-border hover:bg-white"
         }`;
         const count = <span className={`shrink-0 tabular-nums ${o.count ? "" : "text-sdc-gray-400"}`}>{o.count ?? 0}</span>;
-        // A box with a number in it: a button can't hold an input, so the row is a box and the
-        // button stretches over it (after:inset-0) with the input above, as in OptionList.
-        if (o.days)
-          return (
-            <div key={o.id} title={title} className={`relative ${cls}`}>
-              <button
-                type="button"
-                aria-pressed={on}
-                aria-label={`${o.days.before} ${o.days.value} ${o.days.after}`}
-                onClick={() => onToggle(o.id)}
-                className="w-3 shrink-0 text-left after:absolute after:inset-0 after:rounded-md after:content-['']"
-              >
-                <span aria-hidden>{on ? "☑" : "☐"}</span>
-              </button>
-              <span className="flex min-w-0 flex-1 items-baseline gap-1">
-                <span className="shrink-0">{o.days.before}</span>
-                <DaysField days={o.days} onFocus={() => !on && onToggle(o.id)} />
-                <span className="shrink-0">{o.days.after}</span>
-              </span>
-              {count}
-            </div>
-          );
         return (
           <button key={o.id} type="button" aria-pressed={on} onClick={() => onToggle(o.id)} title={title} className={cls}>
             <span aria-hidden className="w-3 shrink-0">
@@ -2075,21 +2052,41 @@ export function OpenPosClient({
               </SideGroup>
               <SideGroup
                 title="Expected"
-                tip="When the PO's next part to arrive is expected (the date in the Expected column): before today, in the number of days typed (the same number as Basic's Expected in n days), later, or not dated yet"
+                tip="When the PO's next part to arrive is expected (the date in the Expected column): before today, within or after the next number of days typed (the same number as Basic's Expected in n days), or not dated yet"
               >
-                <CheckList
-                  label="Expected"
-                  options={expectedOpts.map((o) => ({
-                    ...o,
-                    count: advCount.expected[o.id],
-                    days:
-                      o.id === "soon"
-                        ? { before: "In", after: soonDays === 1 ? "day" : "days", value: soonDays, onChange: (n: number) => setSoonDays(clampSoonDays(n)), max: SOON_DAYS_MAX, label: "Days ahead" }
-                        : undefined,
-                  }))}
-                  selected={adv.expected}
-                  onToggle={(id) => toggleAdv("expected", id)}
-                />
+                {(() => {
+                  // Within and After belong together (2026-12-03, by request): one heading with n
+                  // and the dates, the two boxes indented under it, between Before today and Not
+                  // dated yet.
+                  const box = (ids: string[]) => (
+                    <CheckList
+                      label="Expected"
+                      options={expectedOpts.filter((o) => ids.includes(o.id)).map((o) => ({ ...o, count: advCount.expected[o.id] }))}
+                      selected={adv.expected}
+                      onToggle={(id) => toggleAdv("expected", id)}
+                    />
+                  );
+                  return (
+                    <>
+                      {box(["before"])}
+                      <div className="flex flex-col gap-0.5">
+                        <div
+                          className="flex items-baseline gap-1 px-2 pt-1 text-xs text-sdc-gray-600"
+                          title="Within and After split the parts still to come at this many days from today. The same number as Basic's Expected in n days: change it in either"
+                        >
+                          <span className="shrink-0">Next</span>
+                          <DaysField
+                            days={{ before: "Next", after: "days", value: soonDays, onChange: (n: number) => setSoonDays(clampSoonDays(n)), max: SOON_DAYS_MAX, label: "Days ahead" }}
+                          />
+                          <span className="shrink-0">{soonDays === 1 ? "day" : "days"}</span>
+                          <span className="min-w-0 truncate text-sdc-gray-400">· {soonRange(data.asOf, soonDays)}</span>
+                        </div>
+                        <div className="ml-3 border-l border-sdc-border pl-1">{box(["soon", "later"])}</div>
+                      </div>
+                      {box(["none"])}
+                    </>
+                  );
+                })()}
               </SideGroup>
               <SideGroup title="Tracking" tip="Tracking numbers buyers type on the PO in Total ETO, or in the Scheduler's Vendor POs when Total ETO has none. The Tracking column shows them">
                 {tracking.state === "ok" ? (
