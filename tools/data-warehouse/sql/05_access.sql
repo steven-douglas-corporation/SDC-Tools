@@ -1,6 +1,6 @@
 -- DataWarehouse (PostgreSQL): logins for the apps that read the warehouse.
 --
--- Run after 04_facts.sql as an admin (postgres or jculp). Safe to re-run: the
+-- Run after 08_catalog.sql as an admin (postgres or jculp). Safe to re-run: the
 -- role is only created when missing, and grants are re-applied. Passwords are
 -- not set here (no secrets in the repo): set one with
 --   ALTER ROLE reports_app PASSWORD '...';
@@ -17,11 +17,11 @@ $$;
 
 GRANT CONNECT ON DATABASE "DataWarehouse" TO reports_app;
 
-GRANT USAGE ON SCHEMA "Integration", "RawPaylocity", "Paylocity", "Dimension", "Fact" TO reports_app;
-GRANT SELECT ON ALL TABLES IN SCHEMA "Integration", "RawPaylocity", "Paylocity", "Dimension", "Fact" TO reports_app;
+GRANT USAGE ON SCHEMA integration, raw_paylocity, paylocity, dimension, fact, catalog TO reports_app;
+GRANT SELECT ON ALL TABLES IN SCHEMA integration, raw_paylocity, paylocity, dimension, fact, catalog TO reports_app;
 
 -- Tables and views dw_loader creates later are readable too, without re-running this.
-ALTER DEFAULT PRIVILEGES FOR ROLE dw_loader IN SCHEMA "Integration", "RawPaylocity", "Paylocity", "Dimension", "Fact"
+ALTER DEFAULT PRIVILEGES FOR ROLE dw_loader IN SCHEMA integration, raw_paylocity, paylocity, dimension, fact, catalog
     GRANT SELECT ON TABLES TO reports_app;
 
 -- reports_dev: a developer laptop running the reports app against the warehouse. Read-only.

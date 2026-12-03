@@ -4,7 +4,7 @@ import { warehouseSnapshot } from "@/lib/data-warehouse";
 import { prisma } from "@/lib/prisma";
 import { formatEastern, type WarehouseJobHealth, type WarehouseLoadCheck } from "@/lib/warehouse-load-check";
 
-// ── Reading "Integration"."JobHealth" and telling people (2026-11-13) ────────
+// ── Reading integration.job_health and telling people (2026-11-13) ────────
 //
 // The view (tools/data-warehouse/sql/07_monitoring.sql) decides per job whether a
 // run is missing; lib/warehouse-load-check.ts turns that into sentences. This file
@@ -26,12 +26,13 @@ export async function readWarehouseJobHealth(): Promise<WarehouseJobHealth[]> {
   };
   const rows = await warehouseSnapshot((q) =>
     q<Row>(
-      `SELECT "JobName", "Description", "DueBy"::text AS "DueBy", "DueSince",
-              to_char("ExpectedDataThrough", 'YYYY-MM-DD') AS "ExpectedDataThrough",
-              "LastRunAt", "LastRunStatus", "LastRunError", "LastSucceededAt",
-              "IsOverdue", "TodayIsBusinessDay"
-         FROM "Integration"."JobHealth"
-        ORDER BY "JobName"`,
+      `SELECT job_name AS "JobName", description AS "Description", due_by::text AS "DueBy", due_since AS "DueSince",
+              to_char(expected_data_through, 'YYYY-MM-DD') AS "ExpectedDataThrough",
+              last_run_at AS "LastRunAt", last_run_status AS "LastRunStatus", last_run_error AS "LastRunError",
+              last_succeeded_at AS "LastSucceededAt", is_overdue AS "IsOverdue",
+              today_is_business_day AS "TodayIsBusinessDay"
+         FROM integration.job_health
+        ORDER BY job_name`,
     ),
   );
   return rows.map((r) => ({

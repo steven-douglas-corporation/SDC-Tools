@@ -5,7 +5,7 @@
 // several at once, commas or line breaks between them, a carrier word in front ("DHL …"), a
 // UPS number written with spaces ("1Z 999 AA1 …"), the same number twice. This picks the
 // numbers out. The rules are the ones planned for the data warehouse's tracking parser
-// ("Integration"."TrackingTokens", not built yet), so the two will read a field the same way:
+// (integration.tracking_tokens, not built yet), so the two will read a field the same way:
 //
 //   1. Upper case; "FED EX" becomes "FEDEX".
 //   2. Split into runs on anything not a letter, digit, space or hyphen (commas, semicolons,

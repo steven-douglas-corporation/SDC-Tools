@@ -35,7 +35,7 @@ flowchart TD
 Every Paylocity step reads the DataWarehouse, and the warehouse holds only what its own
 load (`tools/data-warehouse/ingest/paylocity_ingest.py`) has copied from the SFTP server. That
 load is a scheduled task with its own schedule: hourly at :30 since 2026-11-16 (daily at
-5:30am before that), per `"Integration"."Batch"`.
+5:30am before that), per `integration.batch`.
 
 A refresh somebody asked for (the Refresh Data button, or `POST /api/integration/refresh`)
 starts that same task first and waits for it, then runs the sources below, so it reads what is

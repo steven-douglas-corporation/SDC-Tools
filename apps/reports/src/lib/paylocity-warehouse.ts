@@ -10,8 +10,8 @@ import { warehouseSnapshot } from "@/lib/data-warehouse";
 // broken-export guards. Only where the grid comes from has changed — see
 // data-warehouse.ts for why.
 
-export const WAREHOUSE_ROSTER_LABEL = 'DataWarehouse "Dimension"."Employee" (current rows)';
-export const WAREHOUSE_FAMILIES_LABEL = 'DataWarehouse "Paylocity"."PositionFamily"';
+export const WAREHOUSE_ROSTER_LABEL = 'DataWarehouse dimension.employee (current rows)';
+export const WAREHOUSE_FAMILIES_LABEL = 'DataWarehouse paylocity.position_family';
 
 export type WarehouseEmployee = {
   employeeId: string;
@@ -49,12 +49,12 @@ export function rosterGrid(employees: WarehouseEmployee[]): unknown[][] {
 export async function readRosterGridFromWarehouse(): Promise<unknown[][]> {
   const employees = await warehouseSnapshot((q) =>
     q<WarehouseEmployee>(
-      `SELECT "EmployeeId" AS "employeeId", "FirstName" AS "firstName", "LastName" AS "lastName",
-              "JobTitle" AS "jobTitle", "SupervisorEmployeeId" AS "supervisorEmployeeId", "IsActive" AS "isActive",
-              "PositionCode" AS "positionCode", "PositionJobTitle" AS "positionJobTitle"
-       FROM "Dimension"."Employee"
-       WHERE "IsCurrent" AND NOT "IsDeleted" AND "EmployeeKey" > 0
-       ORDER BY "EmployeeId"`,
+      `SELECT employee_id AS "employeeId", first_name AS "firstName", last_name AS "lastName",
+              job_title AS "jobTitle", supervisor_employee_id AS "supervisorEmployeeId", is_active AS "isActive",
+              position_code AS "positionCode", position_job_title AS "positionJobTitle"
+       FROM dimension.employee
+       WHERE is_current AND NOT is_deleted AND employee_key > 0
+       ORDER BY employee_id`,
     ),
   );
   return rosterGrid(employees);
@@ -80,10 +80,10 @@ export function positionFamilyGrid(rows: WarehousePositionFamily[]): unknown[][]
 export async function readPositionFamilyGridFromWarehouse(): Promise<unknown[][]> {
   const rows = await warehouseSnapshot((q) =>
     q<WarehousePositionFamily>(
-      `SELECT "FamilyCode" AS "familyCode", "FamilyName" AS "familyName", "PositionCode" AS "positionCode",
-              "Title" AS "title", "TotalHeadcount" AS "totalHeadcount"
-       FROM "Paylocity"."PositionFamily"
-       ORDER BY "PositionCode", "FamilyCode"`,
+      `SELECT family_code AS "familyCode", family_name AS "familyName", position_code AS "positionCode",
+              title AS "title", total_headcount AS "totalHeadcount"
+       FROM paylocity.position_family
+       ORDER BY position_code, family_code`,
     ),
   );
   return positionFamilyGrid(rows);

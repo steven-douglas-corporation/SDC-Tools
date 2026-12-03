@@ -4,7 +4,7 @@
 -- created when missing, and memberships are re-applied. To add someone, add a
 -- line to the people list below and re-run.
 --
--- How sign-in works (server config, not in this file; see README "Access"):
+-- How sign-in works (server config, not in this file; see README access):
 --   pg_hba.conf   members of windows_users connecting from 10.0.0.0/24 use SSPI
 --                 (Windows login), so they have no Postgres password.
 --   pg_ident.conf maps STEVENDOUGLAS\jdoe (reported as jdoe@STEVENDOUGLAS) to
