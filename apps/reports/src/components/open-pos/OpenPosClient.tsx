@@ -19,17 +19,14 @@ import { hasInvoiceBalance } from "@/lib/left-to-invoice";
 import {
   addCounts,
   earliestDay,
-  addDays,
   isChargeLine,
   timelineGroupOrder,
   type TimelineGroupSort,
   lastReceived,
   lineCounts,
   lineState,
-  mondayOf,
   poDates,
   vsRequired,
-  weekRange,
   type LineCounts,
   type PoDates,
   type OpenPoMoney,
@@ -45,10 +42,14 @@ import {
   advCounts,
   advMatch,
   arrivesAfterRequired,
+  clampSoonDays,
   datesArriveAfter,
-  matchesOption,
+  expectedWithin,
   NO_ADV_FILTERS,
   shareMeetsPick,
+  SOON_DAYS_DEFAULT,
+  SOON_DAYS_MAX,
+  soonRange,
   weekOptions,
   type AdvCategory,
   type AdvContext,
@@ -72,7 +73,7 @@ import type { PoTrackingNumbers } from "@/lib/tracking-numbers";
 
 /** The money measures a tile can be about (keys of OpenPoMoney). `received` is the Here list's. */
 type MetricId = "late" | "notReceived" | "invoicedNotReceived" | "receivedNotInvoiced" | "leftToInvoice" | "received";
-type TileId = "all" | "after" | "thisWeek" | "nextWeek" | "tracking" | MetricId;
+type TileId = "all" | "after" | "soon" | MetricId;
 // Four separate choices, each with its own control, so no button does two jobs:
 //   Show     WHAT the page is about: what is still open, or what is here (received).
 //   Filter   WHICH POs: the tiles (one at a time), Deliveries (coming / outstanding)
@@ -116,12 +117,25 @@ const TILES: { id: TileId; metric: MetricId; label: string; short: string; hint:
   { id: "notReceived", metric: "notReceived", label: "Not yet received", short: "Not yet received", hint: "Ordered quantity not yet received, at PO price" },
   // The Timeline's own (TIMELINE_PICKS); its amount is the value still to arrive.
   { id: "after", metric: "notReceived", label: "Arrives after it's required", short: "Not yet received", hint: "The next part to arrive is expected after the BOM's required date for it" },
-  // Basic's quick picks for what is about to arrive (2026-12-02, by request), the same tests as
-  // Advanced's Expected week (this week / next week) and Tracking boxes. Amount: value still to arrive.
-  { id: "thisWeek", metric: "notReceived", label: "Expected this week", short: "Not yet received", hint: "The next part to arrive is expected this week, Monday to Sunday" },
-  { id: "nextWeek", metric: "notReceived", label: "Expected next week", short: "Not yet received", hint: "The next part to arrive is expected next week, Monday to Sunday" },
-  { id: "tracking", metric: "notReceived", label: "Has tracking", short: "Not yet received", hint: "A tracking number is typed on the PO in Total ETO, or in the Scheduler's Vendor POs" },
+  // Basic's pick for what is about to arrive (2026-12-03, by request: one "Expected in n days",
+  // n typed beside it, in place of Expected this week / next week). Its label and hint carry n:
+  // see soonTile. Amount: value still to arrive. (Has tracking left the list the same day: it
+  // is a box that narrows any pick, BASIC_TRACKING_TIP.)
+  { id: "soon", metric: "notReceived", label: "Expected soon", short: "Not yet received", hint: "The next part to arrive is expected soon" },
 ];
+
+/** A tile with "Expected in n days" worded for the n picked, from `today`. Other tiles as they are. */
+function soonTile<T extends { id: TileId; label: string; hint: string }>(t: T, days: number, today: string): T {
+  if (t.id !== "soon") return t;
+  return {
+    ...t,
+    label: `Expected in ${days} ${days === 1 ? "day" : "days"}`,
+    hint: `The next part to arrive is expected from today through ${days} ${days === 1 ? "day" : "days"} from now (${soonRange(today, days)}). Late and not dated yet aren't in it`,
+  };
+}
+
+const BASIC_TRACKING_TIP =
+  "Only POs with a tracking number, on top of the pick below: typed on the PO in Total ETO, or in the Scheduler's Vendor POs when Total ETO has none";
 
 /** Show: Here. Not a tile: it stands in for one, so the cards and the status line read the same way. */
 const HERE_TILE = { id: "received" as TileId, metric: "received" as MetricId, label: "Here", short: "Received", hint: "POs with parts that have arrived, open or closed" };
@@ -135,26 +149,22 @@ const DEFAULT_TILE: TileId = "notReceived";
 const TIMELINE_PICKS: TileId[] = ["after", "late", "notReceived"];
 const DEFAULT_TIMELINE_TILE: TileId = "after";
 
-// `ctx`: Advanced's context (today, the BOM's required dates, which POs have tracking).
-const inTile = (r: OpenPoRow, id: TileId, ctx: AdvContext) =>
+// `ctx`: Advanced's context (today, the BOM's required dates). `soonDays`: the n of Expected in n days.
+const inTile = (r: OpenPoRow, id: TileId, ctx: AdvContext, soonDays: number) =>
   id === "all"
     ? true
     : id === "after"
       ? arrivesAfterRequired(r, ctx.requiredByLine)
-      : id === "thisWeek"
-        ? matchesOption(r, "week", mondayOf(ctx.today), ctx)
-        : id === "nextWeek"
-          ? matchesOption(r, "week", addDays(mondayOf(ctx.today), 7), ctx)
-          : id === "tracking"
-            ? matchesOption(r, "tracking", "has", ctx)
-            : id === "leftToInvoice"
-              ? hasInvoiceBalance(r.leftToInvoice)
-              : r.money[id] > 0;
+      : id === "soon"
+        ? expectedWithin(r, ctx.today, soonDays)
+        : id === "leftToInvoice"
+          ? hasInvoiceBalance(r.leftToInvoice)
+          : r.money[id] > 0;
 // The jobs a PO is listed under on Project cards: under a Basic pick, only those whose own
 // lines meet it (shareMeetsPick), so a job whose share has all arrived isn't pulled in by
 // another job's late lines. `pick` null (Here, Advanced): every job the PO charges.
-const jobsFor = (r: OpenPoRow, pick: TileId | null, today: string, requiredByLine: ReadonlyMap<string, string>) =>
-  pick == null ? r.jobIds : r.jobIds.filter((j) => shareMeetsPick(r, j, pick, today, requiredByLine));
+const jobsFor = (r: OpenPoRow, pick: TileId | null, today: string, requiredByLine: ReadonlyMap<string, string>, soonDays: number) =>
+  pick == null ? r.jobIds : r.jobIds.filter((j) => shareMeetsPick(r, j, pick, today, requiredByLine, soonDays));
 // The pick a job's share must meet (jobsFor): the Basic pick while showing what's open.
 const sharePickOf = (mode: Mode, filterMode: FilterMode, basicTile: TileId | "here"): TileId | null =>
   mode === "open" && filterMode === "basic" && basicTile !== "here" ? basicTile : null;
@@ -849,12 +859,36 @@ function OptionList<T extends string>({
   label: string;
   value: T;
   onChange: (v: T) => void;
-  options: { value: T; label: ReactNode; detail?: ReactNode; tone?: "danger"; title?: string }[];
+  options: { value: T; label: ReactNode; detail?: ReactNode; tone?: "danger"; title?: string; days?: DaysInput }[];
 }) {
   return (
     <div role="group" aria-label={label} className="flex flex-col gap-0.5">
       {options.map((o) => {
         const on = o.value === value;
+        const cls = `flex items-baseline justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs motion-interactive ${
+          on ? "border-sdc-navy bg-sdc-blue-light/50 font-semibold text-sdc-navy" : "border-transparent text-sdc-gray-600 hover:border-sdc-border hover:bg-white"
+        }`;
+        // A pick with a number typed in it (Expected in [n] days): a button can't hold an input,
+        // so the row is a box and the button stretches over it (after:inset-0) with the input
+        // above. Typing in the box picks it too.
+        if (o.days)
+          return (
+            <div key={o.value} title={o.title} className={`relative ${cls}`}>
+              <span className="flex min-w-0 items-baseline gap-1">
+                <button
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => onChange(o.value)}
+                  className="shrink-0 text-left after:absolute after:inset-0 after:rounded-md after:content-['']"
+                >
+                  {o.days.before}
+                </button>
+                <DaysField days={o.days} onFocus={() => onChange(o.value)} />
+                <span className="shrink-0">{o.days.after}</span>
+              </span>
+              {o.detail != null && <span className="shrink-0 tabular-nums">{o.detail}</span>}
+            </div>
+          );
         return (
           <button
             key={o.value}
@@ -862,9 +896,7 @@ function OptionList<T extends string>({
             aria-pressed={on}
             onClick={() => onChange(o.value)}
             title={o.title}
-            className={`flex items-baseline justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs motion-interactive ${
-              on ? "border-sdc-navy bg-sdc-blue-light/50 font-semibold text-sdc-navy" : "border-transparent text-sdc-gray-600 hover:border-sdc-border hover:bg-white"
-            }`}
+            className={cls}
           >
             <span className="min-w-0 truncate">{o.label}</span>
             {o.detail != null && <span className={`shrink-0 tabular-nums ${o.tone === "danger" ? "font-semibold text-red-700" : ""}`}>{o.detail}</span>}
@@ -875,17 +907,51 @@ function OptionList<T extends string>({
   );
 }
 
+/** The number typed in an OptionList pick: "Expected in [7] days". */
+type DaysInput = { before: string; after: string; value: number; onChange: (n: number) => void; max: number; label: string };
+
+// The typed n. What's typed shows as typed; a whole number from 1 to `max` applies at once,
+// anything else goes back to the last good one on leaving the box. The arrow keys step it.
+function DaysField({ days, onFocus }: { days: DaysInput; onFocus: () => void }) {
+  const [draft, setDraft] = useState(String(days.value));
+  return (
+    <input
+      type="number"
+      inputMode="numeric"
+      min={1}
+      max={days.max}
+      step={1}
+      aria-label={days.label}
+      value={draft}
+      onFocus={onFocus}
+      onChange={(e) => {
+        setDraft(e.target.value);
+        const n = Number(e.target.value);
+        if (e.target.value.trim() !== "" && Number.isInteger(n) && n >= 1 && n <= days.max) days.onChange(n);
+      }}
+      onBlur={() => setDraft(String(days.value))}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+      }}
+      className="relative z-10 w-9 rounded border border-sdc-border bg-white px-1 py-0 text-center text-xs font-semibold tabular-nums text-sdc-navy [appearance:textfield] focus:border-sdc-navy focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+    />
+  );
+}
+
 // Advanced's checkboxes: any number ticked, each with the POs it would leave and hover text.
+// (Basic's Has tracking box too, where a count is "with the pick below": `countOf`.)
 function CheckList({
   label,
   options,
   selected,
   onToggle,
+  countOf = "with the other ticks",
 }: {
   label: string;
   options: { id: string; label: string; count: number | undefined; tip: string }[];
   selected: ReadonlySet<string>;
   onToggle: (id: string) => void;
+  countOf?: string;
 }) {
   return (
     <div role="group" aria-label={label} className="flex flex-col gap-0.5">
@@ -897,7 +963,7 @@ function CheckList({
             type="button"
             aria-pressed={on}
             onClick={() => onToggle(o.id)}
-            title={`${o.tip}. ${o.count ?? 0} ${o.count === 1 ? "PO" : "POs"} with the other ticks. Click to ${on ? "untick" : "tick"}`}
+            title={`${o.tip}. ${o.count ?? 0} ${o.count === 1 ? "PO" : "POs"} ${countOf}. Click to ${on ? "untick" : "tick"}`}
             className={`flex items-baseline gap-2 rounded-md border px-2 py-1 text-left text-xs motion-interactive ${
               on ? "border-sdc-navy bg-sdc-blue-light/50 font-semibold text-sdc-navy" : "border-transparent text-sdc-gray-600 hover:border-sdc-border hover:bg-white"
             }`}
@@ -931,6 +997,10 @@ export function OpenPosClient({
   const [tile, setTile] = useState<TileId | "here">(DEFAULT_TILE);
   // The Timeline's own Basic pick (TIMELINE_PICKS).
   const [timelineTile, setTimelineTile] = useState<TileId>(DEFAULT_TIMELINE_TILE);
+  // Basic's n of "Expected in n days" (kept by Clear filters: it's how far ahead, not a filter
+  // on its own), and its Has tracking box, on top of either list's pick (2026-12-03).
+  const [soonDays, setSoonDays] = useState(SOON_DAYS_DEFAULT);
+  const [trackedOnly, setTrackedOnly] = useState(false);
   const [filterMode, setFilterMode] = useState<FilterMode>("basic");
   const [adv, setAdv] = useState<AdvFilters>(NO_ADV_FILTERS);
   const [view, setViewState] = useState<View>(initial?.view ?? "cards");
@@ -1071,7 +1141,7 @@ export function OpenPosClient({
   const sideHeight = useFillHeight(sideRef, shownView === "timeline", true);
   const sideCap = shownView !== "timeline" ? "calc(var(--app-vh) - 2rem)" : sideHeight ? `${sideHeight}px` : "none";
   // Advanced has no Money pick: the cards show All open's amount (left to invoice).
-  const cur = mode === "here" ? HERE_TILE : filterMode === "advanced" ? TILES[0] : (TILES.find((t) => t.id === basicTile) ?? TILES[0]);
+  const cur = mode === "here" ? HERE_TILE : filterMode === "advanced" ? TILES[0] : soonTile(TILES.find((t) => t.id === basicTile) ?? TILES[0], soonDays, data.asOf);
   const metric = cur.metric;
   // Every loaded job, not only those with open POs: a closed PO can be on a job with nothing open.
   const jobName = useMemo(() => new Map(data.allJobs.map((j) => [j.jobId, j.jobName])), [data.allJobs]);
@@ -1115,28 +1185,35 @@ export function OpenPosClient({
     [data.rows, searchIn, query, adv, advCtx, weekOpts, statusOptions],
   );
 
+  // Basic's Has tracking box narrows the open POs under either list's pick. Here isn't read for
+  // tracking (open POs only), so it doesn't apply there.
+  const trackFilter = filterMode === "basic" && mode === "open" && trackedOnly;
   const shown = useMemo(
     () =>
       searchRows(
         mode === "here"
           ? data.here
           : filterMode === "basic"
-            ? data.rows.filter((r) => inTile(r, basicTile as TileId, advCtx))
+            ? data.rows.filter((r) => inTile(r, basicTile as TileId, advCtx, soonDays) && (!trackFilter || trackedPos.has(r.poNumber)))
             : data.rows.filter((r) => advMatch(r, adv, advCtx)),
         searchIn,
         query,
       ),
-    [mode, data.rows, data.here, filterMode, basicTile, adv, advCtx, searchIn, query],
+    [mode, data.rows, data.here, filterMode, basicTile, adv, advCtx, soonDays, trackFilter, trackedPos, searchIn, query],
   );
 
+  // Each pick's POs, value and jobs, with the Has tracking box applied when it's ticked, so a
+  // count is what picking it lists. `tracked`: how many of the pick's POs have tracking, for the box.
   const tiles = useMemo(
     () =>
       TILES.map((t) => {
-        const rows = data.rows.filter((r) => inTile(r, t.id, advCtx));
-        const jobs = new Set(rows.flatMap((r) => jobsFor(r, t.id, data.asOf, required.byLine))).size;
-        return { ...t, value: sumMoney(rows.map((r) => r.money), t.metric), pos: rows.length, jobs };
+        const all = data.rows.filter((r) => inTile(r, t.id, advCtx, soonDays));
+        const withTracking = all.filter((r) => trackedPos.has(r.poNumber));
+        const rows = trackedOnly ? withTracking : all;
+        const jobs = new Set(rows.flatMap((r) => jobsFor(r, t.id, data.asOf, required.byLine, soonDays))).size;
+        return { ...soonTile(t, soonDays, data.asOf), value: sumMoney(rows.map((r) => r.money), t.metric), pos: rows.length, jobs, tracked: withTracking.length };
       }),
-    [data.rows, data.asOf, required.byLine, advCtx],
+    [data.rows, data.asOf, required.byLine, advCtx, soonDays, trackedOnly, trackedPos],
   );
   // The timeline drawing only the rows that arrive after they're required (its Basic pick):
   // on a project row a split PO is dated by that job's lines, so not every row of a listed PO is.
@@ -1145,8 +1222,8 @@ export function OpenPosClient({
   // The jobs each shown PO goes under on the project cards (jobsFor), and how many there are.
   const sharePick = sharePickOf(mode, filterMode, basicTile);
   const shownShares = useMemo(
-    () => shown.map((row) => ({ row, jobs: new Set(jobsFor(row, sharePick, data.asOf, required.byLine)) })),
-    [shown, sharePick, data.asOf, required.byLine],
+    () => shown.map((row) => ({ row, jobs: new Set(jobsFor(row, sharePick, data.asOf, required.byLine, soonDays)) })),
+    [shown, sharePick, data.asOf, required.byLine, soonDays],
   );
   const shownJobs = new Set(shownShares.flatMap((x) => [...x.jobs])).size;
 
@@ -1269,7 +1346,7 @@ export function OpenPosClient({
     : focusMissing && widened?.seq === focus.seq
       ? `${focusName} has nothing still to arrive among the POs shown.`
       : widened?.seq === focus.seq && widened.from !== "notReceived" && filterMode === "basic" && timelineTile === "notReceived"
-        ? `${focusName} has no POs that ${widened.from === "late" ? "are late" : "arrive after they're required"}, so this shows every PO still to arrive.`
+        ? `${focusName} has no POs${trackFilter ? " with tracking" : ""} that ${widened.from === "late" ? "are late" : "arrive after they're required"}, so this shows every PO still to arrive${trackFilter ? " with tracking" : ""}.`
         : undefined;
   // "See on timeline" (a card's drawer, a PO's panel): close it, switch, and land there.
   const seeOnTimeline = (f: Omit<Focus, "seq">) => {
@@ -1286,11 +1363,12 @@ export function OpenPosClient({
 
   const searching = query.trim() !== "";
   const basicDefault = view === "timeline" ? DEFAULT_TIMELINE_TILE : DEFAULT_TILE;
-  const filtered = searching || (filterMode === "basic" ? basicTile !== basicDefault : advActive(adv));
+  const filtered = searching || (filterMode === "basic" ? basicTile !== basicDefault || trackFilter : advActive(adv));
   const total = mode === "here" ? data.here.length : data.rows.length;
   const clearFilters = () => {
     setTile(DEFAULT_TILE);
     setTimelineTile(DEFAULT_TIMELINE_TILE);
+    setTrackedOnly(false);
     setAdv(NO_ADV_FILTERS);
     setQuery("");
   };
@@ -1306,6 +1384,34 @@ export function OpenPosClient({
   })();
   const cardCount = groupBy === "projects" ? projects.length : suppliers.length;
   // ── The orders' words: what each choice is called and what it does, on hover ─────────
+  // Basic's Has tracking box, above either list: narrows the pick below to POs with a tracking
+  // number. Its count is how many of that pick's POs have one. Here: not read, so not offered.
+  const pickTile = mode === "open" ? tiles.find((t) => t.id === basicTile) : undefined;
+  const trackingBox =
+    tracking.state !== "ok" ? (
+      <span className="text-note text-sdc-gray-400" title={BASIC_TRACKING_TIP}>
+        {tracking.state === "loading" ? "Loading tracking from Total ETO…" : "Tracking couldn't be read from Total ETO"}
+      </span>
+    ) : !pickTile ? (
+      <span className="text-note text-sdc-gray-400" title="Tracking is read for open POs only, so Here isn't narrowed by it">
+        Has tracking: open POs only
+      </span>
+    ) : (
+      <CheckList
+        label="Has tracking"
+        options={[
+          {
+            id: "has",
+            label: "Has tracking",
+            count: pickTile.tracked,
+            tip: `${BASIC_TRACKING_TIP}${tracking.schedulerOk ? "" : ". The Scheduler couldn't be read, so this is Total ETO only"}`,
+          },
+        ]}
+        selected={trackedOnly ? new Set(["has"]) : new Set<string>()}
+        onToggle={() => setTrackedOnly((v) => !v)}
+        countOf={`of ${pickTile.label}`}
+      />
+    );
   const things = shownView === "timeline" ? "groups" : "cards";
   // The amount the "Biggest amount first" choices sort by: the Money pick (Open), or the value
   // that has arrived (Here).
@@ -1639,8 +1745,9 @@ export function OpenPosClient({
           {filterMode === "basic" && view === "timeline" && (
             <SideGroup
               title="Show"
-              tip="The Timeline's own list, one at a time, starting on Arrives after it's required: the POs whose next part is expected after the BOM's required date, drawn red. Late is POs past their expected date and still not here; Not yet received is every PO still to arrive. Cards and Table keep their own pick"
+              tip="The Timeline's own list, one at a time, starting on Arrives after it's required: the POs whose next part is expected after the BOM's required date, drawn red. Late is POs past their expected date and still not here; Not yet received is every PO still to arrive. Has tracking, above, narrows any of them to POs with a tracking number. Cards and Table keep their own pick"
             >
+              {trackingBox}
               <OptionList
                 label="Show"
                 value={timelineTile}
@@ -1659,7 +1766,7 @@ export function OpenPosClient({
                     tone: !waiting && (id === "late" || id === "after") ? ("danger" as const) : undefined,
                     title: waiting
                       ? `${t.hint}. ${required.state === "loading" ? "Loading required dates from the BOM" : "Required dates couldn't be read from the BOM"}`
-                      : `${t.hint}. ${usdExact(t.value)} still to arrive on ${t.pos} POs, ${t.jobs} jobs`,
+                      : `${t.hint}. ${usdExact(t.value)} still to arrive on ${t.pos} POs, ${t.jobs} jobs${trackedOnly ? ", with tracking" : ""}`,
                   };
                 })}
               />
@@ -1669,8 +1776,9 @@ export function OpenPosClient({
           {filterMode === "basic" && view !== "timeline" && (
             <SideGroup
               title="Show"
-              tip="One at a time, starting on Not yet received. All open is every PO still owing a delivery or an invoice; Late and Not yet received narrow that to deliveries still owed. Each shows how many POs it lists; hover for the value, which is also what the cards show and Biggest amount first sorts by. Here is POs with parts that have arrived, closed ones included. Expected this week and next week go by the next part to arrive (the Expected column); Has tracking is POs with a tracking number in Total ETO or the Scheduler's Vendor POs. To filter by invoice, use Advanced. The Timeline has its own list"
+              tip="One at a time, starting on Not yet received. All open is every PO still owing a delivery or an invoice; Late and Not yet received narrow that to deliveries still owed. Each shows how many POs it lists; hover for the value, which is also what the cards show and Biggest amount first sorts by. Here is POs with parts that have arrived, closed ones included. Expected in n days goes by the next part to arrive (the Expected column): type the number of days in its box. Has tracking, above, narrows any open pick to POs with a tracking number in Total ETO or the Scheduler's Vendor POs. To filter by invoice, use Advanced. The Timeline has its own list"
             >
+              {trackingBox}
               <OptionList
                 label="Show"
                 value={tile}
@@ -1678,21 +1786,17 @@ export function OpenPosClient({
                 options={(() => {
                   // A count of POs on every pick (2026-11-18, by request: "late POs, # of POs, not
                   // dollar amount"). The dollars stay in the hover text.
-                  // Has tracking waits for Total ETO's answer, read once the page is up.
-                  const waiting = (t: (typeof tiles)[number]) => t.id === "tracking" && tracking.state !== "ok";
-                  // The week a pick means, on hover: "Nov 30–Dec 6".
-                  const week = (t: (typeof tiles)[number]) =>
-                    t.id === "thisWeek" ? ` (${weekRange(mondayOf(data.asOf))})` : t.id === "nextWeek" ? ` (${weekRange(addDays(mondayOf(data.asOf), 7))})` : "";
                   const tileOption = (t: (typeof tiles)[number]) => ({
                     value: t.id as TileId | "here",
                     label: t.label,
-                    detail: waiting(t) ? (tracking.state === "loading" ? "Loading…" : "Unavailable") : `${t.pos} ${t.pos === 1 ? "PO" : "POs"}`,
+                    detail: `${t.pos} ${t.pos === 1 ? "PO" : "POs"}`,
                     tone: t.id === "late" ? ("danger" as const) : undefined,
-                    title: waiting(t)
-                      ? `${t.hint}. ${tracking.state === "loading" ? "Loading tracking from Total ETO" : "Tracking couldn't be read from Total ETO"}`
-                      : `${t.hint}${week(t)}. ${t.id === "all" ? `${t.pos} POs` : `${usdExact(t.value)} on ${t.pos} POs`}, ${t.jobs} jobs${
-                          t.id === "tracking" && !tracking.schedulerOk ? ". The Scheduler couldn't be read, so this is Total ETO only" : ""
-                        }`,
+                    title: `${t.hint}. ${t.id === "all" ? `${t.pos} POs` : `${usdExact(t.value)} on ${t.pos} POs`}, ${t.jobs} jobs${trackedOnly ? ", with tracking" : ""}`,
+                    // Expected in [n] days: the n typed in the pick itself.
+                    days:
+                      t.id === "soon"
+                        ? { before: "Expected in", after: soonDays === 1 ? "day" : "days", value: soonDays, onChange: (n: number) => setSoonDays(clampSoonDays(n)), max: SOON_DAYS_MAX, label: "Days ahead" }
+                        : undefined,
                   });
                   const here = {
                     value: "here" as const,
@@ -1701,10 +1805,10 @@ export function OpenPosClient({
                     title: `POs with parts that have arrived, open or closed (received and invoiced). ${data.here.length} POs. Cards and the table only: there is nothing to place on the timeline`,
                   };
                   // Most used first (2026-11-18, by request): Not yet received | Late | Here | All open,
-                  // then the quick picks (2026-12-02): this week, next week, has tracking.
+                  // then Expected in n days (2026-12-03, in place of this week / next week).
                   // Only the list's order: TILES keeps All open first, as Advanced's amount reads TILES[0].
                   const byId = (id: TileId) => tileOption(tiles.find((t) => t.id === id)!);
-                  return [byId("notReceived"), byId("late"), here, byId("all"), byId("thisWeek"), byId("nextWeek"), byId("tracking")];
+                  return [byId("notReceived"), byId("late"), here, byId("all"), byId("soon")];
                 })()}
               />
             </SideGroup>

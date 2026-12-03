@@ -97,6 +97,27 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 /** "Dec 7" from `YYYY-MM-DD`. */
 const monthDay = (day: string) => `${MONTHS[Number(day.slice(5, 7)) - 1]} ${Number(day.slice(8, 10))}`;
 
+// ── Expected in n days (2026-12-03) ────────────────────────────────────────────────────────
+//
+// Basic's one "about to arrive" pick, by request, in place of Expected this week / next week:
+// the PO's next part to arrive (poDates, the cards' Expected column) is expected from today
+// through today + n, the n typed beside the pick. Late (expected before today) and not dated
+// yet are not in it: Late and Not yet received list those.
+
+export const SOON_DAYS_DEFAULT = 7;
+export const SOON_DAYS_MAX = 365;
+/** A typed n as a whole number of days, 1 to SOON_DAYS_MAX. */
+export const clampSoonDays = (n: number) => Math.min(SOON_DAYS_MAX, Math.max(1, Math.round(n)));
+
+/** Is the next part to arrive expected from `today` through `today` + `days`? Pass `jobId` for one job's lines. */
+export function expectedWithin(r: OpenPoRow, today: string, days: number, jobId?: string): boolean {
+  const d = poDates(r.items, jobId);
+  return d.outstanding && !!d.expected && d.expected >= today && d.expected <= addDays(today, days);
+}
+
+/** The days "Expected in n days" covers, for hover text: "Dec 3–Dec 10". */
+export const soonRange = (today: string, days: number) => `${monthDay(today)}–${monthDay(addDays(today, days))}`;
+
 /** The Expected week options, in order, for the week `today` is in. */
 export function weekOptions(today: string): { id: string; label: string; tip: string }[] {
   const first = mondayOf(today);
@@ -196,23 +217,21 @@ export function arrivesAfterRequired(r: OpenPoRow, requiredByLine: ReadonlyMap<s
  * pick too. All open keeps a job's share while it owes a delivery or an invoice, the same
  * open rule as the whole PO (open-pos-rules.ts), so a received but not yet invoiced share
  * stays. A PO on one job is unchanged: its one share is the whole PO.
- * Expected this week / next week (2026-12-02) go by the job's own next part to arrive; Has
- * tracking is a fact about the whole PO, so it lists the PO under every job it charges.
+ * Expected in n days (2026-12-03) goes by the job's own next part to arrive. (Basic's Has
+ * tracking box is a fact about the whole PO, so it narrows the POs, not the jobs.)
  */
 export function shareMeetsPick(
   r: OpenPoRow,
   jobId: string,
-  pick: "all" | "after" | "thisWeek" | "nextWeek" | "tracking" | keyof OpenPoMoney,
+  pick: "all" | "after" | "soon" | keyof OpenPoMoney,
   today: string,
   requiredByLine: ReadonlyMap<string, string>,
+  soonDays: number = SOON_DAYS_DEFAULT,
 ): boolean {
   const share = r.shares.find((s) => s.jobId === jobId);
   if (!share) return false;
-  // Tracking is typed on the PO, not on a line: every job the PO charges.
-  if (pick === "tracking") return true;
-  // The week picks go by this job's own next part to arrive, as its card's Expected column does.
-  if (pick === "thisWeek") return expectedWeek(r, today, jobId) === mondayOf(today);
-  if (pick === "nextWeek") return expectedWeek(r, today, jobId) === addDays(mondayOf(today), 7);
+  // By this job's own next part to arrive, as its card's Expected column does.
+  if (pick === "soon") return expectedWithin(r, today, soonDays, jobId);
   if (pick === "after") return datesArriveAfter(poDates(r.items, jobId, requiredByLine));
   if (pick === "all") {
     const s = stateCounts(r.items, today, jobId);

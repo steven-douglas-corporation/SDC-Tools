@@ -2,7 +2,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { PartsCostLine } from "../src/lib/sync-totaleto";
 import { buildOpenPos, poDates, type OpenPoJob } from "../src/lib/open-pos-rules";
-import { advCounts, advMatch, arrivesAfterRequired, datesArriveAfter, expectedWeek, NO_ADV_FILTERS, shareMeetsPick, weekOptions, type AdvContext, type AdvFilters } from "../src/lib/open-pos-filters";
+import {
+  advCounts,
+  advMatch,
+  arrivesAfterRequired,
+  clampSoonDays,
+  datesArriveAfter,
+  expectedWeek,
+  expectedWithin,
+  NO_ADV_FILTERS,
+  shareMeetsPick,
+  SOON_DAYS_MAX,
+  soonRange,
+  weekOptions,
+  type AdvContext,
+  type AdvFilters,
+} from "../src/lib/open-pos-filters";
 
 // Open POs' Advanced filters: any tick within a group, every group with ticks.
 
@@ -223,21 +238,54 @@ test("tracking: only POs Total ETO has a tracking number for", () => {
   assert.deepEqual(shown(pick({ tracking: ["has"] })), []);
 });
 
-test("a split PO under the week and tracking picks: each job by its own next part; tracking, every job", () => {
-  // TODAY is Friday 2026-11-06: this week starts Monday 2026-11-02, next week 2026-11-09.
+test("expected in n days: next part expected from today through today + n; late and undated are not", () => {
+  // TODAY is Friday 2026-11-06.
+  const soon = buildOpenPos(
+    new Map([
+      [
+        "1101",
+        [
+          line({ po: "TODAY", total: 10, requiredDate: "2026-11-06" }),
+          line({ po: "DAY7", total: 10, requiredDate: "2026-11-13" }), // today + 7: in at n = 7
+          line({ po: "DAY8", total: 10, requiredDate: "2026-11-14" }), // today + 8: out at n = 7
+          line({ po: "LATE", total: 10, requiredDate: "2026-11-05" }),
+          line({ po: "UNDATED", total: 10 }),
+          line({ po: "HERE", total: 10, requiredDate: "2026-11-07", receivedQty: 1 }), // all here
+        ],
+      ],
+    ]),
+    JOBS,
+    TODAY,
+  );
+  const within = (days: number) => soon.rows.filter((x) => expectedWithin(x, TODAY, days)).map((x) => x.poNumber).sort();
+  assert.deepEqual(within(7), ["DAY7", "TODAY"]);
+  assert.deepEqual(within(8), ["DAY7", "DAY8", "TODAY"]);
+  assert.deepEqual(within(1), ["TODAY"]);
+  assert.equal(soonRange(TODAY, 7), "Nov 6–Nov 13");
+});
+
+test("expected in n days: typed n is a whole number from 1 to the max", () => {
+  assert.equal(clampSoonDays(0), 1);
+  assert.equal(clampSoonDays(-4), 1);
+  assert.equal(clampSoonDays(2.6), 3);
+  assert.equal(clampSoonDays(10_000), SOON_DAYS_MAX);
+});
+
+test("a split PO under Expected in n days: each job by its own next part to arrive", () => {
   const split = buildOpenPos(
     new Map([
-      ["1101", [line({ po: "SPLIT", total: 10, requiredDate: "2026-11-05" })]],
-      ["1102", [line({ po: "SPLIT", total: 10, requiredDate: "2026-11-10" })]],
+      ["1101", [line({ po: "SPLIT", total: 10, requiredDate: "2026-11-08" })]],
+      ["1102", [line({ po: "SPLIT", total: 10, requiredDate: "2026-11-20" })]],
     ]),
     JOBS,
     TODAY,
   );
   const row = split.rows.find((x) => x.poNumber === "SPLIT")!;
-  const jobs = (pick: "thisWeek" | "nextWeek" | "tracking") => row.jobIds.filter((j) => shareMeetsPick(row, j, pick, TODAY, new Map())).sort();
-  // The whole PO's next part is this week, so the PO is under Expected this week, on 1101's card only.
-  assert.equal(expectedWeek(row, TODAY), "2026-11-02");
-  assert.deepEqual(jobs("thisWeek"), ["1101"]);
-  assert.deepEqual(jobs("nextWeek"), ["1102"]);
-  assert.deepEqual(jobs("tracking"), ["1101", "1102"]);
+  const jobs = (days: number) => row.jobIds.filter((j) => shareMeetsPick(row, j, "soon", TODAY, new Map(), days)).sort();
+  // The whole PO's next part is in 2 days, so it is in at n = 7, on 1101's card only.
+  assert.equal(expectedWithin(row, TODAY, 7), true);
+  assert.deepEqual(jobs(7), ["1101"]);
+  assert.deepEqual(jobs(14), ["1101", "1102"]);
+  // Without n, the default 7.
+  assert.deepEqual(row.jobIds.filter((j) => shareMeetsPick(row, j, "soon", TODAY, new Map())), ["1101"]);
 });
