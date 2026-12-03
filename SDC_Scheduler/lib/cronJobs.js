@@ -18,36 +18,10 @@ function start({ pool, emailSvc, etoDb, io, ops, hoursApi, plannerClient }) {
   try { cron = require('node-cron'); }
   catch (_) { cron = null; }
 
-  // Nightly DB backup at 02:00 ET. On failure, alert the first admin by email
-  // (no-op if SMTP is off — the failure is still logged loudly either way).
-  if (ops && typeof ops.runBackup === 'function') {
-    const backupTick = async () => {
-      try {
-        await ops.runBackup();
-      } catch (e) {
-        if (emailSvc && emailSvc.ENABLED && typeof emailSvc.sendAlert === 'function') {
-          try {
-            const [admins] = await pool.query("SELECT email FROM users WHERE role = 'admin' AND active = 1 AND email IS NOT NULL ORDER BY id LIMIT 1");
-            if (admins[0]) await emailSvc.sendAlert({ to: admins[0].email, subject: '[SDC Scheduler] Nightly DB backup FAILED', text: `The scheduled database backup failed:\n\n${e.message}\n\nCheck MYSQLDUMP_PATH and disk space on the server.` });
-          } catch (_) {}
-        }
-      }
-    };
-    if (cron) {
-      cron.schedule('0 2 * * *', backupTick, { timezone: 'America/New_York' });
-      console.log('[cron] Registered: nightly DB backup at 02:00 ET');
-    } else {
-      let lastBackupDay = '';
-      setInterval(() => {
-        const now = new Date();
-        if (now.getHours() === 2 && now.getMinutes() < 30) {
-          const tag = now.toISOString().slice(0, 10);
-          if (lastBackupDay !== tag) { lastBackupDay = tag; backupTick(); }
-        }
-      }, 20 * 60 * 1000);
-      console.log('[cron] node-cron not installed — nightly backup via 20m setInterval fallback');
-    }
-  }
+  // Nightly DB backup: removed. Database backups are now taken for every MySQL
+  // database (and the PostgreSQL DataWarehouse) by the Windows scheduled task
+  // "SDC Nightly DB Backup" (D:\Backups\run-backup.ps1, 19:00 ET, Teams alerts).
+  // ops.runBackup() and POST /api/backup (admin) remain for a manual dump.
 
   // ETO → vendor_pos sync every 30 min (no-op when ETO_* env vars unset).
   // Scope 'all': refreshes every ETO-synced row + pulls newly cut open POs

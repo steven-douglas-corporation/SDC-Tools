@@ -21,7 +21,7 @@ import type { JobHoursRow } from "../src/lib/job-hours-source";
 // suppression — are pure functions with their own tests.
 
 const identity = (over: Partial<WorkbookIdentity> = {}): WorkbookIdentity => ({
-  path: 'DataWarehouse "Fact"."JobHours" (temp_punches)',
+  path: 'DataWarehouse fact.job_hours (temp_punches)',
   fileName: "Temp Punches.xls",
   size: 350208,
   modifiedAt: new Date("2026-10-22T09:05:05Z"),

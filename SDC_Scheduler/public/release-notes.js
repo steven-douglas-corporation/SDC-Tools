@@ -4,6 +4,17 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.43',
+    date: '2026-12-02',
+    notes: [
+      'Database backups moved to the server; the Scheduler no longer takes its own.',
+      '',
+      'SYSTEM STATUS:',
+      '   ▸ The Backups row now says backups are taken by the server every night at 7 PM ET and kept 7 days, instead of showing a red "No backup yet". A backup an admin starts by hand still shows its result there.',
+      '   ▸ The server backup covers every SDC database, not only the Scheduler’s. The Scheduler’s own 2 AM backup is gone.',
+    ],
+  },
+  {
     version: '13.42',
     date: '2026-12-02',
     notes: [

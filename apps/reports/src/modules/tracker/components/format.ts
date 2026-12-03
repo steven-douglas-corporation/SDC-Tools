@@ -28,6 +28,37 @@ export function hours(value: number | null | undefined): string {
   return `${(Math.round(value * 10) / 10).toLocaleString("en-US", { maximumFractionDigits: 1 })} h`;
 }
 
+/** The diameter the due-date timeline draws a project's plain forecast dot at, with no size channel. */
+export const EFFORT_DOT_BASE = 7;
+
+/**
+ * How big to draw a project's forecast dot on the due-date timeline, so a bigger project reads as a
+ * bigger mark. Four buckets over fixed hour thresholds — fixed, not relative to what else is on
+ * screen, so a project keeps the same size whatever is filtered in or out. A project with no
+ * estimate keeps the base size: the mark is unchanged, we just don't know its size. Diameter in px.
+ * Size is only a rough magnitude cue; the exact hours go in the marker's tooltip.
+ */
+export function effortDotSize(estimatedHours: number | null | undefined): number {
+  const h = estimatedHours ?? 0;
+  if (h <= 0) return EFFORT_DOT_BASE; // no estimate yet: the plain marker
+  if (h < 40) return 9;
+  if (h < 120) return 12;
+  if (h < 300) return 15;
+  return 18;
+}
+
+/**
+ * How far a project's forecast finish lands past its target, in friendly units, for the timeline
+ * label — so "how late" is words, not a drawn line: "" when on time or early, then days, weeks or
+ * months. Days are whole; weeks and months are rounded, with the exact dates kept in the tooltip.
+ */
+export function lateness(daysLate: number): string {
+  if (daysLate <= 0) return "";
+  if (daysLate < 14) return `${daysLate} day${daysLate === 1 ? "" : "s"} late`;
+  if (daysLate < 60) return `${Math.round(daysLate / 7)} wks late`;
+  return `${Math.round(daysLate / 30)} mo late`;
+}
+
 /**
  * How the hours typed on a parent compare with what the cards under it add up to. This is the
  * check a person makes before clearing the parent's own hours, so the screen makes it for them.
@@ -240,6 +271,9 @@ export const GROUPINGS = {
   "for-team": "Who it is for: department",
   by: "Who does the work: department group",
   "by-team": "Who does the work: department",
+  // State grouping is offered on the project list only (not the all-projects timeline), so the
+  // Group-by control there is told to include it; see GroupByControl's `includeState`.
+  state: "State",
 } as const;
 export type Grouping = keyof typeof GROUPINGS;
 
@@ -254,6 +288,8 @@ export interface DepartmentView {
   lens: DepartmentLens;
   /** What a heading is when grouped: the group a department sits in, or the department itself. */
   level: DepartmentLevel;
+  /** Whether the rows are gathered under a heading per state instead (list only, never with `grouped`). */
+  byState: boolean;
 }
 
 /** A list of ids from the address: "12,14". Anything that is not a department's id is dropped. */
@@ -308,17 +344,22 @@ export function departmentView(params: {
   const asked = one(params.group) ?? "";
   const group = asked === "1" ? "for" : asked === "team" ? "for-team" : asked;
   const grouping: Grouping = group in GROUPINGS ? (group as Grouping) : "";
+  const byState = grouping === "state";
   return {
     forIds: idList(one(params.for)),
     byIds: idList(one(params.by)),
-    grouped: grouping !== "",
+    // "grouped" is department grouping; state grouping is its own flag so the department-only
+    // paths (lens/level, throughLens, rank-within-department, the timeline) are left untouched.
+    grouped: grouping !== "" && !byState,
+    byState,
     level: grouping === "for-team" || grouping === "by-team" ? "team" : "group",
     lens: grouping === "by" || grouping === "by-team" ? "by" : "for",
   };
 }
 
 /** The view's grouping as the address writes it. */
-export function groupingOf(view: Pick<DepartmentView, "grouped" | "lens" | "level">): Grouping {
+export function groupingOf(view: Pick<DepartmentView, "grouped" | "lens" | "level" | "byState">): Grouping {
+  if (view.byState) return "state";
   if (!view.grouped) return "";
   if (view.lens === "by") return view.level === "team" ? "by-team" : "by";
   return view.level === "team" ? "for-team" : "for";
@@ -499,7 +540,8 @@ export function listHref(view: ListView, change: Partial<ListView> = {}): string
   const query = new URLSearchParams();
   if (v.forIds.length) query.set("for", v.forIds.join(","));
   if (v.byIds.length) query.set("by", v.byIds.join(","));
-  if (v.grouped) query.set("group", groupingOf(v));
+  if (v.byState) query.set("group", "state");
+  else if (v.grouped) query.set("group", groupingOf(v));
   if (v.sort !== "rank") query.set("sort", v.sort);
   if (v.only) query.set("only", v.only);
   if (v.q) query.set("q", v.q);
@@ -562,6 +604,7 @@ export function ranksLocked(
     | "grouped"
     | "lens"
     | "level"
+    | "byState"
   >,
 ): boolean {
   return (
@@ -580,6 +623,8 @@ export function ranksLocked(
     view.hoursMax != null ||
     view.dateFrom != null ||
     view.dateTo != null ||
+    // Grouped by state, the list is in state order, not rank order, so ranks are shown not changed.
+    view.byState ||
     (view.grouped && (view.lens === "by" || view.level === "team"))
   );
 }
@@ -701,7 +746,15 @@ export function narrowProjects<P extends Listed>(
         .sort((a, b) => compare(a.p, b.p) || a.i - b.i)
         .map((x) => x.p)
     : narrowed;
-  return { described, shown: view.grouped ? byDepartment(sorted) : sorted };
+  // Grouped by state: gather the rows into state order (planned first), keeping the chosen
+  // within-group order — a stable sort by the state's rank does both.
+  const byStateOrder = (list: P[]) =>
+    list
+      .map((p, i) => ({ p, i }))
+      .sort((a, b) => stateIndex(a.p.state) - stateIndex(b.p.state) || a.i - b.i)
+      .map((x) => x.p);
+  const shown = view.byState ? byStateOrder(sorted) : view.grouped ? byDepartment(sorted) : sorted;
+  return { described, shown };
 }
 
 /**

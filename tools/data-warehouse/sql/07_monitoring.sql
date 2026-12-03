@@ -11,18 +11,18 @@
 -- Why (2026-11-13): the daily Paylocity load stopped for three business days
 -- (11/10-11/12) and nothing said so. The task stored Jon's Windows password; he
 -- changed it on 11/9, so Task Scheduler could no longer start it. A task that
--- never starts writes no "failed" row anywhere: "Integration"."Batch" simply had
+-- never starts writes no "failed" row anywhere: integration.batch simply had
 -- no row for those days, the reports app kept showing hours through 11/6, and
 -- people noticed before any system did, for the fourth or fifth time.
 --
 -- So the question this file answers is not "did a run fail?" but "is a run
 -- MISSING?". That needs to know which jobs are expected and when, which is what
--- "ExpectedJob" records. Adding a job to the monitoring is one row there.
+-- expected_job records. Adding a job to the monitoring is one row there.
 
 -- ── Which jobs are expected, and by when ──────────────────────────────────────
 --
--- "JobName" is the tag each job already writes into "Integration"."Batch"."JobName"
--- (paylocity_ingest.py: JOB_NAME). "DueBy" is the local (Eastern) time by which a
+-- job_name is the tag each job already writes into integration.batch.job_name
+-- (paylocity_ingest.py: JOB_NAME). due_by is the local (Eastern) time by which a
 -- successful run must have finished on every business day: the scheduled start
 -- plus enough slack for a slow run, not the start time itself.
 --
@@ -34,40 +34,40 @@
 -- is what happened 11/1-11/16 when daylight saving moved the then once-a-day task
 -- from 06:30 to 05:30 (see README, "The schedule").
 -- The row is upserted, so this file stays the source of truth for it.
-CREATE TABLE IF NOT EXISTS "Integration"."ExpectedJob" (
-    "JobName"     text    PRIMARY KEY,
-    "Description" text    NOT NULL,
-    "DueBy"       time    NOT NULL,
-    "Enabled"     boolean NOT NULL DEFAULT true,
-    "Notes"       text
+CREATE TABLE IF NOT EXISTS integration.expected_job (
+    job_name     text    PRIMARY KEY,
+    description text    NOT NULL,
+    due_by       time    NOT NULL,
+    enabled     boolean NOT NULL DEFAULT true,
+    notes       text
 );
 
-INSERT INTO "Integration"."ExpectedJob" ("JobName", "Description", "DueBy", "Notes")
+INSERT INTO integration.expected_job (job_name, description, due_by, notes)
 VALUES ('paylocity_ingest',
         'Paylocity load into the warehouse',
         '08:00',
-        'Task Scheduler \DataWarehouse\Paylocity ingest on SERVER-APP1, every hour at :30, '
+        'Task Scheduler \DataWarehouse\Hourly load on SERVER-APP1, every hour at :30, '
         'runs as SERVER-APP1\svc-datawarehouse. '
         'Output: D:\DataWarehouse\logs\paylocity_ingest.log.')
-ON CONFLICT ("JobName") DO UPDATE
-   SET "Description" = EXCLUDED."Description",
-       "DueBy"       = EXCLUDED."DueBy",
-       "Notes"       = EXCLUDED."Notes";
+ON CONFLICT (job_name) DO UPDATE
+   SET description = EXCLUDED.description,
+       due_by       = EXCLUDED.due_by,
+       notes       = EXCLUDED.notes;
 
 -- ── Business days ─────────────────────────────────────────────────────────────
 --
--- "IsWeekday" alone would expect data for Thanksgiving and then report the day
+-- is_weekday alone would expect data for Thanksgiving and then report the day
 -- after as stale (nobody punched on the holiday, so the hours legitimately stop
 -- the day before). Mark company holidays here:
 --
---   UPDATE "Dimension"."Date" SET "IsHoliday" = true, "HolidayName" = 'Thanksgiving'
---   WHERE "Date" IN ('2026-11-26');
-ALTER TABLE "Dimension"."Date" ADD COLUMN IF NOT EXISTS "IsHoliday"   boolean NOT NULL DEFAULT false;
-ALTER TABLE "Dimension"."Date" ADD COLUMN IF NOT EXISTS "HolidayName" text;
+--   UPDATE dimension.date SET is_holiday = true, holiday_name = 'Thanksgiving'
+--   WHERE date IN ('2026-11-26');
+ALTER TABLE dimension.date ADD COLUMN IF NOT EXISTS is_holiday   boolean NOT NULL DEFAULT false;
+ALTER TABLE dimension.date ADD COLUMN IF NOT EXISTS holiday_name text;
 
 -- SDC paid holidays, from HR's "2026 Holidays" sheet. Add each new year's here.
-UPDATE "Dimension"."Date" AS d
-   SET "IsHoliday" = true, "HolidayName" = h.name
+UPDATE dimension.date AS d
+   SET is_holiday = true, holiday_name = h.name
   FROM (VALUES
         (date '2026-01-01', 'New Year''s Day'),
         (date '2026-04-03', 'Easter (observed)'),
@@ -79,15 +79,15 @@ UPDATE "Dimension"."Date" AS d
         (date '2026-11-27', 'Thanksgiving Weekend'),
         (date '2026-12-24', 'Christmas Holidays'),
         (date '2026-12-25', 'Christmas Holidays')) AS h (day, name)
- WHERE d."Date" = h.day;
+ WHERE d.date = h.day;
 
 -- ── One row per expected job: is it current? ─────────────────────────────────
 --
---   "DueSince"            the latest business-day deadline that has already passed
+--   due_since            the latest business-day deadline that has already passed
 --                         (e.g. Monday 10:00 -> Monday 06:30; Saturday -> Friday 06:30)
---   "ExpectedDataThrough" the business day before "DueSince": a daily load that ran
+--   expected_data_through the business day before due_since: a daily load that ran
 --                         Monday morning carries data through Friday
---   "IsOverdue"           no successful run on "DueSince"'s day before its deadline
+--   is_overdue           no successful run on due_since's day before its deadline
 --                         passed, i.e. none since that day's midnight. Not "since the
 --                         deadline": the run is MEANT to finish before it, and the
 --                         first version of this view, which asked for a success after
@@ -95,61 +95,61 @@ UPDATE "Dimension"."Date" AS d
 --                         succeeded an hour earlier. This is the case that went
 --                         unnoticed for three days, because a run that never started
 --                         leaves no row behind
---   "LastRun*"            the newest run whatever its outcome, so a failure shows its
+--   last_run_*            the newest run whatever its outcome, so a failure shows its
 --                         own error message
 --
 -- Clock: Eastern, explicitly, so the answer does not depend on the session or
 -- server time zone.
-CREATE OR REPLACE VIEW "Integration"."JobHealth" AS
+CREATE OR REPLACE VIEW integration.job_health AS
 WITH clock AS (
-    SELECT (now() AT TIME ZONE 'America/New_York') AS "LocalNow"
+    SELECT (now() AT TIME ZONE 'America/New_York') AS local_now
 ),
 jobs AS (
     SELECT j.*,
-           c."LocalNow",
-           (SELECT d."Date" + j."DueBy"
-              FROM "Dimension"."Date" d
-             WHERE d."IsWeekday" AND NOT d."IsHoliday"
-               AND d."Date" > c."LocalNow"::date - 31
-               AND d."Date" + j."DueBy" <= c."LocalNow"
-             ORDER BY d."Date" DESC
-             LIMIT 1) AS "DueSinceLocal"
-      FROM "Integration"."ExpectedJob" j
+           c.local_now,
+           (SELECT d.date + j.due_by
+              FROM dimension.date d
+             WHERE d.is_weekday AND NOT d.is_holiday
+               AND d.date > c.local_now::date - 31
+               AND d.date + j.due_by <= c.local_now
+             ORDER BY d.date DESC
+             LIMIT 1) AS due_since_local
+      FROM integration.expected_job j
      CROSS JOIN clock c
-     WHERE j."Enabled"
+     WHERE j.enabled
 )
-SELECT j."JobName",
-       j."Description",
-       j."DueBy",
-       j."DueSinceLocal" AT TIME ZONE 'America/New_York'                AS "DueSince",
-       (SELECT max(d."Date")
-          FROM "Dimension"."Date" d
-         WHERE d."IsWeekday" AND NOT d."IsHoliday"
-           AND d."Date" < j."DueSinceLocal"::date
-           AND d."Date" > j."DueSinceLocal"::date - 31)                  AS "ExpectedDataThrough",
-       last_run."StartedAt"                                              AS "LastRunAt",
-       last_run."Status"                                                 AS "LastRunStatus",
-       last_run."ErrorMessage"                                           AS "LastRunError",
-       last_ok."FinishedAt"                                              AS "LastSucceededAt",
-       (j."DueSinceLocal" IS NOT NULL
-        AND (last_ok."FinishedAt" IS NULL
-             OR last_ok."FinishedAt" < date_trunc('day', j."DueSinceLocal") AT TIME ZONE 'America/New_York'))
-                                                                         AS "IsOverdue",
-       EXISTS (SELECT 1 FROM "Dimension"."Date" d
-                WHERE d."Date" = j."LocalNow"::date
-                  AND d."IsWeekday" AND NOT d."IsHoliday")               AS "TodayIsBusinessDay"
+SELECT j.job_name,
+       j.description,
+       j.due_by,
+       j.due_since_local AT TIME ZONE 'America/New_York'                AS due_since,
+       (SELECT max(d.date)
+          FROM dimension.date d
+         WHERE d.is_weekday AND NOT d.is_holiday
+           AND d.date < j.due_since_local::date
+           AND d.date > j.due_since_local::date - 31)                  AS expected_data_through,
+       last_run.started_at                                              AS last_run_at,
+       last_run.status                                                 AS last_run_status,
+       last_run.error_message                                           AS last_run_error,
+       last_ok.finished_at                                              AS last_succeeded_at,
+       (j.due_since_local IS NOT NULL
+        AND (last_ok.finished_at IS NULL
+             OR last_ok.finished_at < date_trunc('day', j.due_since_local) AT TIME ZONE 'America/New_York'))
+                                                                         AS is_overdue,
+       EXISTS (SELECT 1 FROM dimension.date d
+                WHERE d.date = j.local_now::date
+                  AND d.is_weekday AND NOT d.is_holiday)               AS today_is_business_day
   FROM jobs j
   LEFT JOIN LATERAL (
-        SELECT b."StartedAt", b."Status", b."ErrorMessage"
-          FROM "Integration"."Batch" b
-         WHERE b."JobName" = j."JobName"
-         ORDER BY b."BatchId" DESC
+        SELECT b.started_at, b.status, b.error_message
+          FROM integration.batch b
+         WHERE b.job_name = j.job_name
+         ORDER BY b.batch_id DESC
          LIMIT 1) last_run ON true
   LEFT JOIN LATERAL (
-        SELECT max(b."FinishedAt") AS "FinishedAt"
-          FROM "Integration"."Batch" b
-         WHERE b."JobName" = j."JobName" AND b."Status" = 'succeeded') last_ok ON true;
+        SELECT max(b.finished_at) AS finished_at
+          FROM integration.batch b
+         WHERE b.job_name = j.job_name AND b.status = 'succeeded') last_ok ON true;
 
-COMMENT ON VIEW "Integration"."JobHealth" IS
+COMMENT ON VIEW integration.job_health IS
     'One row per enabled ExpectedJob: last run, last success, the latest business-day deadline '
     'and whether it was missed. Read hourly by the reports app (warehouse_load source).';

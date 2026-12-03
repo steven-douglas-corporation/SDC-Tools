@@ -68,6 +68,9 @@ export const ROUTE_PERMISSIONS: readonly { path: string; permission: Permission 
   // entry a role holds, and this permission can now be ticked for any role, so it must never
   // be able to become a fallback destination. job-hour-details:view is matched first.
   { path: "/admin/data-management", permission: "data-management:view" },
+  // The Warehouse Model page (2026-12-02): the DataWarehouse's design as a picture and a bus
+  // matrix. About the data, read-only, table names only, so it shares Data Management's permission.
+  { path: "/admin/warehouse-model", permission: "data-management:view" },
   { path: "/admin/permissions", permission: "permissions:manage" },
   // The Internal Projects module (2026-11-15). Last on purpose, like feedback and
   // data-management above: tracker:view can be ticked for any role, so it must

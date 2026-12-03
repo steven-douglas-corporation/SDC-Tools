@@ -35,7 +35,7 @@ flowchart TD
 Every Paylocity step reads the DataWarehouse, and the warehouse holds only what its own
 load (`tools/data-warehouse/ingest/paylocity_ingest.py`) has copied from the SFTP server. That
 load is a scheduled task with its own schedule: hourly at :30 since 2026-11-16 (daily at
-5:30am before that), per `"Integration"."Batch"`.
+5:30am before that), per `integration.batch`.
 
 A refresh somebody asked for (the Refresh Data button, or `POST /api/integration/refresh`)
 starts that same task first and waits for it, then runs the sources below, so it reads what is
@@ -43,7 +43,7 @@ on the SFTP server now instead of what the last scheduled run found. This app's 
 startup passes do not start it: the load's own schedule covers the unattended case. See `src/lib/warehouse-ingest.ts`.
 
 - **Setting:** `WAREHOUSE_INGEST_TASK` in `.env`, the task as Task Scheduler names it
-  (`\DataWarehouse\Paylocity ingest`). Unset, the pull is skipped.
+  (`\DataWarehouse\Hourly load`). Unset, the pull is skipped.
 - **Permission:** the Windows account the app runs as must be allowed to start the task. The
   task still runs as `svc-datawarehouse`, so no SFTP or database password moves.
 - **If it fails or is still running after 150s:** the refresh carries on with what the

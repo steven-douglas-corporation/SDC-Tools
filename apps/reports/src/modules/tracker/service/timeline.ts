@@ -44,6 +44,16 @@ export interface TimelineRow {
   unscheduledReason: string | null;
   /** Hours entered on a parent card that the forecast does not count. Null when there are none. */
   uncountedHours: number | null;
+  /**
+   * Portfolio rows only: hours estimated across the project's cards — how big the project is, which
+   * the due-date timeline draws as the size of the forecast mark. Null for a card or a department row.
+   */
+  effortHours: number | null;
+  /**
+   * Portfolio rows only: the project's place in the portfolio stack rank, lowest first. The due-date
+   * timeline rings the few at the top. Null for a card or a department row, or an unranked project.
+   */
+  portfolioRank: number | null;
 }
 
 export interface TimelineLink {
@@ -209,6 +219,8 @@ export async function getTimeline(db: Database, actor: Actor, projectKey: string
       startedOn: earliest(started.get(t.id) ?? null, done ? t.actualCompletionDate : null),
       unscheduledReason: done || l.isParent ? null : t.unscheduledReason,
       uncountedHours: l.isParent ? t.uncountedHours : null,
+      effortHours: null, // a card timeline does not size by effort
+      portfolioRank: null,
     };
   });
   // A card with cards under it started when the first of them did, or on its own date if a
@@ -337,6 +349,8 @@ export async function getPortfolioTimeline(
         startedOn: earliest(earliest(p.startDate, workedFrom.get(p.id) ?? null), doneOn),
         unscheduledReason: finish || done ? null : projectUnscheduledReason(p),
         uncountedHours: null,
+        effortHours: p.estimatedHours,
+        portfolioRank: p.portfolioRank,
       };
     });
 
@@ -377,6 +391,8 @@ export async function getPortfolioTimeline(
           startedOn: null,
           unscheduledReason: null,
           uncountedHours: null,
+          effortHours: null,
+          portfolioRank: null,
         });
       }
       rows.push(projectRows[i]!);

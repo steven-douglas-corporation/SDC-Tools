@@ -6,7 +6,7 @@
 export const INGEST_SOURCE = "warehouse_ingest";
 // Shown as the refresh stage. RefreshRun.currentStage is VarChar(64).
 export const INGEST_LABEL = "Paylocity files (SFTP to warehouse)";
-// The tag paylocity_ingest.py writes into "Integration"."Batch"."JobName".
+// The tag paylocity_ingest.py writes into integration.batch.job_name.
 export const INGEST_JOB = "paylocity_ingest";
 
 export type IngestResult = { status: "ok" | "skipped" | "failed"; detail: string };
@@ -47,7 +47,7 @@ export type IngestBatch = {
 
 /**
  * WAREHOUSE_INGEST_TASK is the scheduled task as Task Scheduler shows it, folder
- * included: `\DataWarehouse\Paylocity ingest`. PowerShell wants the folder and the
+ * included: `\DataWarehouse\Hourly load`. PowerShell wants the folder and the
  * name apart, and the folder with a backslash at both ends.
  */
 export function parseTaskSetting(raw: string | undefined | null): { taskPath: string; taskName: string } | null {
@@ -73,7 +73,7 @@ const plural = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word
  * `joined` is true when the task was already running (the scheduled run, or someone
  * else's click) and this pass waited for it instead of starting a second one.
  * `exitCode` is Task Scheduler's last result for the task: 0, or 1 when the
- * script reported errors. `batch` is the "Integration"."Batch" row the run wrote,
+ * script reported errors. `batch` is the integration.batch row the run wrote,
  * or null when it wrote none.
  */
 export function describeIngestRun(input: { joined: boolean; exitCode: number; batch: IngestBatch | null }): IngestResult {

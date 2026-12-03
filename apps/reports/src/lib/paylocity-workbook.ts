@@ -463,7 +463,7 @@ async function worksheetFromFile(path: string): Promise<{ identity: WorkbookIden
 
 // Since 2026-10-04 the files are deleted from the SFTP share once the warehouse
 // loader has them (see data-warehouse.ts), so each punch source is read from
-// "Fact"."JobHours". The punches are put back into a worksheet at the row numbers
+// fact.job_hours. The punches are put back into a worksheet at the row numbers
 // they had in the file, with the file's own cell values (Jobs "0114", MachineSec
 // "10", Travel "Not Defined"), so the header check, the job checks, the year gate
 // and sourceRow in the Undefined Hours drill all behave exactly as on the file.
@@ -472,7 +472,7 @@ async function worksheetFromFile(path: string): Promise<{ identity: WorkbookIden
 // with like.
 //
 // One visible difference: the warehouse applies the year rule itself
-// ("Paylocity"."JobHoursSource" mirrors paylocity-sources.ts), so rows a file
+// (paylocity.job_hours_source mirrors paylocity-sources.ts), so rows a file
 // carries for a year it doesn't own never arrive, and rowsExcludedByYear reads 0
 // for Job_Hours_2025.xlsx where the file read 191.
 export type WarehousePunch = {
@@ -510,7 +510,7 @@ async function worksheetFromWarehouse(reportKey: string): Promise<{ identity: Wo
 }
 
 /**
- * One report's punches from "Fact"."JobHours", with the identity of the one file they
+ * One report's punches from fact.job_hours, with the identity of the one file they
  * came from. `withNames` adds the person's name, for the report that has no Employee Id
  * (temp punches, resolved to an id by lib/temp-punches.ts); it is off for the Job Hours
  * reports so their query does not depend on the column.
@@ -519,23 +519,23 @@ export async function readWarehousePunches(
   reportKey: string,
   opts?: { withNames?: boolean },
 ): Promise<{ identity: WorkbookIdentity; punches: WarehousePunch[] }> {
-  const nameColumn = opts?.withNames ? `, "EmployeeName" AS "employeeName"` : "";
+  const nameColumn = opts?.withNames ? `, employee_name AS "employeeName"` : "";
   const { files, punches } = await warehouseSnapshot(async (q) => ({
     files: await q<{ remotePath: string; remoteSize: string; modifiedUtc: string; sha256: string }>(
-      `SELECT DISTINCT s."RemotePath" AS "remotePath", s."RemoteSize"::text AS "remoteSize",
-              to_char(s."RemoteModifiedUtc", 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "modifiedUtc", s."Sha256" AS "sha256"
-       FROM "Fact"."JobHours" AS h
-       JOIN "Integration"."SourceFile" AS s ON s."FileId" = h."SourceFileId"
-       WHERE h."SourceReport" = $1`,
+      `SELECT DISTINCT s.remote_path AS "remotePath", s.remote_size::text AS "remoteSize",
+              to_char(s.remote_modified_utc, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "modifiedUtc", s.sha256 AS "sha256"
+       FROM fact.job_hours AS h
+       JOIN integration.source_file AS s ON s.file_id = h.source_file_id
+       WHERE h.source_report = $1`,
       [reportKey],
     ),
     punches: await q<WarehousePunch>(
-      `SELECT "SourceSheetRow" AS "sheetRow", "EmployeeId" AS "employeeId", to_char("WorkDate", 'YYYY-MM-DD') AS "workDate",
-              "JobCode" AS "job", "JobName" AS "jobName", "SectionCode" AS "section", "FunctionCode" AS "fn",
-              "Hours"::float8 AS "hours", "TravelCode" AS "travel"${nameColumn}
-       FROM "Fact"."JobHours"
-       WHERE "SourceReport" = $1
-       ORDER BY "SourceSheetRow"`,
+      `SELECT source_sheet_row AS "sheetRow", employee_id AS "employeeId", to_char(work_date, 'YYYY-MM-DD') AS "workDate",
+              job_code AS "job", job_name AS "jobName", section_code AS "section", function_code AS "fn",
+              hours::float8 AS "hours", travel_code AS "travel"${nameColumn}
+       FROM fact.job_hours
+       WHERE source_report = $1
+       ORDER BY source_sheet_row`,
       [reportKey],
     ),
   }));
@@ -544,7 +544,7 @@ export async function readWarehousePunches(
   if (files.length === 0) {
     throw new WorkbookError(
       "file_missing",
-      `The DataWarehouse has no hours for ${reportKey}. Check the warehouse loader's last run ("Integration"."Batch").`,
+      `The DataWarehouse has no hours for ${reportKey}. Check the warehouse loader's last run (integration.batch).`,
       where,
     );
   }
@@ -559,7 +559,7 @@ export async function readWarehousePunches(
   const fileName = file.remotePath.split("/").pop() ?? file.remotePath;
   return {
     identity: {
-      path: `DataWarehouse "Fact"."JobHours" (${reportKey}, from ${file.remotePath})`,
+      path: `DataWarehouse fact.job_hours (${reportKey}, from ${file.remotePath})`,
       fileName,
       size: Number(file.remoteSize),
       modifiedAt: new Date(file.modifiedUtc),

@@ -80,7 +80,7 @@ export type SourceKind =
 
 type SourceSpec = {
   fileName: string;
-  /** The same file's report in the DataWarehouse ("Fact"."JobHours"."SourceReport"). */
+  /** The same file's report in the DataWarehouse (fact.job_hours.source_report). */
   reportKey: string;
   kind: SourceKind;
   /** First punch year this file owns. null = open-ended into the past. */
@@ -149,7 +149,7 @@ function ownershipLabel(s: SourceSpec): string {
 function resolvePath(s: SourceSpec): string {
   // Read from the DataWarehouse (data-warehouse.ts): no folder is involved, and
   // the path is only a label for the audit report and refresh log.
-  if (warehouseConfigured()) return `DataWarehouse "Fact"."JobHours" (${s.reportKey})`;
+  if (warehouseConfigured()) return `DataWarehouse fact.job_hours (${s.reportKey})`;
   const explicitFile = process.env.JOB_HOURS_LOCAL_PATH?.trim();
   // The explicit override names the CURRENT-year file specifically (that is what it
   // always meant), so it applies only to the open-ended-future source. Every other

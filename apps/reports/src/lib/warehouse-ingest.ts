@@ -9,7 +9,7 @@ import { describeIngestRun, parseTaskSetting, INGEST_JOB, type IngestBatch, type
 // The reports app reads Paylocity from the DataWarehouse, and the warehouse is
 // filled by tools/data-warehouse/ingest/paylocity_ingest.py: SFTP -> files ->
 // warehouse. That script runs on its own schedule in Task Scheduler (hourly at :30
-// since 2026-11-16, per "Integration"."Batch"), so until now Refresh Data could only
+// since 2026-11-16, per integration.batch), so until now Refresh Data could only
 // re-read what the last scheduled run had loaded. A file Paylocity had just dropped
 // stayed invisible until the next run, whatever anyone pressed.
 //
@@ -19,8 +19,8 @@ import { describeIngestRun, parseTaskSetting, INGEST_JOB, type IngestBatch, type
 // copying both passwords to the account the app runs as. Starting the task moves no
 // secret anywhere, and the run is logged, locked and recorded exactly like a scheduled one.
 //
-// WAREHOUSE_INGEST_TASK names the task, folder included (`\DataWarehouse\Paylocity
-// ingest`). Unset means this step does not exist: a developer laptop has no such
+// WAREHOUSE_INGEST_TASK names the task, folder included (`\DataWarehouse\Hourly
+// load`). Unset means this step does not exist: a developer laptop has no such
 // task. The account the app runs as needs the right to start it; without that the
 // step fails with Task Scheduler's own message and the refresh carries on.
 
@@ -118,10 +118,10 @@ async function readBatch(since: Date | null): Promise<IngestBatch | null> {
   type Row = { BatchId: string | number; Status: string; Counts: Record<string, unknown> | null; ErrorMessage: string | null };
   const rows = await warehouseSnapshot((q) =>
     q<Row>(
-      `SELECT "BatchId", "Status", "Counts", "ErrorMessage"
-         FROM "Integration"."Batch"
-        WHERE "JobName" = $1 AND ($2::timestamptz IS NULL OR "StartedAt" >= $2::timestamptz)
-        ORDER BY "BatchId" DESC
+      `SELECT batch_id AS "BatchId", status AS "Status", counts AS "Counts", error_message AS "ErrorMessage"
+         FROM integration.batch
+        WHERE job_name = $1 AND ($2::timestamptz IS NULL OR started_at >= $2::timestamptz)
+        ORDER BY batch_id DESC
         LIMIT 1`,
       [INGEST_JOB, since],
     ),

@@ -8,7 +8,7 @@ import { isPaylocityId } from "@/lib/employee-row";
 // warehouse. lib/temp-punch-quality.ts does the reading; the Data Management panel draws
 // what comes out. See that file for why the app's own reader supplies the rejections.
 
-/** A row of "Paylocity"."TempPunch": one clock-in/out, as the report delivered it. */
+/** A row of paylocity.temp_punch: one clock-in/out, as the report delivered it. */
 export type StagingPunch = {
   sheetRow: number;
   name: string | null;

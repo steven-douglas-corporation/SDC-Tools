@@ -38,8 +38,9 @@ export default async function TrackerPortfolioTimelinePage({
   const scale: TimelineScale = scaleParam === "quarter" || scaleParam === "year" ? scaleParam : "fit";
   // "bars" is the Gantt-style view; "dates" is the by-completion-date view.
   const mode: "bars" | "dates" = (Array.isArray(params.mode) ? params.mode[0] : params.mode) === "dates" ? "dates" : "bars";
-  // Which date the due-date view hangs each project's label from.
-  const anchor: DueDateAnchor = (Array.isArray(params.anchor) ? params.anchor[0] : params.anchor) === "forecast" ? "forecast" : "planned";
+  // Which date the milestones view hangs each project's label from, and shows as the headline mark;
+  // forecast by default, with the other date revealed on hover.
+  const anchor: DueDateAnchor = (Array.isArray(params.anchor) ? params.anchor[0] : params.anchor) === "planned" ? "planned" : "forecast";
   await syncDepartmentsFromOrg();
   const departments = await listDepartments(trackerDb);
   const filtered = view.forIds.length > 0 || view.byIds.length > 0;
@@ -75,7 +76,7 @@ export default async function TrackerPortfolioTimelinePage({
     const m = opts.mode ?? mode;
     if (m !== "bars") query.set("mode", m);
     const a = opts.anchor ?? anchor;
-    if (a !== "planned") query.set("anchor", a);
+    if (a !== "forecast") query.set("anchor", a);
     const text = query.toString();
     return text ? `/tracker/timeline?${text}` : "/tracker/timeline";
   };
@@ -91,8 +92,8 @@ export default async function TrackerPortfolioTimelinePage({
       <div className="mb-3 inline-flex overflow-hidden rounded-md border border-sdc-border text-sm">
         {(
           [
-            ["bars", "Bars"],
-            ["dates", "Due dates"],
+            ["bars", "Gantt"],
+            ["dates", "Milestones"],
           ] as const
         ).map(([m, lbl]) => (
           <Link

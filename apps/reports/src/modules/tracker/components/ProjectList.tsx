@@ -608,7 +608,8 @@ function FiltersBar({
       href: listHref(view, { dateFrom: null, dateTo: null }),
     });
   if (view.only) chips.push({ label: `Only ${ONLY_LABEL[view.only]}`, href: listHref(view, { only: null }) });
-  if (view.grouped)
+  if (view.byState) chips.push({ label: "Grouped by State", href: listHref(view, { byState: false }) });
+  else if (view.grouped)
     chips.push({ label: `Grouped by ${GROUPINGS[groupingOf(view)]}`, href: listHref(view, { grouped: false }) });
   if (view.sort !== "rank")
     chips.push({ label: `Sorted by ${SORT_LABEL[view.sort]}`, href: listHref(view, { sort: "rank" }) });
@@ -647,6 +648,7 @@ function FiltersBar({
           dateTo: null,
           only: null,
           grouped: false,
+          byState: false,
           sort: "rank",
         })}
         scroll={false}
@@ -665,6 +667,7 @@ export function ProjectList({
   valueOptions,
   assigneeOptions,
   grouped = false,
+  byState = false,
   rankNote,
   rankWithinDepartment = false,
   narrowed = false,
@@ -684,6 +687,8 @@ export function ProjectList({
   assigneeOptions: string[];
   /** Whether to draw a heading above each department's projects. They arrive already in that order. */
   grouped?: boolean;
+  /** Whether to draw a heading above each state's projects instead. They arrive already in that order. */
+  byState?: boolean;
   /** Why ranks cannot be changed in this view, when they cannot. */
   rankNote?: string;
   /**
@@ -928,9 +933,14 @@ export function ProjectList({
                 {projects.map((p, i) => {
                   const caveat = notInForecast(p.unscheduledTasks, p.unestimatedTasks);
                   const done = progress(p);
-                  // A heading where the department changes. The rows arrive a department at a time.
-                  const heads = grouped && (i === 0 || projects[i - 1]!.forGroupId !== p.forGroupId);
-                  const inGroup = projects.filter((x) => x.forGroupId === p.forGroupId).length;
+                  // A heading where the group changes — by department, or by state. The rows arrive
+                  // already gathered under whichever one is in force.
+                  const groupKey = (x: ProjectListItem) => (byState ? x.state : x.forGroupId);
+                  const groupLabel = byState
+                    ? (STATE_LABEL[p.state] ?? p.state)
+                    : (p.forGroupName ?? "No department yet");
+                  const heads = (grouped || byState) && (i === 0 || groupKey(projects[i - 1]!) !== groupKey(p));
+                  const inGroup = projects.filter((x) => groupKey(x) === groupKey(p)).length;
                   // The department's ranked projects, top first: its places in the company's order.
                   const inDepartment = ranked.filter(
                     (id) => projects.find((x) => x.id === id)?.forGroupId === p.forGroupId,
@@ -944,7 +954,7 @@ export function ProjectList({
                             scope="colgroup"
                             className="px-3 py-2 text-left text-sm font-semibold text-sdc-navy"
                           >
-                            {p.forGroupName ?? "No department yet"}
+                            {groupLabel}
                             <span className="ml-2 font-normal text-sdc-gray-600">
                               {inGroup} project{inGroup === 1 ? "" : "s"}
                             </span>

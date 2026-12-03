@@ -46,18 +46,18 @@ export async function getTempPunchQuality(feedOverride?: TempFeed): Promise<Temp
 
     const { staging, keys } = await warehouseSnapshot(async (q) => ({
       staging: await q<StagingPunch>(
-        `SELECT "SheetRow" AS "sheetRow", "EmployeeName" AS "name", to_char("WorkDate", 'YYYY-MM-DD') AS "workDate",
-                to_char("PunchIn", 'HH24:MI') AS "punchIn", to_char("PunchOut", 'HH24:MI') AS "punchOut",
-                "IsOpen" AS "isOpen", "Hours"::float8 AS "hours", "JobCode" AS "jobCode",
-                "SectionCode" AS "sectionCode", "FunctionCode" AS "functionCode"
-         FROM "Paylocity"."TempPunch" WHERE "WorkDate" IS NOT NULL`,
+        `SELECT sheet_row AS "sheetRow", employee_name AS "name", to_char(work_date, 'YYYY-MM-DD') AS "workDate",
+                to_char(punch_in, 'HH24:MI') AS "punchIn", to_char(punch_out, 'HH24:MI') AS "punchOut",
+                is_open AS "isOpen", hours::float8 AS "hours", job_code AS "jobCode",
+                section_code AS "sectionCode", function_code AS "functionCode"
+         FROM paylocity.temp_punch WHERE work_date IS NOT NULL`,
       ),
       keys: await q<{ key: string }>(
         `SELECT DISTINCT k.key
-         FROM "RawPaylocity"."DataRow" AS d
-         JOIN "RawPaylocity"."LatestFile" AS l USING ("FileId")
-         CROSS JOIN LATERAL jsonb_object_keys(d."RowJson") AS k (key)
-         WHERE d."ReportKey" = $1`,
+         FROM raw_paylocity.data_row AS d
+         JOIN raw_paylocity.latest_file AS l USING (file_id)
+         CROSS JOIN LATERAL jsonb_object_keys(d.row_json) AS k (key)
+         WHERE d.report_key = $1`,
         [TEMP_REPORT_KEY],
       ),
     }));

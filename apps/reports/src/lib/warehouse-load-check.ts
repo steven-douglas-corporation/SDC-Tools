@@ -1,7 +1,7 @@
 // ── Is the warehouse load current? (2026-11-13) ──────────────────────────────
 //
 // The rules behind the "warehouse_load" source. Pure on purpose, like
-// source-health.ts: the caller reads "Integration"."JobHealth" and the hours
+// source-health.ts: the caller reads integration.job_health and the hours
 // freshness row, this decides what they mean, and
 // tests/warehouse-load-check.test.ts asserts it.
 //
@@ -12,13 +12,13 @@
 // itself healthy every hour. Two questions catch that, and this answers both:
 //
 //   1. Did the load run? Every expected job must have succeeded since its latest
-//      business-day deadline. The warehouse computes that ("IsOverdue") because
+//      business-day deadline. The warehouse computes that (is_overdue) because
 //      it owns the run log and the holiday calendar.
 //   2. Did the data move? Even when the load "succeeded", the hours must reach
 //      the business day before that deadline. This catches Paylocity delivering
 //      an old or empty file to a load that ran fine.
 
-/** One row of "Integration"."JobHealth". */
+/** One row of integration.job_health. */
 export type WarehouseJobHealth = {
   jobName: string;
   description: string;

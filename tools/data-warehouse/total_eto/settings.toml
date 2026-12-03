@@ -1,0 +1,45 @@
+# Settings for total_eto_copy.py. No passwords here: they are read from the
+# Windows Credential Manager of the account that runs the job (see the README).
+
+[source]
+server = "SERVER-APP1.stevendouglas.local"
+database = "SDC"
+driver = "ODBC Driver 17 for SQL Server"
+# No username: the job signs in as the Windows account that runs it
+# (SERVER-APP1\svc-datawarehouse), which has read-only access to SDC. There is
+# no password to store. To use a SQL login instead, set username here and store
+# its password with: python -m keyring set datawarehouse-total-eto <username>
+# username = "..."
+
+[warehouse]
+host = "localhost"
+port = 5432
+dbname = "DataWarehouse"           # case-sensitive; quote it in SQL: "DataWarehouse"
+user = "dw_loader"
+
+[copy]
+# Every table in Total ETO is copied except these. Patterns use * and ?, and
+# [A-Z] for "one capital letter"; names are matched exactly as Total ETO spells them.
+exclude_tables = [
+    "tblEventLog",                    # 529 MB of audit rows (2026-12-02), no use in the model
+    "tblAppServiceTokens",            # sign-in tokens
+    "tblEmployeeAppServiceTokens",    # sign-in tokens
+    "tblKioskAuthenticator",          # sign-in secrets
+    "tblTemporaryPasscode",           # sign-in passcodes
+    "tblSystemProperties",            # settings rows that include the SMTP password and QuickBooks tokens
+    "_tempBackup*",                   # someone's one-off backup tables
+    "i[A-Z]*",                       # import templates (iEmployees, iCompanies): staging for uploads, not data
+    "dtproperties",                   # SQL Server diagram storage
+    "sysdiagrams",
+]
+
+# Columns left out of tables that are otherwise copied, as "Table.Column".
+exclude_columns = [
+    "tblEmployee.EmpBaseHourlyCost",  # pay
+    "tblApplication.License",         # the vendor's licence key
+]
+
+# A safety net for what the two lists miss, and for columns a Total ETO upgrade
+# adds later: any column whose name contains one of these words is left out,
+# unless it is a yes/no column (RequirePasswordChange is harmless).
+sensitive_words = ["password", "passcode", "token", "secret", "mfa"]
