@@ -118,11 +118,18 @@ function Test-Tail([string]$file, [string]$needle) {
   } finally { $fs.Dispose() }
 }
 
+# Deletes one file for housekeeping. A file that cannot be deleted (held open by antivirus, a copy job,
+# someone restoring from it) is logged and reported as a failure, but never stops the run or the dumps.
+function Remove-Safe([string]$path, [string]$what) {
+  try { Remove-Item -LiteralPath $path -Force -ErrorAction Stop; Write-Log "${what}: removed $(Split-Path $path -Leaf)" }
+  catch { Write-Log "${what}: could not remove $(Split-Path $path -Leaf): $($_.Exception.Message)"; $msg = "Cleanup could not delete $(Split-Path $path -Leaf)"; if (-not $script:Failures.Contains($msg)) { $script:Failures.Add($msg) } }
+}
+
 # Files from a killed run. Only ever called while holding the single-instance lock.
 function Remove-Leftovers {
   foreach ($dir in $MysqlDir, $PgDir) {
     Get-ChildItem $dir -File -Filter '*.partial' -ErrorAction SilentlyContinue | ForEach-Object {
-      Remove-Item $_.FullName -Force; Write-Log "Cleanup: removed leftover $($_.Name)"
+      Remove-Safe $_.FullName 'Cleanup (leftover)'
     }
   }
 }
@@ -140,12 +147,12 @@ function Invoke-Retention([int]$days) {
       $newest = ($grp.Group | Sort-Object Stamp -Descending | Select-Object -First 1).File.FullName
       foreach ($x in $grp.Group) {
         if ($x.File.FullName -ne $newest -and $x.File.LastWriteTime -lt $cut) {
-          Remove-Item $x.File.FullName -Force; Write-Log "Retention: removed $($x.File.Name)"
+          Remove-Safe $x.File.FullName 'Retention'
         }
       }
     }
   }
-  Get-ChildItem $LogDir -File -Filter 'backup_*.log' | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | Remove-Item -Force
+  Get-ChildItem $LogDir -File -Filter 'backup_*.log' | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | ForEach-Object { Remove-Safe $_.FullName 'Log cleanup' }
 }
 
 if ($TestTeams) {
