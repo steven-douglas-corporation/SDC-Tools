@@ -93,7 +93,7 @@ Fill `SMTP_*` in `.env`. Without those vars, @mentions still get logged to the `
 - **Real-time sync.** Open two browser tabs — edits in one show up in the other within a second.
 - **Optimistic concurrency.** Two users editing the same row → second save returns 409 + the latest server row instead of silent overwrite.
 - **Role-based access.** `viewer` / `editor` / `admin`. Set per user via `create-admin.js`. With `AUTH_ENABLED=false` everyone is treated as admin.
-- **Automated backups.** `ops.js` runs `mysqldump` on a schedule; dumps land in `backups/` (gitignored) with configurable retention.
+- **Backups.** Nightly backups of every SDC database (all MySQL databases and the PostgreSQL DataWarehouse) are taken by the server's Windows scheduled task "SDC Nightly DB Backup" (19:00 ET, kept 7 days, Teams alerts), not by the Scheduler. An admin can still start a one-off dump of this app's database with `POST /api/backup` (`ops.js`); it lands in `backups/` (gitignored).
 
 ---
 
@@ -159,9 +159,9 @@ All env vars except `MYSQL_*` are optional. Defaults shown below.
 
 | Var | Default | Effect |
 |---|---|---|
-| `BACKUP_DIR` | `./backups` | Where mysqldump files land |
-| `BACKUP_KEEP_DAYS` | `14` | Days before old dumps are deleted |
-| `MYSQLDUMP_PATH` | `mysqldump` | Path to mysqldump binary if not on PATH |
+| `BACKUP_DIR` | `./backups` | Where a manual dump (`POST /api/backup`) lands |
+| `BACKUP_KEEP_DAYS` | `14` | Days before old manual dumps are deleted (pruned when a manual dump runs) |
+| `MYSQLDUMP_PATH` | `mysqldump` | Path to mysqldump binary if not on PATH (manual dump only) |
 
 ---
 
