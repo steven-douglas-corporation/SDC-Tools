@@ -395,6 +395,20 @@ const ADMIN_GROUP: NavGroup = {
         </Icon>
       ),
     },
+    // Version History (2026-12-03): what was deployed to the server and when. A record that is
+    // read, like the two above, and about every tool. Open to everyone (OPEN_TO_ALL_PATHS in
+    // lib/route-permissions.ts), like Feedback.
+    {
+      href: "/admin/version-history",
+      label: "Version History",
+      isActive: (p) => p === "/admin/version-history",
+      icon: (
+        <Icon>
+          <circle cx="8" cy="8" r="5.75" />
+          <path d="M8 4.75 V8 L10.25 9.5" strokeLinecap="round" strokeLinejoin="round" />
+        </Icon>
+      ),
+    },
   ],
 };
 
