@@ -12970,14 +12970,30 @@ async function _vpoLoadLines(box) {
       </div>`;
     }).join('')}`;
 }
+// Tracking text comes from a free-text field on the PO in Total ETO, so it can be one number,
+// several, or a number with words around it ("UPS 1Z… and 1Z…", "PRO 1234567890 ships Fri").
+// Every tracking number found in it becomes its own carrier link; the words around them stay.
+// A run of 10+ digits no carrier pattern matches (freight PRO numbers) counts as a number
+// but gets no link.
+const _VPO_TRACK_RE = /1Z[0-9A-Z]{16}|[0-9]{10,}/gi;
+function _vpoTrackingUrl(n) {
+  if (/^1Z/i.test(n)) return `https://wwwapps.ups.com/tracking/tracking.cgi?tracknum=${encodeURIComponent(n)}`;
+  if (n.length === 12 || n.length === 15) return `https://www.fedex.com/fedextrack/?trknbr=${encodeURIComponent(n)}`;
+  if (n.length >= 20 && n.length <= 22) return `https://tools.usps.com/go/TrackConfirmAction?qtc_tLabels1=${encodeURIComponent(n)}`;
+  return '';
+}
+// True when the text holds at least one thing that looks like a tracking number.
+function _vpoHasTrackingNumber(t) { return /1Z[0-9A-Z]{16}|[0-9]{10,}/i.test(String(t || '')); }
 function _vpoTrackingLink(t) {
-  if (!t) return '';
-  const s = String(t).trim(); if (!s) return '';
-  let url = '';
-  if (/^1Z[0-9A-Z]{16}$/i.test(s)) url = `https://wwwapps.ups.com/tracking/tracking.cgi?tracknum=${encodeURIComponent(s)}`;
-  else if (/^\d{12}$|^\d{15}$/.test(s)) url = `https://www.fedex.com/fedextrack/?trknbr=${encodeURIComponent(s)}`;
-  else if (/^\d{20,22}$/.test(s)) url = `https://tools.usps.com/go/TrackConfirmAction?qtc_tLabels1=${encodeURIComponent(s)}`;
-  return url ? `<a class="vpo-track-link" href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(s)}</a>` : escapeHtml(s);
+  const s = String(t || '').trim(); if (!s) return '';
+  let out = '', last = 0;
+  for (const m of s.matchAll(_VPO_TRACK_RE)) {
+    out += escapeHtml(s.slice(last, m.index));
+    const url = _vpoTrackingUrl(m[0]);
+    out += url ? `<a class="vpo-track-link" href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(m[0])}</a>` : escapeHtml(m[0]);
+    last = m.index + m[0].length;
+  }
+  return out + escapeHtml(s.slice(last));
 }
 function _vpoRows(all, st) {
   let rows = all.slice();
@@ -13040,8 +13056,9 @@ function renderVendorPOsPage() {
     if (r.eto_synced && VPO_ETO_ONLY.includes(c.key)) {
       const shown = c.type === 'date' ? _vpoFmtDate(val) : (val || '');
       const notInEto = c.key === 'tracking' && val && !r.tracking_from_eto;
-      const tip = notInEto ? 'Typed in the Scheduler before tracking moved to Total ETO. Enter it on the PO in Total ETO.' : 'From Total ETO. Change it on the PO in Total ETO.';
-      return `<label class="sp-field"><span>${escapeHtml(c.label)} <span class="vpo-eto-pill" title="${tip}">${notInEto ? 'NOT IN ETO' : 'ETO'}</span></span><input type="text" class="sp-dinput" disabled title="${tip}" value="${escapeHtml(shown)}"/></label>`;
+      const noNumber = c.key === 'tracking' && val && !notInEto && !_vpoHasTrackingNumber(val);
+      const tip = notInEto ? 'Typed in the Scheduler before tracking moved to Total ETO. Enter it on the PO in Total ETO.' : noNumber ? 'No tracking number found in what is entered on this PO in Total ETO. Correct it there.' : 'From Total ETO. Change it on the PO in Total ETO.';
+      return `<label class="sp-field"><span>${escapeHtml(c.label)} <span class="vpo-eto-pill" title="${tip}">${notInEto ? 'NOT IN ETO' : noNumber ? 'NO NUMBER FOUND' : 'ETO'}</span></span><input type="text" class="sp-dinput" disabled title="${tip}" value="${escapeHtml(shown)}"/></label>`;
     }
     const a = `data-id="${r.id}" data-field="${c.key}"`;
     let inp;
@@ -13076,7 +13093,7 @@ function renderVendorPOsPage() {
         ${isList ? `<span class="vpo-vendor${r.vendor ? ' vpo-filter-click' : ''}" ${r.vendor ? `data-fk="fVendor" data-fv="${escapeHtml(r.vendor)}"` : ''}>${escapeHtml(r.vendor || '')}</span>` : ''}
         <span class="vpo-eta">${etaStr}${slipMark}</span>
         ${isList ? `<span class="vpo-ship">${r.ship_date ? escapeHtml(_vpoFmtDate(r.ship_date)) : ''}</span>` : ''}
-        ${isList ? `<span class="vpo-track">${_vpoTrackingLink(r.tracking)}${r.eto_synced && r.tracking && !r.tracking_from_eto ? ' <span class="vpo-slip" title="Not in Total ETO yet. Enter this tracking on the PO in Total ETO.">!</span>' : ''}</span>` : ''}
+        ${isList ? `<span class="vpo-track">${_vpoTrackingLink(r.tracking)}${r.eto_synced && r.tracking && !r.tracking_from_eto ? ' <span class="vpo-slip" title="Not in Total ETO yet. Enter this tracking on the PO in Total ETO.">!</span>' : ''}${r.eto_synced && r.tracking_from_eto && r.tracking && !_vpoHasTrackingNumber(r.tracking) ? ' <span class="vpo-slip" title="No tracking number found in what is entered on this PO in Total ETO.">?</span>' : ''}</span>` : ''}
         ${isList ? `<span class="vpo-pm${r.pm ? ' vpo-filter-click' : ''}" ${r.pm ? `data-fk="fPm" data-fv="${escapeHtml(r.pm)}"` : ''}>${escapeHtml(r.pm || '')}</span>` : ''}
         ${isList ? `<span class="vpo-price">${priceCell}</span>` : ''}
         <label class="sp-done" title="Partial shipment"><input type="checkbox" data-id="${r.id}" data-field="partial" ${r.partial ? 'checked' : ''}/></label>

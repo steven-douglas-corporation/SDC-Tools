@@ -449,6 +449,10 @@ async function init() {
   // synced row with tracking means it was typed here before ETO became the only
   // place to enter it, and still has to be put into ETO (DEVPRAC-12).
   await pool.query(`ALTER TABLE vendor_pos ADD COLUMN tracking_from_eto TINYINT(1) DEFAULT 0`).catch(() => {});
+  // ETO's tracking field is free text with no length limit (several numbers on
+  // one PO); VARCHAR(255) cut the longest. Runs every boot and is a no-op after
+  // the first.
+  await pool.query(`ALTER TABLE vendor_pos MODIFY COLUMN tracking TEXT`).catch(() => {});
   // Separate Power BI job ID — lets a project link a different job number for
   // hours data than the one used for ETO (e.g. multi-job rollups like "1129&1143").
   await pool.query(`ALTER TABLE projects ADD COLUMN hours_job_id VARCHAR(255)`).catch(() => {});

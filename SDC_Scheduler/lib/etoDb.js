@@ -649,11 +649,11 @@ function isoDate(d) {
   return isNaN(dt) ? null : dt.toISOString().slice(0, 10);
 }
 
-// ETO's tracking text for a PO, trimmed; null when blank. vendor_pos.tracking
-// holds 255 characters and ETO's field is unlimited, so a longer note is cut.
+// ETO's tracking text for a PO, trimmed; null when blank. Kept whole: the field
+// is free text and can hold several numbers (vendor_pos.tracking is TEXT).
 function etoTracking(v) {
   const s = v == null ? '' : String(v).trim();
-  return s ? s.slice(0, 255) : null;
+  return s || null;
 }
 
 /**

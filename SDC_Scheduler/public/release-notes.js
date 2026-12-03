@@ -13,6 +13,8 @@ window.RELEASE_NOTES = [
       '   ▸ On a PO that comes from Total ETO (the ones with the ETO tag), PO Date, ETA, Delivery and Tracking # can no longer be typed in the Scheduler. They show greyed with an ETO tag. Change them on the PO in Total ETO and they show here at the next sync, which runs every 30 minutes.',
       '   ▸ Tracking is now read from the PO in Total ETO. Until now it was typed here only.',
       '   ▸ Tracking that was typed here and is not in Total ETO yet stays on the row with a "!" beside it, and says NOT IN ETO when the row is opened. Enter it on the PO in Total ETO and the mark clears at the next sync.',
+      '   ▸ Every tracking number in the entry is now its own link. An entry like "UPS 1Z… and 1Z…" used to show as plain text; each number now opens the carrier’s page.',
+      '   ▸ If what is entered on the PO in Total ETO has no tracking number in it, the row shows a "?" and says NO NUMBER FOUND when opened. Correct it on the PO in Total ETO.',
       '   ▸ Priority, PM, Comments, Ship Date and Lead (wks) are unchanged. POs added by hand with "+ Add PO" are unchanged.',
       '   ▸ A change the Scheduler will not save now says why, instead of only turning the box red.',
     ],
