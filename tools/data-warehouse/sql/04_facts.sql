@@ -165,3 +165,42 @@ BEGIN
     RETURN jsonb_build_object('employee', employee, 'job_hours', job_hours);
 END;
 $$;
+
+-- ── Rebuild the employee history ────────────────────────────────────────────
+-- Run by hand, once, after a change to what dimension.load_employee tracks or
+-- works out, when the existing history should show the new attributes too:
+--
+--   SELECT integration.rebuild_employee_history();
+--
+-- It empties the employee dimension, replays every roster snapshot since the
+-- history start through the current load, and reloads the job hours so each punch
+-- points at the rebuilt version in effect on its work date. One transaction: if
+-- anything fails, the warehouse keeps its previous state.
+--
+-- Employee keys are issued again, so every employee_key changes. Nothing outside
+-- fact.job_hours stores one (checked 2026-12-02: the reports app reads
+-- employee_id); check again before running this if that may have changed.
+--
+-- Without it nothing is lost: the next ordinary load gives every employee a new
+-- version carrying the new attributes, and older versions keep them NULL.
+CREATE OR REPLACE FUNCTION integration.rebuild_employee_history() RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE
+    n_before  int;
+    employee  jsonb;
+    job_hours jsonb;
+BEGIN
+    SELECT count(*) INTO n_before FROM dimension.employee WHERE employee_key > 0;
+
+    -- Facts point at the versions about to go; park them on Unknown until the reload.
+    UPDATE fact.job_hours SET employee_key = -1 WHERE employee_key > 0;
+    DELETE FROM dimension.employee WHERE employee_key > 0;
+    UPDATE integration.dimension_load SET last_snapshot_utc = NULL WHERE table_name = 'dimension.employee';
+
+    employee  := dimension.load_employee();
+    job_hours := fact.load_job_hours();
+    RETURN jsonb_build_object('versions_before', n_before,
+                              'versions_after', (SELECT count(*) FROM dimension.employee WHERE employee_key > 0),
+                              'employee', employee, 'job_hours', job_hours);
+END;
+$$;

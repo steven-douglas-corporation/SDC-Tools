@@ -17,11 +17,11 @@ $$;
 
 GRANT CONNECT ON DATABASE "DataWarehouse" TO reports_app;
 
-GRANT USAGE ON SCHEMA integration, raw_paylocity, paylocity, dimension, fact, catalog TO reports_app;
-GRANT SELECT ON ALL TABLES IN SCHEMA integration, raw_paylocity, paylocity, dimension, fact, catalog TO reports_app;
+GRANT USAGE ON SCHEMA integration, raw_paylocity, paylocity, reference, dimension, fact, catalog TO reports_app;
+GRANT SELECT ON ALL TABLES IN SCHEMA integration, raw_paylocity, paylocity, reference, dimension, fact, catalog TO reports_app;
 
 -- Tables and views dw_loader creates later are readable too, without re-running this.
-ALTER DEFAULT PRIVILEGES FOR ROLE dw_loader IN SCHEMA integration, raw_paylocity, paylocity, dimension, fact, catalog
+ALTER DEFAULT PRIVILEGES FOR ROLE dw_loader IN SCHEMA integration, raw_paylocity, paylocity, reference, dimension, fact, catalog
     GRANT SELECT ON TABLES TO reports_app;
 
 -- reports_dev: a developer laptop running the reports app against the warehouse. Read-only.

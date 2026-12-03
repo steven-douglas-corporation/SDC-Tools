@@ -81,7 +81,16 @@ SELECT
     nullif(btrim(d.row_json ->> 'Position Job Title'), '')       AS position_job_title,
     d.file_id,
     d.remote_modified_utc                                         AS snapshot_utc,
-    d.file_id = l.file_id                                       AS is_latest
+    d.file_id = l.file_id                                       AS is_latest,
+    -- Asked of Paylocity, not in the report yet (2026-12-02): these four are NULL
+    -- until the roster report carries columns with exactly these headers. Like every
+    -- other column they are read by header text, so they fill in with no change here
+    -- on the first file that has them. New columns go at the end: CREATE OR REPLACE
+    -- VIEW cannot insert one in the middle.
+    nullif(btrim(d.row_json ->> 'Department'), '')               AS department,
+    integration.try_date(d.row_json ->> 'Hire Date')             AS hire_date,
+    integration.try_date(d.row_json ->> 'Termination Date')      AS termination_date,
+    nullif(btrim(d.row_json ->> 'Employment Status'), '')        AS employment_status
 FROM raw_paylocity.data_row AS d
 LEFT JOIN raw_paylocity.latest_file AS l ON l.report_key = d.report_key
 WHERE d.report_key = 'employee_information';
@@ -89,7 +98,8 @@ WHERE d.report_key = 'employee_information';
 -- The current roster: the latest snapshot only.
 CREATE OR REPLACE VIEW paylocity.employee_information AS
 SELECT employee_id, first_name, last_name, job_title, supervisor_employee_id, is_active,
-       position_code, position_job_title, file_id, snapshot_utc
+       position_code, position_job_title, file_id, snapshot_utc,
+       department, hire_date, termination_date, employment_status
 FROM paylocity.employee_information_snapshot
 WHERE is_latest;
 
@@ -106,6 +116,20 @@ SELECT
     d.remote_modified_utc                                       AS snapshot_utc
 FROM raw_paylocity.data_row AS d
 JOIN raw_paylocity.latest_file AS l USING (file_id)
+WHERE d.report_key = 'position_families';
+
+-- Every Position_Families file ever loaded, so the employee dimension can use the
+-- families as they stood when each roster was taken (dimension.load_employee).
+-- position_family above stays the latest file only.
+CREATE OR REPLACE VIEW paylocity.position_family_snapshot AS
+SELECT
+    nullif(btrim(d.row_json ->> 'Family Code'), '')            AS family_code,
+    nullif(btrim(d.row_json ->> 'Family Name'), '')            AS family_name,
+    nullif(btrim(d.row_json ->> 'Position Code'), '')          AS position_code,
+    nullif(btrim(d.row_json ->> 'Title'), '')                  AS title,
+    d.file_id,
+    d.remote_modified_utc                                       AS snapshot_utc
+FROM raw_paylocity.data_row AS d
 WHERE d.report_key = 'position_families';
 
 -- Our position family overrides were a hand-maintained file on the share
