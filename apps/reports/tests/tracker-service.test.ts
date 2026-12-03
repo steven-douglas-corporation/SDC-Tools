@@ -1191,6 +1191,26 @@ test("timeline: cards run by start date under their parent, and a parent spans t
   );
 });
 
+test("timeline: the forecast mark grows in fixed buckets with the hours estimated, base when unknown", async () => {
+  const { effortDotSize, EFFORT_DOT_BASE } = await import("../src/modules/tracker/components/format");
+  // No estimate (null, undefined, 0, negative) keeps the plain base mark.
+  assert.equal(effortDotSize(null), EFFORT_DOT_BASE);
+  assert.equal(effortDotSize(undefined), EFFORT_DOT_BASE);
+  assert.equal(effortDotSize(0), EFFORT_DOT_BASE);
+  assert.equal(effortDotSize(-5), EFFORT_DOT_BASE);
+  // Four buckets over fixed thresholds, each strictly bigger than the last.
+  const light = effortDotSize(20); // < 40
+  const medium = effortDotSize(80); // 40–120
+  const heavy = effortDotSize(200); // 120–300
+  const huge = effortDotSize(500); // >= 300
+  assert.ok(EFFORT_DOT_BASE < light && light < medium && medium < heavy && heavy < huge);
+  // The thresholds are inclusive at the low end of each bucket.
+  assert.equal(effortDotSize(39.9), light);
+  assert.equal(effortDotSize(40), medium);
+  assert.equal(effortDotSize(120), heavy);
+  assert.equal(effortDotSize(300), huge);
+});
+
 test("a parent's own hours are flagged as not counted, and can be cleared", async () => {
   const { getTaskDetail } = await import("../src/modules/tracker/service/task-detail");
   const { getBoard, uncountedHours } = await import("../src/modules/tracker/service/queries");

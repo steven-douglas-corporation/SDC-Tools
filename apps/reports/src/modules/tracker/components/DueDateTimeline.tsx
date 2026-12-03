@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { CARD_BASE } from "@/components/ui/classnames";
 import type { Timeline as TimelineData } from "../service/timeline";
-import { localToday, shortDate } from "./format";
+import { effortDotSize, hours, localToday, shortDate } from "./format";
 import type { TimelineScale } from "./Timeline";
 
 // The portfolio as a single milestone line: one time axis, with each project's name stacked above
@@ -16,6 +16,8 @@ const HEAD = 44; // date-header height
 const LANE_H = 22; // one row of stacked labels
 const LABEL_H = 18;
 const AXIS_PAD = 14; // gap between the axis and the nearest label lane
+const TOP_PRIORITY_RANK = 3; // the top few in the portfolio stack rank get a ring on their mark
+const RING_GAP = 3; // how far the priority ring sits outside the mark
 const SCALE_LABEL: Record<TimelineScale, string> = { fit: "Fit", quarter: "Quarters", year: "Years" };
 
 export type DueDateAnchor = "planned" | "forecast";
@@ -145,6 +147,17 @@ export function DueDateTimeline({
           Slip (planned → forecast)
         </li>
         <li className="flex items-center gap-1.5">
+          <span className="flex items-center gap-0.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-sdc-blue" />
+            <span className="h-3.5 w-3.5 rounded-full bg-sdc-blue" />
+          </span>
+          Bigger = more hours estimated
+        </li>
+        <li className="flex items-center gap-1.5">
+          <span className="h-3.5 w-3.5 rounded-full border-2 border-sdc-yellow-text" />
+          Top priority
+        </li>
+        <li className="flex items-center gap-1.5">
           <span className="h-4 w-px bg-sdc-navy" />
           {stale ? "The day the forecast was made for" : "Today"}
         </li>
@@ -225,11 +238,17 @@ export function DueDateTimeline({
             // The leader runs from the axis to the label's near edge.
             const leaderTop = side === "above" ? labelTop + LABEL_H : axisY;
             const leaderH = side === "above" ? axisY - (labelTop + LABEL_H) : labelTop - axisY;
+            const dotSize = effortDotSize(p.r.effortHours);
+            const topPriority = p.r.portfolioRank != null && p.r.portfolioRank <= TOP_PRIORITY_RANK;
             const said = [
               `${p.r.key} ${p.r.title}`,
               p.planned ? `planned ${shortDate(p.planned)}` : "no target date",
               p.forecast ? `forecast ${shortDate(p.forecast)}${late ? " (late)" : ""}` : "not forecast",
-            ].join(" · ");
+              p.r.effortHours ? `${hours(p.r.effortHours)} estimated` : null,
+              topPriority ? "top priority" : null,
+            ]
+              .filter(Boolean)
+              .join(" · ");
             return (
               <div key={p.r.id} title={said}>
                 {/* slip on the axis */}
@@ -243,9 +262,24 @@ export function DueDateTimeline({
                 {pn != null && (
                   <div style={{ left: x(pn) - 4, top: axisY - 4 }} className="absolute h-2 w-2 rotate-45 border border-sdc-navy bg-white" />
                 )}
-                {/* forecast dot */}
+                {/* priority ring — sits just outside the mark on the top-ranked projects */}
+                {fn != null && topPriority && (
+                  <div
+                    style={{
+                      left: x(fn) - dotSize / 2 - RING_GAP,
+                      top: axisY - dotSize / 2 - RING_GAP,
+                      width: dotSize + RING_GAP * 2,
+                      height: dotSize + RING_GAP * 2,
+                    }}
+                    className="absolute rounded-full border-2 border-sdc-yellow-text"
+                  />
+                )}
+                {/* forecast dot — its size says how big the project is (hours estimated) */}
                 {fn != null && (
-                  <div style={{ left: x(fn) - 3.5, top: axisY - 3.5 }} className={`absolute h-[7px] w-[7px] rounded-full ${late ? "bg-sdc-red" : "bg-sdc-blue"}`} />
+                  <div
+                    style={{ left: x(fn) - dotSize / 2, top: axisY - dotSize / 2, width: dotSize, height: dotSize }}
+                    className={`absolute rounded-full ${late ? "bg-sdc-red" : "bg-sdc-blue"}`}
+                  />
                 )}
                 {/* leader from the axis up/down to the label */}
                 <div style={{ left: p.ax, top: leaderTop, height: Math.max(0, leaderH) }} className="absolute w-px bg-sdc-gray-400" />
