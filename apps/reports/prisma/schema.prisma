@@ -1299,6 +1299,10 @@ model BuildReadinessJobSnapshot {
   // jobs failed to upsert with MySQL error 1406 "Data too long for column"
   // before this fix), silently dropping that job's snapshot every refresh.
   detailJson          String    @db.LongText
+  // Each assembly's own parts (itemId, qty, in hand), for Open POs' Split by assembly — see
+  // lib/build-readiness-assembly-parts.ts. Apart from detailJson so the Build Readiness page,
+  // which ships detailJson to the browser, does not carry it. Null until a pass writes it.
+  assemblyPartsJson   String?   @db.LongText
   computedAt          DateTime  @default(now())
 
   @@index([overallReadinessPct])

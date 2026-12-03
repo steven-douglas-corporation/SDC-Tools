@@ -34,6 +34,7 @@ import {
 } from "@/lib/job-bom-rules";
 import { flattenBomParts } from "@/lib/po-detail";
 import { walkJobBomUnits } from "@/lib/build-readiness-tree";
+import { assemblyPartsOf, type AssemblyParts } from "@/lib/build-readiness-assembly-parts";
 import { etcActiveJobFilter } from "@/lib/job-filters";
 import type { BlockerEntry, BlockerReason, AssemblyDetail, JobDetail, UpcomingDeliveryEntry } from "@/lib/build-readiness-types";
 
@@ -295,6 +296,8 @@ export function classifyJobBom(bom: JobBom, jobId: string, jobName: string, now:
   materialValueTotal: number;
   materialValueAtRisk: number;
   nextUnlockDate: string | null;
+  /** Each unit's own parts, for Open POs' Split by assembly: stored apart from `detail` (build-readiness-assembly-parts.ts). */
+  assemblyParts: AssemblyParts[];
 } {
   const assemblies: AssemblyDetail[] = [];
   const blockers: BlockerEntry[] = [];
@@ -408,6 +411,7 @@ export function classifyJobBom(bom: JobBom, jobId: string, jobName: string, now:
     materialValueTotal,
     materialValueAtRisk,
     nextUnlockDate,
+    assemblyParts: assemblyPartsOf(bom),
   };
 }
 
@@ -423,6 +427,7 @@ async function upsertSnapshot(jobId: string, jobName: string, customer: string |
     overallReadinessPct: 0, requiredQtyTotal: 0, coveredQtyTotal: 0, assembliesTotal: 0, assembliesReady: 0, assembliesPartial: 0, assembliesBlocked: 0,
     partsUncovered: 0, partsOnOrder: 0, partsPastDue: 0, partsDueSoon7d: 0,
     materialValueTotal: 0, materialValueAtRisk: 0, nextUnlockDate: null as string | null,
+    assemblyParts: null,
   };
   // ── computedAt is a JS Date, never NOW(3) (2026-08-24) ────────────────────
   //
@@ -443,13 +448,15 @@ async function upsertSnapshot(jobId: string, jobName: string, customer: string |
   // That file was fixed; this one was missed. A JS Date parameter is the
   // established fix, so it is what is used here.
   const detailJson = JSON.stringify(c.detail);
+  // Null with no BOM walked (failed / empty), as `detail` is emptied: Open POs then says so.
+  const assemblyPartsJson = c.assemblyParts ? JSON.stringify(c.assemblyParts) : null;
   await prisma.$executeRaw`
     INSERT INTO BuildReadinessJobSnapshot
       (jobId, jobName, customer, status, overallReadinessPct, requiredQtyTotal, coveredQtyTotal, assembliesTotal, assembliesReady, assembliesPartial, assembliesBlocked,
-       partsUncovered, partsOnOrder, partsPastDue, partsDueSoon7d, materialValueTotal, materialValueAtRisk, nextUnlockDate, detailJson, computedAt)
+       partsUncovered, partsOnOrder, partsPastDue, partsDueSoon7d, materialValueTotal, materialValueAtRisk, nextUnlockDate, detailJson, assemblyPartsJson, computedAt)
     VALUES
       (${jobId}, ${jobName}, ${customer}, ${status}, ${c.overallReadinessPct}, ${c.requiredQtyTotal}, ${c.coveredQtyTotal}, ${c.assembliesTotal}, ${c.assembliesReady}, ${c.assembliesPartial}, ${c.assembliesBlocked},
-       ${c.partsUncovered}, ${c.partsOnOrder}, ${c.partsPastDue}, ${c.partsDueSoon7d}, ${c.materialValueTotal}, ${c.materialValueAtRisk}, ${c.nextUnlockDate ? new Date(c.nextUnlockDate) : null}, ${detailJson}, ${new Date()})
+       ${c.partsUncovered}, ${c.partsOnOrder}, ${c.partsPastDue}, ${c.partsDueSoon7d}, ${c.materialValueTotal}, ${c.materialValueAtRisk}, ${c.nextUnlockDate ? new Date(c.nextUnlockDate) : null}, ${detailJson}, ${assemblyPartsJson}, ${new Date()})
     ON DUPLICATE KEY UPDATE
       jobName = VALUES(jobName), customer = VALUES(customer), status = VALUES(status),
       overallReadinessPct = VALUES(overallReadinessPct), requiredQtyTotal = VALUES(requiredQtyTotal), coveredQtyTotal = VALUES(coveredQtyTotal),
@@ -457,7 +464,7 @@ async function upsertSnapshot(jobId: string, jobName: string, customer: string |
       assembliesReady = VALUES(assembliesReady), assembliesPartial = VALUES(assembliesPartial), assembliesBlocked = VALUES(assembliesBlocked),
       partsUncovered = VALUES(partsUncovered), partsOnOrder = VALUES(partsOnOrder), partsPastDue = VALUES(partsPastDue), partsDueSoon7d = VALUES(partsDueSoon7d),
       materialValueTotal = VALUES(materialValueTotal), materialValueAtRisk = VALUES(materialValueAtRisk),
-      nextUnlockDate = VALUES(nextUnlockDate), detailJson = VALUES(detailJson), computedAt = VALUES(computedAt)
+      nextUnlockDate = VALUES(nextUnlockDate), detailJson = VALUES(detailJson), assemblyPartsJson = VALUES(assemblyPartsJson), computedAt = VALUES(computedAt)
   `;
 }
 
