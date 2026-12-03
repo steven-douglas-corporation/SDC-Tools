@@ -344,5 +344,29 @@ module.exports = {
       merge_logs:    true,
     },
 
+    // ── SDC Notify ───────────────────────────────────────────────────────────
+    // Operational alerts for everything on this server: Teams first, email as
+    // fallback, and check-ins for jobs that must run (ADR 0009, tools/notify).
+    // Localhost only; do not open 4016 in the firewall. Node runs the
+    // TypeScript directly, so there is no build and nothing to install.
+    // tools/notify/watchdog.ps1 (a scheduled task, outside pm2) reports this
+    // process itself being down.
+    {
+      name:          'sdc-notify',
+      script:        'src/server.ts',
+      cwd:           './tools/notify',
+      env: {
+        NOTIFY_PORT:      '4016',
+        NODE_ENV:         'production',
+        NODE_NO_WARNINGS: '1',
+      },
+      watch:         false,
+      max_restarts:  10,
+      restart_delay: 5000,
+      max_memory_restart: '200M',
+      log_date_format: 'YYYY-MM-DD HH:mm:ss',
+      merge_logs:    true,
+    },
+
   ],
 };
