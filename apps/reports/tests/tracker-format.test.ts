@@ -235,9 +235,11 @@ test("the roster's teams become departments in two levels, with nothing the trac
 
 test("the department filter and grouping read the address, and keep rank order inside a department", async () => {
   const { byDepartment, departmentView, projectsFor } = await import("../src/modules/tracker/components/format");
-  const none = { forIds: [], byIds: [], grouped: false, lens: "for", level: "group" };
+  const none = { forIds: [], byIds: [], grouped: false, byState: false, lens: "for", level: "group" };
   assert.deepEqual(departmentView({}), none);
   assert.deepEqual(departmentView({ for: "12", group: "1" }), { ...none, forIds: [12], grouped: true });
+  // Grouping by state is its own flag, and never sets the department `grouped`.
+  assert.deepEqual(departmentView({ group: "state" }), { ...none, byState: true });
   // Several at once, in either filter, and both together.
   assert.deepEqual(departmentView({ for: "12,14", by: "7" }), { ...none, forIds: [12, 14], byIds: [7] });
   assert.deepEqual(departmentView({ for: ["7,7,x,-3", "9"] }).forIds, [7], "repeats and non-ids are dropped");
@@ -273,6 +275,7 @@ test("the project list's view is read from the address and written back without 
     forIds: [],
     byIds: [],
     grouped: false,
+    byState: false,
     lens: "for",
     level: "group",
     sort: "rank",
@@ -327,6 +330,7 @@ test("the project list's view is read from the address and written back without 
     forIds: [12],
     byIds: [],
     grouped: true,
+    byState: false,
     lens: "for",
     level: "group",
     sort: "value",
@@ -374,6 +378,9 @@ test("the project list's view is read from the address and written back without 
   assert.equal(F.listHref({ ...plain, grouped: true, level: "team" }), "/tracker?group=for-team");
   assert.equal(F.ranksLocked({ ...plain, grouped: true, level: "team" }), true, "grouped by department within a group");
   assert.equal(F.ranksLocked({ ...plain, grouped: true }), false);
+  // Grouping by state writes group=state and locks ranks (the list is in state order, not rank order).
+  assert.equal(F.listHref({ ...plain, byState: true }), "/tracker?group=state");
+  assert.equal(F.ranksLocked({ ...plain, byState: true }), true, "grouped by state is not rank order");
   assert.equal(F.ranksLocked({ ...plain, forIds: [3] }), true);
   assert.equal(F.ranksLocked({ ...plain, sort: "name" }), true);
   assert.equal(F.ranksLocked({ ...plain, only: "active" }), true);
@@ -549,6 +556,16 @@ test("narrowing the project list: finished hidden, search, one figure, sorting w
   );
   assert.deepEqual(keys({ grouped: true }), ["ETC", "WH", "OLD", "PAY"], "by department, no department last");
   assert.deepEqual(keys({ grouped: true, sort: "name" }), ["ETC", "OLD", "WH", "PAY"], "sorted inside each department");
+  assert.deepEqual(
+    keys({ byState: true }),
+    ["OLD", "WH", "ETC", "PAY"],
+    "by state: planned, then active in rank order, then on hold",
+  );
+  assert.deepEqual(
+    keys({ byState: true, sort: "name" }),
+    ["OLD", "ETC", "WH", "PAY"],
+    "by state, sorted by name inside each state",
+  );
 
   // The figures describe the list before one of them narrows it.
   const chosen = F.narrowProjects(all, { ...view, only: "at-risk" }, null);

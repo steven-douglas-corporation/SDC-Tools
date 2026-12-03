@@ -128,6 +128,7 @@ export default async function TrackerPage({
         valueOptions={valueOptions}
         assigneeOptions={assigneeOptions}
         grouped={view.grouped}
+        byState={view.byState}
         // No project at all is a different thing from none matching, and is said differently.
         narrowed={everyProject.length > 0}
         clearHref="/tracker"
