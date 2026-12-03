@@ -2,6 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { CARD_SIZES, readCardSize, serverCardSize, subscribeCardSize, writeCardSize } from "@/lib/open-pos-card-size";
+import { readOpenPosPrefs, writeOpenPosPrefs } from "@/lib/open-pos-prefs";
 import { OpenPoGroupDetail } from "@/components/open-pos/OpenPoGroupDetail";
 import { SupplierAvatar } from "@/components/procurement/PoDetailPanel";
 import { ListCard, ListCardGrid, type ListCardColumn, type ListCardGroupBy, type ListCardSort } from "@/components/ui/ListCard";
@@ -1253,6 +1254,75 @@ export function OpenPosClient({
   const expectedOpts = useMemo(() => expectedOptions(data.asOf, soonDays), [data.asOf, soonDays]);
   // Advanced's job-status choices: every status of a loaded job.
   const statusOptions = useMemo(() => [...new Set(data.allJobs.map((j) => j.status))].sort(), [data.allJobs]);
+
+  // ── Filters and layout kept per browser (open-pos-prefs.ts, 2026-12-03, by request) ──────
+  // Restored once, after the first render: localStorage isn't there on the server, so reading it
+  // in useState would make the hydration render disagree. Saved on every change after that,
+  // never before (`restored`), so the defaults of the first render can't overwrite what's kept.
+  // A landing on a job or supplier (the URL) keeps its own grouping.
+  const [restored, setRestored] = useState(false);
+  useEffect(() => {
+    const p = readOpenPosPrefs(
+      {
+        tile: ["soon", "notReceived", "late", "here", "all"],
+        timelineTile: TIMELINE_PICKS,
+        filterMode: ["basic", "advanced"],
+        groupBy: ["projects", "suppliers"],
+        sort: (g) => (g === "projects" ? PROJECT_SORTS : SUPPLIER_SORTS),
+        timelineSort: TIMELINE_SORTS,
+        dotsBy: ["status", "required"],
+        adv: {
+          received: ADV_OPTIONS.received.map((o) => o.id),
+          timing: ADV_OPTIONS.timing.map((o) => o.id),
+          invoiced: ADV_OPTIONS.invoiced.map((o) => o.id),
+          required: ADV_OPTIONS.required.map((o) => o.id),
+          expected: expectedOptions(data.asOf, SOON_DAYS_DEFAULT).map((o) => o.id),
+          tracking: ADV_OPTIONS.tracking.map((o) => o.id),
+          assembly: ADV_OPTIONS.assembly.map((o) => o.id),
+          jobStatus: statusOptions,
+        },
+      },
+      initial?.focus ? groupBy : "projects",
+    );
+    /* eslint-disable react-hooks/set-state-in-effect -- a one-time restore after hydration, as ProjectViewsMenu.tsx does */
+    if (p.tile) setTile(p.tile as TileId | "here");
+    if (p.timelineTile) setTimelineTile(p.timelineTile as TileId);
+    if (p.soonDays != null) setSoonDays(p.soonDays);
+    if (p.trackedOnly != null) setTrackedOnly(p.trackedOnly);
+    if (p.excludeLoose != null) setExcludeLoose(p.excludeLoose);
+    if (p.filterMode) setFilterMode(p.filterMode as FilterMode);
+    if (p.adv) setAdv({ ...NO_ADV_FILTERS, ...Object.fromEntries(Object.entries(p.adv).map(([k, ids]) => [k, new Set(ids)])) });
+    if (p.groupBy && !initial?.focus) setGroupBy(p.groupBy as GroupBy);
+    if (p.sort && (!initial?.focus || (groupBy === "projects" ? PROJECT_SORTS : SUPPLIER_SORTS).includes(p.sort as CardSort))) setSort(p.sort as CardSort);
+    if (p.timelineSort) setTimelineSort(p.timelineSort as TimelineGroupSort);
+    if (p.bySupplier != null) setBySupplier(p.bySupplier);
+    if (p.byAssembly != null) setByAssembly(p.byAssembly);
+    if (p.byProject != null) setByProject(p.byProject);
+    if (p.dotsBy) setDotsBy(p.dotsBy as DotsBy);
+    setRestored(true);
+    /* eslint-enable react-hooks/set-state-in-effect */
+    // Once, on arrival: later changes are the user's own and are saved below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (!restored) return;
+    writeOpenPosPrefs({
+      tile,
+      timelineTile,
+      soonDays,
+      trackedOnly,
+      excludeLoose,
+      filterMode,
+      adv: Object.fromEntries(Object.entries(adv).map(([k, ids]) => [k, [...ids]])),
+      groupBy,
+      sort,
+      timelineSort,
+      bySupplier,
+      byAssembly,
+      byProject,
+      dotsBy,
+    });
+  }, [restored, tile, timelineTile, soonDays, trackedOnly, excludeLoose, filterMode, adv, groupBy, sort, timelineSort, bySupplier, byAssembly, byProject, dotsBy]);
   // How many POs each box would leave, on top of the search and the other groups' ticks.
   const advCount = useMemo(
     () =>
