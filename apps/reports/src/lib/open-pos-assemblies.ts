@@ -193,3 +193,52 @@ export function readinessOrder(by: "gain" | "least", a: CardReadiness, b: CardRe
   const gain = (r: CardReadiness) => (r.after ?? r.now ?? 0) - (r.now ?? 0);
   return by === "gain" ? gain(b) - gain(a) || a.now - b.now : a.now - b.now || gain(b) - gain(a);
 }
+
+// ── One PO's effect on its job and assemblies: Open POs' PO panel (2026-12-03, by request) ─
+//
+// The panel answers "what does this PO do for the build": for each job it charges, the job's
+// readiness now and once this PO's lines arrive, and the same for each assembly its parts are
+// for, with the lines that feed each one. The same figures as the card's bar and the assembly
+// headings, from this one PO. Lines in no assembly are listed apart, and charges apart again.
+
+export type PoAssemblyImpact = { key: string; label: string; loose: boolean; readiness: AssemblyReadiness; lineIds: string[] };
+export type PoJobImpact = {
+  jobId: string;
+  /** The whole job; null when Build Readiness has no job figure for it. */
+  job: AssemblyReadiness | null;
+  /** The assemblies this PO's lines are for, the biggest gain first. */
+  assemblies: PoAssemblyImpact[];
+  /** Part lines whose part is on no assembly of the job's BOM at all. */
+  notOnBom: string[];
+  /** Shipping, fee and tariff lines: not parts, no effect on readiness. */
+  charges: string[];
+};
+
+/** What one PO does for one job it charges; null when the job has no assemblies in Build Readiness. */
+export function poImpact(row: OpenPoRow, jobId: string, ja: JobAssemblies | undefined): PoJobImpact | null {
+  if (!ja) return null;
+  const incoming = incomingByItem([row], jobId);
+  const index = assemblyIndex(ja.units);
+  const units = new Map(ja.units.map((u) => [u.key, u]));
+  const byUnit = new Map<string, string[]>();
+  const notOnBom: string[] = [];
+  const charges: string[] = [];
+  for (const l of row.items) {
+    if (l.jobId !== jobId) continue;
+    if (isChargeLine(l)) {
+      charges.push(l.lineId);
+      continue;
+    }
+    const keys = l.itemId != null ? index.get(l.itemId) : undefined;
+    if (!keys?.length) notOnBom.push(l.lineId);
+    else for (const k of keys) byUnit.set(k, [...(byUnit.get(k) ?? []), l.lineId]);
+  }
+  const gain = (r: AssemblyReadiness) => (r.after ?? 0) - (r.now ?? 0);
+  const assemblies = [...byUnit]
+    .map(([key, lineIds]) => {
+      const u = units.get(key)!;
+      return { key, label: u.label, loose: isLooseUnitKey(key), readiness: assemblyReadiness(u, incoming), lineIds };
+    })
+    .sort((a, b) => gain(b.readiness) - gain(a.readiness) || a.label.localeCompare(b.label));
+  return { jobId, job: ja.job ? assemblyReadiness(ja.job, incoming) : null, assemblies, notOnBom, charges };
+}

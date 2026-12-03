@@ -10,6 +10,7 @@ import { buildOpenPos, type OpenPoJob } from "../src/lib/open-pos-rules";
 import {
   readinessForItems,
   readinessOrder,
+  poImpact,
   assembliesForItems,
   assemblyIndex,
   assemblyKeysOf,
@@ -229,4 +230,33 @@ test("ordering project cards by readiness: biggest gain, least ready; no data la
   assert.deepEqual(order("gain"), ["tie", "small", "big", "stuck", "none"]);
   assert.deepEqual(order("least"), ["stuck", "tie", "small", "big", "none"]);
   assert.equal(readinessOrder("gain", cards.none, { now: null, after: null }), 0);
+});
+
+test("one PO's effect on its job: the job and each assembly it feeds, not-on-BOM and charges apart", () => {
+  // Job 1101: part 11 in real assembly "S10/1/2" and in section S10's loose parts; 99 on no assembly.
+  const ja = {
+    computedAt: "2026-11-06T12:00:00.000Z",
+    units: [
+      { key: "S10/1/2", label: "A-100 — Frame", requiredQty: 16, coveredQty: 7, items: { "11": [10, 2] as [number, number] } },
+      { key: "S10/S10-loose", label: "Loose parts · S10", requiredQty: 4, coveredQty: 1, items: { "11": [3, 1] as [number, number] } },
+    ],
+    job: { requiredQty: 20, coveredQty: 8, items: { "11": [10, 2] as [number, number] } },
+  };
+  const mix = row("MIX"); // 1101: part 11 × 6 still to come, part 99 × 1, a SHIPPING charge
+  const i = poImpact(mix, "1101", ja)!;
+  // The job: 8 + 6 = 14 of 20.
+  assert.deepEqual(i.job, { now: 40, after: 70, requiredQty: 20, coveredQty: 8, coveredAfter: 14 });
+  // Both assemblies part 11 is in, the bigger gain first: loose 25 → 75 (+50), then A 44 → 81 (+37).
+  assert.deepEqual(
+    i.assemblies.map((a) => [a.label, a.loose, a.readiness.now, a.readiness.after]),
+    [
+      ["Loose parts · S10", true, 25, 75],
+      ["A-100 — Frame", false, 44, 81],
+    ],
+  );
+  const pn = (ids: string[]) => ids.map((id) => mix.items.find((l) => l.lineId === id)!.partNumber);
+  assert.equal(i.notOnBom.length, 1); // part 99
+  assert.deepEqual(pn(i.charges), ["SHIPPING"]);
+  // A job with no assemblies in Build Readiness: nothing to say.
+  assert.equal(poImpact(mix, "1102", undefined), null);
 });

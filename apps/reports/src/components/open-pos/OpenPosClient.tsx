@@ -8,7 +8,8 @@ import { ListCard, ListCardGrid, type ListCardColumn, type ListCardGroupBy, type
 import { Segmented } from "@/components/ui/Segmented";
 import { StepSlider } from "@/components/ui/StepSlider";
 import { searchRows, type SortDir, type TableColumnLogic } from "@/lib/data-table";
-import { OpenPoDetail } from "@/components/open-pos/OpenPoDetail";
+import { OpenPoPanel } from "@/components/open-pos/OpenPoPanel";
+import { READY_NOW_BAR, READY_THEN_BAR } from "@/components/open-pos/ReadinessBar";
 import { TrackingCell } from "@/components/open-pos/TrackingCell";
 import { PoTimeline, useFillHeight, type DotsBy, type RequiredState, type TimelinePo, type TimelineRow } from "@/components/open-pos/PoTimeline";
 import { loadOpenPoAssemblies, loadOpenPoReceivedDates, loadOpenPoRequiredDates, loadOpenPoTracking } from "@/lib/open-pos-actions";
@@ -608,10 +609,6 @@ function cardChip(late: number, oldestLate: number, linesPct: number): { text: s
 }
 const linesBar = (p: number) => (p >= 90 ? "bg-sdc-green" : p >= 60 ? "bg-sdc-yellow" : "bg-sdc-blue");
 const linesText = (p: number) => (p >= 90 ? "text-sdc-green-text" : p >= 60 ? "text-sdc-yellow-text" : "text-sdc-blue-dark");
-// A project card's readiness bar (2026-12-03, by request: one colour, no traffic lights): now,
-// then a lighter tint of the same colour for what the card's POs add once they arrive.
-const READY_NOW_BAR = "bg-sdc-blue";
-const READY_THEN_BAR = "bg-sdc-blue/30";
 
 /** The selected tile's figure, as the card subtitle says it: "$180,928 left to invoice". */
 const METRIC_PHRASE: Record<MetricId, string> = {
@@ -2276,7 +2273,10 @@ export function OpenPosClient({
       </div>
 
       {openPo && (
-        <OpenPoDetail
+        // Open POs' own PO panel (2026-12-03, by request): the PO's own lines, and what they do
+        // for the job's and its assemblies' readiness. Job Details' panel (the job's view of
+        // the parts) is a click away on its Job Details button.
+        <OpenPoPanel
           key={`${openPo.row.poNumber}::${openPo.jobId}`}
           row={openPo.row}
           jobId={openPo.jobId}
@@ -2285,6 +2285,7 @@ export function OpenPosClient({
             return { label: c.text, cls: c.cls };
           })()}
           jobName={(j) => jobName.get(j) ?? ""}
+          readiness={assemblies}
           schedulerVendorPosUrl={schedulerVendorPosUrl}
           onSeeOnTimeline={
             view === "timeline"
