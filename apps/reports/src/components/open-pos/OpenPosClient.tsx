@@ -12,7 +12,16 @@ import { OpenPoDetail } from "@/components/open-pos/OpenPoDetail";
 import { TrackingCell } from "@/components/open-pos/TrackingCell";
 import { PoTimeline, useFillHeight, type DotsBy, type RequiredState, type TimelinePo, type TimelineRow } from "@/components/open-pos/PoTimeline";
 import { loadOpenPoAssemblies, loadOpenPoReceivedDates, loadOpenPoRequiredDates, loadOpenPoTracking } from "@/lib/open-pos-actions";
-import { assemblyIndex, assemblyKeysOf, assemblyReadiness, incomingByItem, NO_ASSEMBLY, type JobAssemblies } from "@/lib/open-pos-assemblies";
+import {
+  assemblyIndex,
+  assemblyKeysOf,
+  assemblyReadiness,
+  assemblyStatusOf,
+  incomingByItem,
+  NO_ASSEMBLY,
+  onlyOutsideAssemblies,
+  type JobAssemblies,
+} from "@/lib/open-pos-assemblies";
 import { card, TOOLBAR_BTN_COMPACT, TOOLBAR_BTN_ACTIVE, TOOLBAR_BTN_NEUTRAL } from "@/components/ui/classnames";
 import { usd, usdExact } from "@/components/ui/format";
 import { fmtDate } from "@/lib/po-detail";
@@ -1022,7 +1031,10 @@ export function OpenPosClient({
   const [soonDays, setSoonDays] = useState(SOON_DAYS_DEFAULT);
   const [trackedOnly, setTrackedOnly] = useState(false);
   const [filterMode, setFilterMode] = useState<FilterMode>("basic");
-  const [adv, setAdv] = useState<AdvFilters>(NO_ADV_FILTERS);
+  const [advState, setAdv] = useState<AdvFilters>(NO_ADV_FILTERS);
+  // Every group present: state kept from before a group was added (a page open across an
+  // update) has none for it, which is nothing ticked.
+  const adv = useMemo(() => ({ ...NO_ADV_FILTERS, ...advState }), [advState]);
   const [view, setViewState] = useState<View>(initial?.view ?? "cards");
   // The view goes into the URL as it changes (no navigation), so a reload or a shared link
   // comes back to it. Writing only `view` drops a landing's job / supplier / po: they were a
@@ -1163,6 +1175,15 @@ export function OpenPosClient({
       live = false;
     };
   }, [data.rows]);
+  // Each job's ItemID → assemblies lookup, and each open PO's place against them ("in",
+  // "none", "nodata") for the Assembly filters. Empty until the assemblies are read.
+  const assemblyIndexByJob = useMemo(() => new Map([...assemblies.byJob].map(([j, a]) => [j, assemblyIndex(a.units)])), [assemblies.byJob]);
+  const assemblyOf = useMemo(
+    () => (assemblies.state === "ok" ? new Map(data.rows.map((r) => [r.poNumber, assemblyStatusOf(r, assemblyIndexByJob)])) : new Map<string, Set<string>>()),
+    [assemblies.state, data.rows, assemblyIndexByJob],
+  );
+  // Basic's "Hide POs not in an assembly" (2026-12-03, by request), on top of either list's pick.
+  const [hideNoAssembly, setHideNoAssembly] = useState(false);
 
   // Here has no timeline (nothing to place on it), but the Timeline has its own Basic list
   // without Here (2026-11-20), so every view can always be picked.
@@ -1200,8 +1221,8 @@ export function OpenPosClient({
   // date), Outstanding while any is past its expected date. A PO can be both.
   // What the Advanced tests need beyond the PO: today, the BOM's required dates, job statuses.
   const advCtx = useMemo(
-    () => ({ today: data.asOf, requiredByLine: required.byLine, jobStatus: new Map(data.allJobs.map((j) => [j.jobId, j.status])), trackedPos }),
-    [data.asOf, required.byLine, data.allJobs, trackedPos],
+    () => ({ today: data.asOf, requiredByLine: required.byLine, jobStatus: new Map(data.allJobs.map((j) => [j.jobId, j.status])), trackedPos, assemblyOf }),
+    [data.asOf, required.byLine, data.allJobs, trackedPos, assemblyOf],
   );
   // Advanced's Expected week choices: before this week, this week and the next ones, later, no date.
   const weekOpts = useMemo(() => weekOptions(data.asOf), [data.asOf]);
@@ -1217,6 +1238,7 @@ export function OpenPosClient({
         required: ADV_OPTIONS.required.map((o) => o.id),
         week: weekOpts.map((o) => o.id),
         tracking: ADV_OPTIONS.tracking.map((o) => o.id),
+        assembly: ADV_OPTIONS.assembly.map((o) => o.id),
         jobStatus: statusOptions,
       }),
     [data.rows, searchIn, query, adv, advCtx, weekOpts, statusOptions],
@@ -1225,32 +1247,49 @@ export function OpenPosClient({
   // Basic's Has tracking box narrows the open POs under either list's pick. Here isn't read for
   // tracking (open POs only), so it doesn't apply there.
   const trackFilter = filterMode === "basic" && mode === "open" && trackedOnly;
+  // Basic's Hide POs not in an assembly: only once the assemblies are read (until then nothing
+  // is known to be outside one). Open POs only, like Has tracking.
+  const assemblyFilter = filterMode === "basic" && mode === "open" && hideNoAssembly && assemblies.state === "ok";
   const shown = useMemo(
     () =>
       searchRows(
         mode === "here"
           ? data.here
           : filterMode === "basic"
-            ? data.rows.filter((r) => inTile(r, basicTile as TileId, advCtx, soonDays) && (!trackFilter || trackedPos.has(r.poNumber)))
+            ? data.rows.filter(
+                (r) =>
+                  inTile(r, basicTile as TileId, advCtx, soonDays) &&
+                  (!trackFilter || trackedPos.has(r.poNumber)) &&
+                  (!assemblyFilter || !onlyOutsideAssemblies(assemblyOf.get(r.poNumber))),
+              )
             : data.rows.filter((r) => advMatch(r, adv, advCtx)),
         searchIn,
         query,
       ),
-    [mode, data.rows, data.here, filterMode, basicTile, adv, advCtx, soonDays, trackFilter, trackedPos, searchIn, query],
+    [mode, data.rows, data.here, filterMode, basicTile, adv, advCtx, soonDays, trackFilter, trackedPos, assemblyFilter, assemblyOf, searchIn, query],
   );
 
-  // Each pick's POs, value and jobs, with the Has tracking box applied when it's ticked, so a
-  // count is what picking it lists. `tracked`: how many of the pick's POs have tracking, for the box.
+  // Each pick's POs, value and jobs, with Basic's two boxes applied when ticked, so a count is
+  // what picking it lists. For the boxes: `tracked`, how many of the pick's POs have tracking
+  // (with the assembly box applied); `outside`, how many are in no assembly (with tracking applied).
   const tiles = useMemo(
     () =>
       TILES.map((t) => {
         const all = data.rows.filter((r) => inTile(r, t.id, advCtx, soonDays));
-        const withTracking = all.filter((r) => trackedPos.has(r.poNumber));
-        const rows = trackedOnly ? withTracking : all;
+        const keepAssembly = (r: OpenPoRow) => !(hideNoAssembly && assemblies.state === "ok") || !onlyOutsideAssemblies(assemblyOf.get(r.poNumber));
+        const keepTracking = (r: OpenPoRow) => !trackedOnly || trackedPos.has(r.poNumber);
+        const rows = all.filter((r) => keepAssembly(r) && keepTracking(r));
         const jobs = new Set(rows.flatMap((r) => jobsFor(r, t.id, data.asOf, required.byLine, soonDays))).size;
-        return { ...soonTile(t, soonDays, data.asOf), value: sumMoney(rows.map((r) => r.money), t.metric), pos: rows.length, jobs, tracked: withTracking.length };
+        return {
+          ...soonTile(t, soonDays, data.asOf),
+          value: sumMoney(rows.map((r) => r.money), t.metric),
+          pos: rows.length,
+          jobs,
+          tracked: all.filter((r) => keepAssembly(r) && trackedPos.has(r.poNumber)).length,
+          outside: all.filter((r) => keepTracking(r) && onlyOutsideAssemblies(assemblyOf.get(r.poNumber))).length,
+        };
       }),
-    [data.rows, data.asOf, required.byLine, advCtx, soonDays, trackedOnly, trackedPos],
+    [data.rows, data.asOf, required.byLine, advCtx, soonDays, trackedOnly, trackedPos, hideNoAssembly, assemblies.state, assemblyOf],
   );
   // The timeline drawing only the rows that arrive after they're required (its Basic pick):
   // on a project row a split PO is dated by that job's lines, so not every row of a listed PO is.
@@ -1400,12 +1439,13 @@ export function OpenPosClient({
 
   const searching = query.trim() !== "";
   const basicDefault = view === "timeline" ? DEFAULT_TIMELINE_TILE : DEFAULT_TILE;
-  const filtered = searching || (filterMode === "basic" ? basicTile !== basicDefault || trackFilter : advActive(adv));
+  const filtered = searching || (filterMode === "basic" ? basicTile !== basicDefault || trackFilter || assemblyFilter : advActive(adv));
   const total = mode === "here" ? data.here.length : data.rows.length;
   const clearFilters = () => {
     setTile(DEFAULT_TILE);
     setTimelineTile(DEFAULT_TIMELINE_TILE);
     setTrackedOnly(false);
+    setHideNoAssembly(false);
     setAdv(NO_ADV_FILTERS);
     setQuery("");
   };
@@ -1449,6 +1489,28 @@ export function OpenPosClient({
         countOf={`of ${pickTile.label}`}
       />
     );
+  // Basic's Hide POs not in an assembly, under Has tracking. Its count is how many of the
+  // pick's POs it hides. Nothing on Here (the tracking box already says open POs only).
+  const assemblyBox = !pickTile ? null : assemblies.state !== "ok" ? (
+    <span className="text-note text-sdc-gray-400" title="Assemblies come from Build Readiness's last walk of each job's BOM">
+      {assemblies.state === "loading" ? "Loading assemblies from Build Readiness…" : "Assemblies couldn't be read from Build Readiness"}
+    </span>
+  ) : (
+    <CheckList
+      label="Hide POs not in an assembly"
+      options={[
+        {
+          id: "hide",
+          label: "Hide POs not in an assembly",
+          count: pickTile.outside,
+          tip: "Hide POs whose parts are in no assembly on their job's BOM (as Build Readiness last read it), and POs of charges alone. A PO with some parts in an assembly stays, listed under those assemblies only. A job with no assembly data yet is never hidden",
+        },
+      ]}
+      selected={hideNoAssembly ? new Set(["hide"]) : new Set<string>()}
+      onToggle={() => setHideNoAssembly((v) => !v)}
+      countOf={`not in an assembly, of ${pickTile.label}`}
+    />
+  );
   const things = shownView === "timeline" ? "groups" : "cards";
   // The amount the "Biggest amount first" choices sort by: the Money pick (Open), or the value
   // that has arrived (Here).
@@ -1493,10 +1555,19 @@ export function OpenPosClient({
   // assembly's: NO_ASSEMBLY, and two that stand in while there are no assemblies to show.
   const ASSEMBLY_WAIT = "\u0001wait";
   const ASSEMBLY_NO_DATA = "\u0001none";
+  // With "not in an assembly" filtered out (Basic's box, or Advanced's Assembly ticks without
+  // it), a PO that is partly in assemblies is listed under those only, not under "Not in an
+  // assembly" as well.
+  const dropNoAssembly = filterMode === "basic" ? assemblyFilter : adv.assembly.size > 0 && !adv.assembly.has("none");
   const assemblyHeadsFor = (jobId: string, pos: CardPo[]): AssemblyHeads | undefined => {
     if (!splitByAssembly) return undefined;
     const job = assemblies.byJob.get(jobId);
-    const index = job ? assemblyIndex(job.units) : new Map<number, string[]>();
+    const index = assemblyIndexByJob.get(jobId) ?? new Map<number, string[]>();
+    const keysOf = (row: OpenPoRow) => {
+      const keys = assemblyKeysOf(row, jobId, index);
+      const inOne = keys.filter((k) => k !== NO_ASSEMBLY);
+      return dropNoAssembly && inOne.length ? inOne : keys;
+    };
     const units = new Map(job?.units.map((u) => [u.key, u]) ?? []);
     const incoming = incomingByItem(pos.map((c) => c.row), jobId);
     const asOf = job
@@ -1505,7 +1576,7 @@ export function OpenPosClient({
     const qty = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 1 });
     const poCount = (rows: CardPo[]) => `${rows.length} ${rows.length === 1 ? "PO" : "POs"}`;
     return {
-      keysOf: (c) => (assemblies.state !== "ok" ? [ASSEMBLY_WAIT] : !job ? [ASSEMBLY_NO_DATA] : assemblyKeysOf(c.row, jobId, index)),
+      keysOf: (c) => (assemblies.state !== "ok" ? [ASSEMBLY_WAIT] : !job ? [ASSEMBLY_NO_DATA] : keysOf(c.row)),
       label: (key, rows) => {
         const unit = units.get(key);
         const name =
@@ -1865,6 +1936,7 @@ export function OpenPosClient({
               tip="The Timeline's own list, one at a time, starting on Arrives after it's required: the POs whose next part is expected after the BOM's required date, drawn red. Late is POs past their expected date and still not here; Not yet received is every PO still to arrive. Has tracking, above, narrows any of them to POs with a tracking number. Cards and Table keep their own pick"
             >
               {trackingBox}
+              {assemblyBox}
               <OptionList
                 label="Show"
                 value={timelineTile}
@@ -1896,6 +1968,7 @@ export function OpenPosClient({
               tip="One at a time, starting on Not yet received. All open is every PO still owing a delivery or an invoice; Late and Not yet received narrow that to deliveries still owed. Each shows how many POs it lists; hover for the value, which is also what the cards show and Biggest amount first sorts by. Here is POs with parts that have arrived, closed ones included. Expected in n days goes by the next part to arrive (the Expected column): type the number of days in its box. Has tracking, above, narrows any open pick to POs with a tracking number in Total ETO or the Scheduler's Vendor POs. To filter by invoice, use Advanced. The Timeline has its own list"
             >
               {trackingBox}
+              {assemblyBox}
               <OptionList
                 label="Show"
                 value={tile}
@@ -1996,6 +2069,23 @@ export function OpenPosClient({
                 ) : (
                   <span className="text-note text-sdc-gray-400">
                     {tracking.state === "loading" ? "Loading tracking from Total ETO…" : "Tracking couldn't be read from Total ETO"}
+                  </span>
+                )}
+              </SideGroup>
+              <SideGroup
+                title="Assembly"
+                tip="Whether the PO's parts are in an assembly on its job's BOM, as Build Readiness last read it. A PO with parts both in and out of assemblies is in both. Nothing ticked shows them all. To turn off the POs in no assembly, tick In an assembly (and No assembly data yet to keep those jobs); tick Not in an assembly alone to see only them. With Split by assembly on and Not in an assembly left out, a PO partly in assemblies shows under those only"
+              >
+                {assemblies.state === "ok" ? (
+                  <CheckList
+                    label="Assembly"
+                    options={ADV_OPTIONS.assembly.map((o) => ({ ...o, count: advCount.assembly[o.id] }))}
+                    selected={adv.assembly}
+                    onToggle={(id) => toggleAdv("assembly", id)}
+                  />
+                ) : (
+                  <span className="text-note text-sdc-gray-400">
+                    {assemblies.state === "loading" ? "Loading assemblies from Build Readiness…" : "Assemblies couldn't be read from Build Readiness"}
                   </span>
                 )}
               </SideGroup>

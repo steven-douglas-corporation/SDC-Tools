@@ -18,7 +18,8 @@ import { addDays, CHART_WEEKS, daysBetween, mondayOf, poDates, stateCounts, vsRe
 // pick in each, e.g. All here + Not invoiced yet). Timing is what is still to come: late or not.
 // Expected week and Tracking were added 2026-12-02 (by request): "filter by week" and "POs shipped
 // with tracking".
-export type AdvCategory = "received" | "timing" | "invoiced" | "required" | "week" | "tracking" | "jobStatus";
+// Assembly was added 2026-12-03 (by request): turn the POs that are in no assembly on and off.
+export type AdvCategory = "received" | "timing" | "invoiced" | "required" | "week" | "tracking" | "assembly" | "jobStatus";
 export type AdvFilters = Record<AdvCategory, ReadonlySet<string>>;
 
 export const NO_ADV_FILTERS: AdvFilters = {
@@ -28,6 +29,7 @@ export const NO_ADV_FILTERS: AdvFilters = {
   required: new Set(),
   week: new Set(),
   tracking: new Set(),
+  assembly: new Set(),
   jobStatus: new Set(),
 };
 
@@ -39,10 +41,16 @@ export type AdvContext = {
   jobStatus: ReadonlyMap<string, string>;
   /** PO numbers with a tracking number in Total ETO or the Scheduler (loadOpenPoTracking); empty until read. */
   trackedPos: ReadonlySet<string>;
+  /**
+   * Per PO number, where its lines' parts sit (open-pos-assemblies.ts assemblyStatusOf): "in"
+   * an assembly, "none" (in no assembly, or a charge), "nodata" (its job has no assemblies in
+   * Build Readiness yet). A PO can be more than one. Empty until read.
+   */
+  assemblyOf: ReadonlyMap<string, ReadonlySet<string>>;
 };
 
 /** The fixed options of each fixed category, in the order shown, with their hover text. */
-export const ADV_OPTIONS: Record<"received" | "timing" | "invoiced" | "required" | "tracking", { id: string; label: string; tip: string }[]> = {
+export const ADV_OPTIONS: Record<"received" | "timing" | "invoiced" | "required" | "tracking" | "assembly", { id: string; label: string; tip: string }[]> = {
   received: [
     { id: "all", label: "All here", tip: "Every part on the PO has arrived (shipping, fee and tariff charges aside)" },
     { id: "partly", label: "Partly received", tip: "Some of the order has arrived and the rest is still to come" },
@@ -69,6 +77,12 @@ export const ADV_OPTIONS: Record<"received" | "timing" | "invoiced" | "required"
       label: "Has a tracking number",
       tip: "A tracking number is typed on the PO in Total ETO (the PO header's Custom2 field), or, when Total ETO has none, in the Scheduler's Vendor POs. Notes that aren't tracking numbers don't count",
     },
+  ],
+  // A PO with parts both in and out of assemblies is in both; tick one to see only POs with it.
+  assembly: [
+    { id: "in", label: "In an assembly", tip: "A part on the PO is in an assembly on its job's BOM, as Build Readiness last read it" },
+    { id: "none", label: "Not in an assembly", tip: "A part on the PO is in no assembly on its job's BOM, or the line is a charge (shipping, a fee, a tariff)" },
+    { id: "nodata", label: "No assembly data yet", tip: "The PO's job has no assemblies in Build Readiness yet: they come with its next refresh" },
   ],
 };
 
@@ -175,25 +189,30 @@ export function matchesOption(r: OpenPoRow, cat: AdvCategory, opt: string, ctx: 
       return expectedWeek(r, ctx.today) === opt;
     case "tracking":
       return opt === "has" && ctx.trackedPos.has(r.poNumber);
+    case "assembly":
+      return ctx.assemblyOf.get(r.poNumber)?.has(opt) ?? false;
     case "jobStatus":
       return r.jobIds.some((j) => ctx.jobStatus.get(j) === opt);
   }
 }
 
-const CATEGORIES: AdvCategory[] = ["received", "timing", "invoiced", "required", "week", "tracking", "jobStatus"];
+const CATEGORIES: AdvCategory[] = ["received", "timing", "invoiced", "required", "week", "tracking", "assembly", "jobStatus"];
 
 /** A PO passes when, in every category with something ticked, it matches one of the ticks. */
 export function advMatch(r: OpenPoRow, f: AdvFilters, ctx: AdvContext, skip?: AdvCategory): boolean {
   for (const cat of CATEGORIES) {
-    if (cat === skip || f[cat].size === 0) continue;
+    // `?.`: filters kept from before a group existed (a page that stayed open across an
+    // update) have no entry for it, which is nothing ticked.
+    const ticks = f[cat];
+    if (cat === skip || !ticks?.size) continue;
     let any = false;
-    for (const opt of f[cat]) if ((any = matchesOption(r, cat, opt, ctx))) break;
+    for (const opt of ticks) if ((any = matchesOption(r, cat, opt, ctx))) break;
     if (!any) return false;
   }
   return true;
 }
 
-export const advActive = (f: AdvFilters) => CATEGORIES.some((c) => f[c].size > 0);
+export const advActive = (f: AdvFilters) => CATEGORIES.some((c) => (f[c]?.size ?? 0) > 0);
 
 /** One timeline row's dates (poDates): its next part to arrive is expected after the BOM needs it. */
 export const datesArriveAfter = (d: PoDates) => d.outstanding && vsRequired(d.expected, d.required)?.onTime === false;
@@ -250,7 +269,7 @@ export function advCounts(rows: readonly OpenPoRow[], f: AdvFilters, ctx: AdvCon
   const out = {} as Record<AdvCategory, Record<string, number>>;
   for (const cat of CATEGORIES) {
     const base = rows.filter((r) => advMatch(r, f, ctx, cat));
-    out[cat] = Object.fromEntries(options[cat].map((opt) => [opt, base.filter((r) => matchesOption(r, cat, opt, ctx)).length]));
+    out[cat] = Object.fromEntries((options[cat] ?? []).map((opt) => [opt, base.filter((r) => matchesOption(r, cat, opt, ctx)).length]));
   }
   return out;
 }

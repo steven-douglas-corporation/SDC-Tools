@@ -69,8 +69,9 @@ const ctx: AdvContext = {
   requiredByLine: new Map(),
   jobStatus: new Map(r.jobs.map((j) => [j.jobId, j.jobStatus])),
   trackedPos: new Set(),
+  assemblyOf: new Map(),
 };
-const pick = (f: Partial<Record<keyof AdvFilters, string[]>>): AdvFilters => ({
+const pick =(f: Partial<Record<keyof AdvFilters, string[]>>): AdvFilters => ({
   ...NO_ADV_FILTERS,
   ...Object.fromEntries(Object.entries(f).map(([k, v]) => [k, new Set(v)])),
 });
@@ -176,7 +177,7 @@ test("a split PO goes on a job's project card only when that job's own lines mee
 
 test("a count is what ticking that box would leave, on top of the other groups", () => {
   const f = pick({ jobStatus: ["HeadStart"] });
-  const c = advCounts(r.rows, f, ctx, { received: [], timing: ["late", "coming"], invoiced: [], required: [], week: [], tracking: [], jobStatus: ["Active", "HeadStart"] });
+  const c = advCounts(r.rows, f, ctx, { received: [], timing: ["late", "coming"], invoiced: [], required: [], week: [], tracking: [], assembly: [], jobStatus: ["Active", "HeadStart"] });
   // Timing counts are within HeadStart jobs; job-status counts ignore their own ticks.
   assert.deepEqual(c.timing, { late: 0, coming: 1 });
   assert.deepEqual(c.jobStatus, { Active: 3, HeadStart: 1 });
@@ -236,6 +237,24 @@ test("tracking: only POs Total ETO has a tracking number for", () => {
   assert.deepEqual(list(pick({ tracking: ["has"], jobStatus: ["Active"] })), ["SOON"]);
   // Not read yet (or unreadable): nothing has tracking.
   assert.deepEqual(shown(pick({ tracking: ["has"] })), []);
+});
+
+test("assembly: any tick within the group, so 'In an assembly' alone turns off POs in none", () => {
+  const withAssemblies: AdvContext = {
+    ...ctx,
+    assemblyOf: new Map([
+      ["LATE", new Set(["in"])],
+      ["SOON", new Set(["in", "none"])],
+      ["PAID", new Set(["none"])],
+      ["HALF", new Set(["nodata"])],
+    ]),
+  };
+  const list = (f: AdvFilters) => r.rows.filter((x) => advMatch(x, f, withAssemblies)).map((x) => x.poNumber).sort();
+  assert.deepEqual(list(pick({ assembly: ["in"] })), ["LATE", "SOON"]);
+  assert.deepEqual(list(pick({ assembly: ["in", "nodata"] })), ["HALF", "LATE", "SOON"]);
+  assert.deepEqual(list(pick({ assembly: ["none"] })), ["PAID", "SOON"]);
+  // Not read yet: no PO is anywhere.
+  assert.deepEqual(shown(pick({ assembly: ["in"] })), []);
 });
 
 test("expected in n days: next part expected from today through today + n; late and undated are not", () => {

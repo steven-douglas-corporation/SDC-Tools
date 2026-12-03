@@ -5,7 +5,16 @@ import type { BomNode, BomPart } from "../src/lib/job-bom-rules";
 import type { JobBom } from "../src/lib/job-bom";
 import { assemblyPartsOf } from "../src/lib/build-readiness-assembly-parts";
 import { buildOpenPos, type OpenPoJob } from "../src/lib/open-pos-rules";
-import { assembliesForItems, assemblyIndex, assemblyKeysOf, assemblyReadiness, incomingByItem, NO_ASSEMBLY } from "../src/lib/open-pos-assemblies";
+import {
+  assembliesForItems,
+  assemblyIndex,
+  assemblyKeysOf,
+  assemblyReadiness,
+  assemblyStatusOf,
+  incomingByItem,
+  NO_ASSEMBLY,
+  onlyOutsideAssemblies,
+} from "../src/lib/open-pos-assemblies";
 
 // Open POs' Split by assembly: which assembly a PO line goes under, and each assembly's
 // readiness now and once the POs shown arrive.
@@ -125,6 +134,20 @@ test("readiness now, and after the POs shown arrive: each part capped at what th
   const both = incomingByItem([row("MIX"), row("MORE")], "1101");
   assert.equal(both.get(11), 21);
   assert.deepEqual(assemblyReadiness(unit, both), { now: 44, after: 94, requiredQty: 16, coveredQty: 7, coveredAfter: 15 });
+});
+
+test("a PO's place against assemblies, over every job it charges; Basic's box hides only POs known to be in none", () => {
+  const index = assemblyIndex(UNITS);
+  // 1101 has assemblies; 1102 has none read yet.
+  const only1101 = new Map([["1101", index]]);
+  assert.deepEqual([...assemblyStatusOf(row("MORE"), only1101)], ["in"]);
+  assert.deepEqual([...assemblyStatusOf(row("SHIP"), only1101)], ["none"]);
+  assert.deepEqual([...assemblyStatusOf(row("MIX"), only1101)].sort(), ["in", "nodata", "none"]);
+  assert.equal(onlyOutsideAssemblies(assemblyStatusOf(row("SHIP"), only1101)), true);
+  assert.equal(onlyOutsideAssemblies(assemblyStatusOf(row("MORE"), only1101)), false);
+  // Partly unknown (a job with no data yet): never hidden.
+  assert.equal(onlyOutsideAssemblies(new Set(["none", "nodata"])), false);
+  assert.equal(onlyOutsideAssemblies(undefined), false);
 });
 
 test("an assembly that needs nothing has no readiness to show", () => {

@@ -96,6 +96,27 @@ export function assemblyKeysOf(row: OpenPoRow, jobId: string, index: ReadonlyMap
 }
 
 /**
+ * Where a PO's lines' parts sit, over every job it charges, for the Assembly filters
+ * (2026-12-03): "in" an assembly, "none" (in no assembly, or a charge), "nodata" (a job with
+ * no assemblies in Build Readiness yet: `indexByJob` has no entry for it). Can be several.
+ */
+export function assemblyStatusOf(row: OpenPoRow, indexByJob: ReadonlyMap<string, ReadonlyMap<number, readonly string[]>>): Set<"in" | "none" | "nodata"> {
+  const out = new Set<"in" | "none" | "nodata">();
+  for (const jobId of row.jobIds) {
+    const index = indexByJob.get(jobId);
+    if (!index) {
+      out.add("nodata");
+      continue;
+    }
+    for (const k of assemblyKeysOf(row, jobId, index)) out.add(k === NO_ASSEMBLY ? "none" : "in");
+  }
+  return out;
+}
+
+/** Basic's "Hide POs not in an assembly": a PO with nothing in an assembly, and no job left unknown. */
+export const onlyOutsideAssemblies = (s: ReadonlySet<string> | undefined) => !!s && s.has("none") && !s.has("in") && !s.has("nodata");
+
+/**
  * Still to arrive on one job's lines of these POs, per ItemID: quantity less received, on part
  * lines with receipt data (credits, charges and lines with no receipt data add nothing).
  */
