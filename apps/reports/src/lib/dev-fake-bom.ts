@@ -41,8 +41,10 @@ export function fakeBomRecordsets(jobId: number): JobBomRecordsets {
   const lines = fakePartsLines(String(jobId)).filter((l) => l.poNumber && l.partNumber);
   const base = jobId * 10_000;
 
-  // One item id per part number, the same id on its BOM row and its PO lines.
+  // One item id per part number, the same id on its BOM row and its PO lines. The parts lines
+  // carry theirs already (fakePartsLines, same scheme); a BOM-only part gets the next one.
   const itemIds = new Map<string, number>();
+  for (const l of lines) if (l.itemId != null && !itemIds.has(l.partNumber!)) itemIds.set(l.partNumber!, l.itemId);
   const itemId = (pn: string) => {
     let id = itemIds.get(pn);
     if (id == null) itemIds.set(pn, (id = base + 100 + itemIds.size));

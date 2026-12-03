@@ -447,7 +447,7 @@ test("the page builds on the shared parts pipeline, not a fresh PO query", () =>
 
 test("line state: here once all of it arrived, outstanding past its expected date, otherwise coming", () => {
   const l = (o: Partial<OpenPoLine>): OpenPoLine => ({
-    lineId: "pod:1", jobId: "1101", partNumber: "P", description: null, quantity: 2, receivedQty: 0, unitPrice: 1, expected: null, original: null, leftToInvoice: 0, ...o,
+    lineId: "pod:1", jobId: "1101", itemId: null, partNumber: "P", description: null, quantity: 2, receivedQty: 0, unitPrice: 1, expected: null, original: null, leftToInvoice: 0, ...o,
   });
   assert.equal(lineState(l({ receivedQty: 2 }), TODAY), "here");
   assert.equal(lineState(l({ receivedQty: 1, expected: "2026-11-01" }), TODAY), "outstanding");
@@ -489,7 +489,7 @@ test("Here lists every PO with a part line arrived, closed ones too; the open li
 
 test("last received: the latest receipt among part lines with something received, per job if asked", () => {
   const l = (o: Partial<OpenPoLine>): OpenPoLine => ({
-    lineId: "pod:1", jobId: "1101", partNumber: "P", description: null, quantity: 2, receivedQty: 1, unitPrice: 1, expected: null, original: null, leftToInvoice: 0, ...o,
+    lineId: "pod:1", jobId: "1101", itemId: null, partNumber: "P", description: null, quantity: 2, receivedQty: 1, unitPrice: 1, expected: null, original: null, leftToInvoice: 0, ...o,
   });
   const items = [
     l({ lineId: "pod:1", receivedQty: 1 }),

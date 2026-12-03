@@ -4,14 +4,15 @@ import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, t
 import { CARD_SIZES, readCardSize, serverCardSize, subscribeCardSize, writeCardSize } from "@/lib/open-pos-card-size";
 import { OpenPoGroupDetail, STATE_CLS, STATE_LABEL, STATE_TIP } from "@/components/open-pos/OpenPoGroupDetail";
 import { SupplierAvatar } from "@/components/procurement/PoDetailPanel";
-import { ListCard, ListCardGrid, type ListCardColumn, type ListCardSort } from "@/components/ui/ListCard";
+import { ListCard, ListCardGrid, type ListCardColumn, type ListCardGroupBy, type ListCardSort } from "@/components/ui/ListCard";
 import { Segmented } from "@/components/ui/Segmented";
 import { StepSlider } from "@/components/ui/StepSlider";
 import { searchRows, type SortDir, type TableColumnLogic } from "@/lib/data-table";
 import { OpenPoDetail } from "@/components/open-pos/OpenPoDetail";
 import { TrackingCell } from "@/components/open-pos/TrackingCell";
 import { PoTimeline, useFillHeight, type DotsBy, type RequiredState, type TimelinePo, type TimelineRow } from "@/components/open-pos/PoTimeline";
-import { loadOpenPoReceivedDates, loadOpenPoRequiredDates, loadOpenPoTracking } from "@/lib/open-pos-actions";
+import { loadOpenPoAssemblies, loadOpenPoReceivedDates, loadOpenPoRequiredDates, loadOpenPoTracking } from "@/lib/open-pos-actions";
+import { assemblyIndex, assemblyKeysOf, assemblyReadiness, incomingByItem, NO_ASSEMBLY, type JobAssemblies } from "@/lib/open-pos-assemblies";
 import { card, TOOLBAR_BTN_COMPACT, TOOLBAR_BTN_ACTIVE, TOOLBAR_BTN_NEUTRAL } from "@/components/ui/classnames";
 import { usd, usdExact } from "@/components/ui/format";
 import { fmtDate } from "@/lib/po-detail";
@@ -422,7 +423,22 @@ const listColumns = (
  * One PO on a card. `dates`: its next line to arrive, expected and required (poDates), cut to
  * the card's job on a project card.
  */
-type CardPo = { row: OpenPoRow; money: OpenPoMoney; counts: LineCounts; dates: PoDates; jobId?: string };
+type CardPo = {
+  row: OpenPoRow;
+  money: OpenPoMoney;
+  counts: LineCounts;
+  dates: PoDates;
+  jobId?: string;
+  /** Split by assembly: the assembly this listing of the PO is under (a PO feeding several is listed under each). */
+  assembly?: string;
+};
+
+/** A project card's Split by assembly: which assemblies a PO is listed under, and each heading's words and hover text. */
+type AssemblyHeads = {
+  keysOf: (c: CardPo) => string[];
+  label: (key: string, rows: CardPo[]) => ReactNode;
+  title: (key: string, rows: CardPo[]) => string;
+};
 
 // A PO's parts, opened under its row on a card: one line each, most urgent first. Only the
 // card's job's lines on a project card. Description on hover, to keep each part to one line.
@@ -601,6 +617,7 @@ function OpenPoCard({
   poSort,
   onPoSort,
   bySupplier,
+  byAssembly,
   supplierColumn,
   amountInHeader,
   listHeight,
@@ -633,6 +650,8 @@ function OpenPoCard({
   poSort: ListCardSort | null;
   onPoSort: (id: string) => void;
   bySupplier?: boolean;
+  /** Project cards: POs under their assembly (each row's `assembly`), and under supplier inside it when `bySupplier`. */
+  byAssembly?: AssemblyHeads;
   /** Project cards, ungrouped: a Supplier column. Supplier cards are the supplier already. */
   supplierColumn?: boolean;
   /** The cards are ordered by amount: the amount moves from the subtitle to the header's right, in bold. */
@@ -643,6 +662,25 @@ function OpenPoCard({
   const p = pct(counts.received, counts.lines);
   const valuePct = pct(money.received, money.ordered);
   const supplierOf = ({ row }: CardPo) => row.suppliers.join(", ") || "No supplier";
+  // A heading per supplier: the card's split, or inside each assembly's when split by assembly too.
+  const supplierGroups: ListCardGroupBy<CardPo> = {
+    key: supplierOf,
+    label: (name, rows) => {
+      const c = rows.reduce((acc, r) => addCounts(acc, r.counts), NO_COUNTS);
+      return (
+        <>
+          {name}
+          <span className="font-normal text-sdc-gray-400">
+            {" "}
+            · {rows.length} {rows.length === 1 ? "PO" : "POs"} · {c.received}/{c.lines} lines
+          </span>
+        </>
+      );
+    },
+    title: (name, rows) => `${name}: ${rows.length} ${rows.length === 1 ? "PO" : "POs"}${byAssembly ? " under this assembly" : " on this job"}. Click to show or hide them`,
+  };
+  // Split by assembly: each PO once per assembly its lines are for (byAssembly.keysOf).
+  const listed = byAssembly ? pos.flatMap((c) => byAssembly.keysOf(c).map((assembly) => ({ ...c, assembly }))) : pos;
   const columns: ListCardColumn<CardPo>[] = [
     {
       id: "po",
@@ -804,34 +842,16 @@ function OpenPoCard({
         title: `${p}% received: ${countsText(counts)}. By value, ${valuePct}% has arrived (${usdExact(money.received)} of ${usdExact(money.ordered)})`,
       }}
       columns={columns}
-      rows={pos}
-      rowKey={({ row }) => row.poNumber}
+      rows={listed}
+      // A PO under two assemblies is two rows: keyed by both, so each opens on its own.
+      rowKey={({ row, assembly }) => (assembly == null ? row.poNumber : `${row.poNumber}\u0000${assembly}`)}
       expand={{
         render: (po) => <PoParts po={po} today={today} requiredByLine={requiredByLine} />,
         title: (_, open) => (open ? "Click to hide the parts" : "Click to show this PO's parts. The PO number opens the full PO"),
       }}
       sort={poSort}
       onSort={onPoSort}
-      groupBy={
-        bySupplier
-          ? {
-              key: supplierOf,
-              label: (name, rows) => {
-                const c = rows.reduce((acc, r) => addCounts(acc, r.counts), NO_COUNTS);
-                return (
-                  <>
-                    {name}
-                    <span className="font-normal text-sdc-gray-400">
-                      {" "}
-                      · {rows.length} {rows.length === 1 ? "PO" : "POs"} · {c.received}/{c.lines} lines
-                    </span>
-                  </>
-                );
-              },
-              title: (name, rows) => `${name}: ${rows.length} ${rows.length === 1 ? "PO" : "POs"} on this job. Click to show or hide them`,
-            }
-          : undefined
-      }
+      groupBy={byAssembly ? { key: (c) => c.assembly ?? "", label: byAssembly.label, title: byAssembly.title, sub: bySupplier ? supplierGroups : undefined } : bySupplier ? supplierGroups : undefined}
     />
   );
 }
@@ -1122,6 +1142,23 @@ export function OpenPosClient({
           setTracking(res.ok ? { state: "ok", byPo: new Map(Object.entries(res.byPo)), schedulerOk: res.schedulerOk } : { state: "failed", byPo: new Map(), schedulerOk: true }),
       )
       .catch(() => live && setTracking({ state: "failed", byPo: new Map(), schedulerOk: true }));
+    return () => {
+      live = false;
+    };
+  }, [data.rows]);
+
+  // Split by assembly (2026-12-03, by request): each job's assemblies with a part on its open PO
+  // lines, from the Build Readiness snapshot (open-pos-assemblies.ts). Read once the page is up,
+  // with each job's ItemIDs; a job missing from `byJob` has no snapshot with assemblies yet.
+  const [byAssembly, setByAssembly] = useState(false);
+  const [assemblies, setAssemblies] = useState<{ state: RequiredState; byJob: ReadonlyMap<string, JobAssemblies> }>({ state: "loading", byJob: new Map() });
+  useEffect(() => {
+    let live = true;
+    const items: Record<string, number[]> = {};
+    for (const r of data.rows) for (const l of r.items) if (l.itemId != null) (items[l.jobId] ??= []).push(l.itemId);
+    loadOpenPoAssemblies(items)
+      .then((res) => live && setAssemblies(res.ok ? { state: "ok", byJob: new Map(Object.entries(res.byJob)) } : { state: "failed", byJob: new Map() }))
+      .catch(() => live && setAssemblies({ state: "failed", byJob: new Map() }));
     return () => {
       live = false;
     };
@@ -1449,6 +1486,72 @@ export function OpenPosClient({
     poSort == null ? "amount" : (PO_SORTS.find((s) => s.id === poSort.id && PO_SORT_FIRST[s.id] === poSort.dir)?.id ?? "");
   const choosePoSort = (id: string) => setPoSort({ id, dir: PO_SORT_FIRST[id] ?? "asc" });
   const cardDims = CARD_SIZES[cardSize];
+  // Split by assembly: Cards view, project cards only (Timeline and Table don't split by it).
+  const splitByAssembly = byAssembly && groupBy === "projects" && shownView === "cards";
+  // A project card's assembly headings: each assembly's readiness now, and once the POs listed
+  // under it arrive (the card's POs are the ones shown: the filters apply). Keys other than an
+  // assembly's: NO_ASSEMBLY, and two that stand in while there are no assemblies to show.
+  const ASSEMBLY_WAIT = "\u0001wait";
+  const ASSEMBLY_NO_DATA = "\u0001none";
+  const assemblyHeadsFor = (jobId: string, pos: CardPo[]): AssemblyHeads | undefined => {
+    if (!splitByAssembly) return undefined;
+    const job = assemblies.byJob.get(jobId);
+    const index = job ? assemblyIndex(job.units) : new Map<number, string[]>();
+    const units = new Map(job?.units.map((u) => [u.key, u]) ?? []);
+    const incoming = incomingByItem(pos.map((c) => c.row), jobId);
+    const asOf = job
+      ? new Date(job.computedAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+      : "";
+    const qty = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 1 });
+    const poCount = (rows: CardPo[]) => `${rows.length} ${rows.length === 1 ? "PO" : "POs"}`;
+    return {
+      keysOf: (c) => (assemblies.state !== "ok" ? [ASSEMBLY_WAIT] : !job ? [ASSEMBLY_NO_DATA] : assemblyKeysOf(c.row, jobId, index)),
+      label: (key, rows) => {
+        const unit = units.get(key);
+        const name =
+          key === ASSEMBLY_WAIT
+            ? assemblies.state === "loading"
+              ? "Loading assemblies from Build Readiness…"
+              : "Assemblies couldn't be read from Build Readiness"
+            : key === ASSEMBLY_NO_DATA
+              ? "No assemblies for this job in Build Readiness yet"
+              : key === NO_ASSEMBLY || !unit
+                ? "Not in an assembly on the BOM"
+                : unit.label;
+        const r = unit ? assemblyReadiness(unit, incoming) : null;
+        return (
+          <>
+            {name}
+            <span className="font-normal text-sdc-gray-400"> · {poCount(rows)}</span>
+            {r?.now != null && (
+              <span className="font-normal text-sdc-gray-400">
+                {" "}
+                · Ready <span className={`font-semibold ${linesText(r.now)}`}>{r.now}%</span>
+                {r.after != null && r.after !== r.now && (
+                  <>
+                    {" → "}
+                    <span className={`font-semibold ${linesText(r.after)}`}>{r.after}%</span>
+                  </>
+                )}
+              </span>
+            )}
+          </>
+        );
+      },
+      title: (key, rows) => {
+        const unit = units.get(key);
+        if (key === ASSEMBLY_WAIT || key === ASSEMBLY_NO_DATA)
+          return `Assemblies come from Build Readiness's last walk of each job's BOM. ${
+            key === ASSEMBLY_NO_DATA ? "This job has none there yet: it shows after Build Readiness's next refresh. " : ""
+          }Click to show or hide these POs`;
+        if (!unit) return `${poCount(rows)} with parts that aren't in any assembly on this job's BOM (or charges such as shipping). Click to show or hide them`;
+        const r = assemblyReadiness(unit, incoming);
+        return `${unit.label}. Readiness by quantity, from Build Readiness's BOM as of ${asOf}: ${r.now}% of what this assembly needs is in hand now (${qty(r.coveredQty)} of ${qty(
+          r.requiredQty,
+        )}); ${r.after}% once the ${poCount(rows)} listed here arrive (${qty(r.coveredAfter)}). Only this assembly's own parts count: a sub-assembly has its own heading. A PO for several assemblies is listed under each. Click to show or hide them`;
+      },
+    };
+  };
   // The cards, one per project or supplier.
   const cardEls =
     groupBy === "projects"
@@ -1469,6 +1572,7 @@ export function OpenPosClient({
             oldestLate={p.oldestLate}
             pos={p.pos}
             bySupplier={bySupplier}
+            byAssembly={assemblyHeadsFor(p.jobId, p.pos)}
             supplierColumn={supplierColumn}
             amountInHeader={sort === "amount"}
             listHeight={cardDims.list}
@@ -1675,6 +1779,19 @@ export function OpenPosClient({
                   { value: "suppliers", label: "Supplier", title: "One per vendor, with whole POs" },
                 ]}
               />
+              {groupBy === "projects" && shownView === "cards" && (
+                <button
+                  type="button"
+                  aria-pressed={byAssembly}
+                  onClick={() => setByAssembly((v) => !v)}
+                  title={`Inside each project, list its POs under the assembly their parts are for, each headed by its readiness now → once the POs listed under it arrive (the filters apply). From Build Readiness${
+                    assemblies.state === "loading" ? ", loading" : assemblies.state === "failed" ? ", which couldn't be read" : ""
+                  }. With Split by supplier on too, by supplier inside each assembly`}
+                  className={`${TOOLBAR_BTN_COMPACT} ${byAssembly ? TOOLBAR_BTN_ACTIVE : TOOLBAR_BTN_NEUTRAL} justify-start`}
+                >
+                  {byAssembly ? "☑" : "☐"} Split by assembly
+                </button>
+              )}
               {groupBy === "projects" && (
                 <button
                   type="button"

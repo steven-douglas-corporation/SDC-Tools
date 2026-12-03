@@ -152,7 +152,25 @@ function sampleLines(n: number): PartsCostLine[] {
   return out.sort((a, b) => (b.purchaseDate ?? "").localeCompare(a.purchaseDate ?? ""));
 }
 
+/**
+ * A fake job's parts lines, each PO line with an item id (Total ETO's ItemID) like the real
+ * feed: one per part number, `job * 10000 + 100 + n` in the order part numbers first appear,
+ * the same ids the fake BOM gives the same parts (dev-fake-bom.ts), so Open POs' Split by
+ * assembly joins PO lines to BOM parts locally as it does live. Extra Costs keep none.
+ */
 export function fakePartsLines(jobId: string): PartsCostLine[] {
+  const lines = rawFakePartsLines(jobId);
+  const base = Number(jobId) * 10_000;
+  const ids = new Map<string, number>();
+  return lines.map((l) => {
+    if (!l.poNumber || !l.partNumber) return l;
+    let id = ids.get(l.partNumber);
+    if (id == null) ids.set(l.partNumber, (id = base + 100 + ids.size));
+    return { ...l, itemId: id };
+  });
+}
+
+function rawFakePartsLines(jobId: string): PartsCostLine[] {
   const n = Number(jobId);
   if (!Number.isFinite(n)) return [];
   if (isSampleJob(n)) return sampleLines(n);

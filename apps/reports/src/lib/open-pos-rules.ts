@@ -166,6 +166,8 @@ export type OpenPoLine = {
   /** `pod:<PurchaseDetailID>`, the key the panel's BOM lookup joins on. */
   lineId: string;
   jobId: string;
+  /** Total ETO's ItemID: the BOM part's id, for Split by assembly (open-pos-assemblies.ts). */
+  itemId: number | null;
   partNumber: string | null;
   description: string | null;
   quantity: number;
@@ -630,6 +632,7 @@ export function buildOpenPos(linesByJob: ReadonlyMap<string, readonly PartsCostL
       items: acc.lines.map(({ job, line: l }) => ({
         lineId: l.lineId,
         jobId: job,
+        itemId: l.itemId ?? null,
         partNumber: l.partNumber,
         description: l.description,
         quantity: l.quantity,

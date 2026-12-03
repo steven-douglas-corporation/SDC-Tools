@@ -32,6 +32,20 @@ export type ListCardColumn<T> = {
 
 export type ListCardSort = { id: string; dir: SortDir };
 
+export type ListCardGroupBy<T> = { key: (row: T) => string; label: (key: string, rows: T[]) => ReactNode; title?: (key: string, rows: T[]) => string };
+
+/** Rows split by `key`, groups in the order their first row comes. */
+function groupRows<T>(rows: readonly T[], key: (row: T) => string): { key: string; rows: T[] }[] {
+  const groups: { key: string; rows: T[] }[] = [];
+  const at = new Map<string, number>();
+  for (const row of rows) {
+    const k = key(row);
+    if (!at.has(k)) at.set(k, groups.push({ key: k, rows: [] }) - 1);
+    groups[at.get(k)!].rows.push(row);
+  }
+  return groups;
+}
+
 export type ListCardProps<T> = {
   title: ReactNode;
   /** Hover text for the title, usually the full name when it is cut off. */
@@ -59,9 +73,10 @@ export type ListCardProps<T> = {
   onSort?: (columnId: string) => void;
   /**
    * Splits the list under collapsible group headers (e.g. one per supplier). Groups appear in
-   * the order their first row does, after sorting; every group starts open.
+   * the order their first row does, after sorting; every group starts open. `sub` splits each
+   * group again under its own, indented headers (e.g. assembly, then supplier).
    */
-  groupBy?: { key: (row: T) => string; label: (key: string, rows: T[]) => ReactNode; title?: (key: string, rows: T[]) => string };
+  groupBy?: ListCardGroupBy<T> & { sub?: ListCardGroupBy<T> };
   /**
    * Shows every row: the card grows to its list instead of scrolling it inside a fixed
    * height. For pages that lay cards out in columns (ListCardGrid `flow="columns"`), where a
@@ -89,6 +104,27 @@ export type ListCardProps<T> = {
    */
   expand?: { render: (row: T) => ReactNode; title?: (row: T, open: boolean) => string };
 };
+
+// A group's heading: a button that folds its rows. `nested`: a heading inside a group, indented
+// under it on a lighter band.
+function GroupHeader({ open, onToggle, title, nested, children }: { open: boolean; onToggle: () => void; title?: string; nested?: boolean; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={open}
+      title={title ?? `${open ? "Hide" : "Show"} these`}
+      className={`col-span-full flex items-center gap-1.5 border-b border-sdc-border-soft/60 py-1 pr-3 text-left text-label font-semibold text-sdc-gray-600 ${
+        nested ? "bg-slate-50/50 pl-6 hover:bg-slate-100/70" : "bg-slate-50 pl-3 hover:bg-slate-100"
+      }`}
+    >
+      <span className="w-2.5 text-sdc-gray-400" aria-hidden>
+        {open ? "▾" : "▸"}
+      </span>
+      <span className="min-w-0 flex-1 truncate">{children}</span>
+    </button>
+  );
+}
 
 const Chevron = () => (
   <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2" className="text-sdc-gray-400" aria-hidden>
@@ -150,15 +186,7 @@ export function ListCard<T>({
 
   const sortable = columns.filter((c) => c.sortValue).map((c) => ({ id: c.id, value: c.sortValue! }));
   const ordered = sort ? sortRows(rows, sortable, sort) : rows;
-  const groups: { key: string; rows: T[] }[] = [];
-  if (groupBy) {
-    const at = new Map<string, number>();
-    for (const row of ordered) {
-      const k = groupBy.key(row);
-      if (!at.has(k)) at.set(k, groups.push({ key: k, rows: [] }) - 1);
-      groups[at.get(k)!].rows.push(row);
-    }
-  }
+  const groups = groupBy ? groupRows(ordered, groupBy.key) : [];
   const toggle = (k: string) =>
     setCollapsed((s) => {
       const n = new Set(s);
@@ -307,21 +335,28 @@ export function ListCard<T>({
         {groupBy
           ? groups.map((g) => {
               const open = !collapsed.has(g.key);
+              const sub = groupBy.sub;
               return (
                 <Fragment key={`group:${g.key}`}>
-                  <button
-                    type="button"
-                    onClick={() => toggle(g.key)}
-                    aria-expanded={open}
-                    title={groupBy.title?.(g.key, g.rows) ?? `${open ? "Hide" : "Show"} these`}
-                    className="col-span-full flex items-center gap-1.5 border-b border-sdc-border-soft/60 bg-slate-50 px-3 py-1 text-left text-label font-semibold text-sdc-gray-600 hover:bg-slate-100"
-                  >
-                    <span className="w-2.5 text-sdc-gray-400" aria-hidden>
-                      {open ? "▾" : "▸"}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">{groupBy.label(g.key, g.rows)}</span>
-                  </button>
-                  {open && g.rows.map(renderRow)}
+                  <GroupHeader open={open} onToggle={() => toggle(g.key)} title={groupBy.title?.(g.key, g.rows)}>
+                    {groupBy.label(g.key, g.rows)}
+                  </GroupHeader>
+                  {open &&
+                    (sub
+                      ? groupRows(g.rows, sub.key).map((s) => {
+                          // Its own fold, per group: "\u0000" cannot be in a key typed by anyone.
+                          const k = `${g.key}\u0000${s.key}`;
+                          const subOpen = !collapsed.has(k);
+                          return (
+                            <Fragment key={`sub:${k}`}>
+                              <GroupHeader open={subOpen} onToggle={() => toggle(k)} title={sub.title?.(s.key, s.rows)} nested>
+                                {sub.label(s.key, s.rows)}
+                              </GroupHeader>
+                              {subOpen && s.rows.map(renderRow)}
+                            </Fragment>
+                          );
+                        })
+                      : g.rows.map(renderRow))}
                 </Fragment>
               );
             })
