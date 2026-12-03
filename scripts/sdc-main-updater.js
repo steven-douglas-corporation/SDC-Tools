@@ -104,6 +104,26 @@ function writeRecord(deploy, error) {
   } catch (e) {
     log(`Could not write the deploy record (the deploy itself is unaffected): ${e && e.message}`);
   }
+  loadRecordsIntoDatabase();
+}
+
+// Copies the deploy records into the DataWarehouse (apps/reports/scripts/load-deploy-history.mjs),
+// which adds only the ones not yet there, so a load that fails is made up after the next deploy.
+// The file written above stays the first record; this is best-effort like it, and bounded:
+// a database that does not answer costs a deploy's end 60 seconds at most, after every app is
+// already back up.
+function loadRecordsIntoDatabase() {
+  const reportsDir = path.join(REPO_DIR, 'apps', 'reports');
+  if (!fs.existsSync(path.join(reportsDir, 'scripts', 'load-deploy-history.mjs'))) return;
+  try {
+    const said = execFileSync('node', ['scripts/load-deploy-history.mjs'], {
+      cwd: reportsDir, stdio: 'pipe', timeout: 60 * 1000,
+    }).toString().trim();
+    if (said) log(said.split(/\r?\n/).pop());
+  } catch (e) {
+    const said = String((e && e.stdout) || '').trim().split(/\r?\n/).pop();
+    log(said || `Deploy history not loaded into the database (the deploy itself is unaffected): ${record.firstLine(e && e.message)}`);
+  }
 }
 
 function isProtected(file) {

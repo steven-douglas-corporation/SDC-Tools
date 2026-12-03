@@ -86,8 +86,32 @@ Get-Content "D:\AI Projects\Centrailized library\deploy-history\deploys.jsonl" -
 
 Not recorded: a deploy done by hand (`npm run deploy`), and State Logic, which
 has its own updater. Writing the record cannot fail a deploy: if the file
-cannot be written the updater says so in its log and carries on. The file is
-the only copy, so do not delete the folder.
+cannot be written the updater says so in its log and carries on.
+
+After each deploy the updater also copies the file into the DataWarehouse:
+`integration.deploy` (one row per deploy) and `integration.deploy_pull_request`
+(its pull requests). The file is written first and stays the first record, so
+do not delete the folder: if the database is down the copy is skipped, the
+updater's log says so, and the next deploy's copy makes it up. To run the copy
+by hand (it adds only what is missing):
+
+```bash
+cd "D:\AI Projects\Centrailized library\apps\reports" && node scripts/load-deploy-history.mjs
+```
+
+First-time set-up of the database copy, by an administrator, once:
+
+1. `tools/data-warehouse/sql/10_deploy_history.sql` as `dw_loader`, then
+   `05_access.sql` as an admin. That makes the two tables and the
+   `deploy_recorder` login, which can add rows to those tables and do nothing
+   else.
+2. Give the login a password: `ALTER ROLE deploy_recorder PASSWORD '...';`
+3. Put its connection string in `apps/reports/.env` as
+   `DEPLOY_HISTORY_DATABASE_URL`. No restart is needed: the copy reads it each
+   time it runs.
+
+Until step 3 is done the copy says the setting is missing and does nothing;
+the file keeps every deploy, and they are all copied the first time it works.
 
 Recording began when `sdc-updater-hub` was first restarted after this arrived
 (the updater loads its code when it starts).
