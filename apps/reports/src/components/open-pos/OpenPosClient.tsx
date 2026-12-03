@@ -159,6 +159,8 @@ const DEFAULT_TILE: TileId = "notReceived";
 // expected meets required, so it opens on the POs that arrive too late.
 const TIMELINE_PICKS: TileId[] = ["after", "late", "notReceived"];
 const DEFAULT_TIMELINE_TILE: TileId = "after";
+// Basic's Exclude loose parts starts ticked (2026-12-03, by request), on both lists.
+const EXCLUDE_LOOSE_DEFAULT = true;
 
 // `ctx`: Advanced's context (today, the BOM's required dates). `soonDays`: the n of Expected in n days.
 const inTile = (r: OpenPoRow, id: TileId, ctx: AdvContext, soonDays: number) =>
@@ -1203,7 +1205,9 @@ export function OpenPosClient({
     [assemblies.state, data.rows, assemblyIndexByJob],
   );
   // Basic's "Exclude loose parts" (2026-12-03, by request), on top of either list's pick.
-  const [excludeLoose, setExcludeLoose] = useState(false);
+  // Ticked to start, and Clear filters ticks it again (by request: opening a PO to find it is
+  // only loose parts is the thing to avoid), so it isn't counted as a filter being on.
+  const [excludeLoose, setExcludeLoose] = useState(EXCLUDE_LOOSE_DEFAULT);
 
   // Here has no timeline (nothing to place on it), but the Timeline has its own Basic list
   // without Here (2026-11-20), so every view can always be picked.
@@ -1459,13 +1463,13 @@ export function OpenPosClient({
 
   const searching = query.trim() !== "";
   const basicDefault = view === "timeline" ? DEFAULT_TIMELINE_TILE : DEFAULT_TILE;
-  const filtered = searching || (filterMode === "basic" ? basicTile !== basicDefault || trackFilter || assemblyFilter : advActive(adv));
+  const filtered = searching || (filterMode === "basic" ? basicTile !== basicDefault || trackFilter || excludeLoose !== EXCLUDE_LOOSE_DEFAULT : advActive(adv));
   const total = mode === "here" ? data.here.length : data.rows.length;
   const clearFilters = () => {
     setTile(DEFAULT_TILE);
     setTimelineTile(DEFAULT_TIMELINE_TILE);
     setTrackedOnly(false);
-    setExcludeLoose(false);
+    setExcludeLoose(EXCLUDE_LOOSE_DEFAULT);
     setAdv(NO_ADV_FILTERS);
     setQuery("");
   };
@@ -1852,7 +1856,7 @@ export function OpenPosClient({
                 <button
                   type="button"
                   onClick={clearFilters}
-                  title={`Back to the starting view: Basic's ${view === "timeline" ? "Arrives after it's required on the Timeline" : "Not yet received"}, no Advanced checkboxes, the search emptied`}
+                  title={`Back to the starting view: Basic's ${view === "timeline" ? "Arrives after it's required on the Timeline" : "Not yet received"} with loose parts excluded, no Advanced checkboxes, the search emptied`}
                   className="text-note font-semibold text-sdc-blue hover:underline">
                   Clear filters
                 </button>
@@ -2016,10 +2020,11 @@ export function OpenPosClient({
                     title: `POs with parts that have arrived, open or closed (received and invoiced). ${data.here.length} POs. Cards and the table only: there is nothing to place on the timeline`,
                   };
                   // Most used first (2026-11-18, by request): Not yet received | Late | Here | All open,
-                  // then Expected in n days (2026-12-03, in place of this week / next week).
+                  // with Expected in n days (2026-12-03, in place of this week / next week) on top
+                  // (by request, the same day). Not yet received is still the starting pick.
                   // Only the list's order: TILES keeps All open first, as Advanced's amount reads TILES[0].
                   const byId = (id: TileId) => tileOption(tiles.find((t) => t.id === id)!);
-                  return [byId("notReceived"), byId("late"), here, byId("all"), byId("soon")];
+                  return [byId("soon"), byId("notReceived"), byId("late"), here, byId("all")];
                 })()}
               />
             </SideGroup>
