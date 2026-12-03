@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { BuildReadinessDrawer, type DrawerBadge } from "@/components/build-readiness/BuildReadinessDrawer";
 import { Stat } from "@/components/procurement/PoDetailPanel";
+import { PoTrackingRow } from "@/components/procurement/PoTrackingRow";
 import { TOOLBAR_BTN_COMPACT, TOOLBAR_BTN_NEUTRAL } from "@/components/ui/classnames";
 import { usd, usdExact } from "@/components/ui/format";
 import { fmtDate } from "@/lib/po-detail";
@@ -42,12 +43,15 @@ export function OpenPoPanel({
   badge,
   jobName,
   schedulerVendorPosUrl,
+  extraActions,
   onClose,
 }: {
   row: OpenPoRow;
   badge: DrawerBadge & { title?: string };
   jobName: (jobId: string) => string;
   schedulerVendorPosUrl?: string;
+  /** More buttons beside the Job Details links (OpenPoDetail's See on timeline). */
+  extraActions?: React.ReactNode;
   onClose: () => void;
 }) {
   const [bom, setBom] = useState<PoBomContext | null>(null);
@@ -96,6 +100,7 @@ export function OpenPoPanel({
           </div>
           <span className="w-24 shrink-0 text-right text-note font-semibold tabular-nums text-sdc-gray-600">{p}% received</span>
         </div>
+        <PoTrackingRow poNumber={row.poNumber} />
 
         <div className="overflow-x-auto rounded-lg border border-sdc-border">
           <table className="w-full text-sm">
@@ -190,6 +195,7 @@ export function OpenPoPanel({
               {jobName(j) ? ` · ${jobName(j)}` : ""} in Job Details
             </a>
           ))}
+          {extraActions}
           {schedulerVendorPosUrl && (
             <a
               href={schedulerVendorPosUrl}

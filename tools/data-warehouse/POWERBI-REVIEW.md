@@ -32,31 +32,31 @@ the same flow fed it; to confirm.
 
 | Table | Cols | Calc cols | Measures | Source | Role today | Redesign candidate |
 |---|---|---|---|---|---|---|
-| `Hours Actual` | 16 | 4 | — | Paylocity (3 files merged in Power Query) | Fact | **Done:** `"Fact"."JobHours"`. Move the 4 calculated columns into SQL |
-| `Hours Estimated` | 6 | — | — | Planner workbook + Fabric | Fact (quoted, ETC and ME ETC mixed in one table) | Split into facts with one grain each: `"Fact"."QuotedHours"` (budget) and `"Fact"."EstimateToComplete"` (monthly snapshot) |
-| `Hours Estimated to Complete History` | 7 | — | — | Fabric | Periodic snapshot | `"Fact"."EstimateToComplete"`. **Migrate before Fabric shuts off** |
+| `Hours Actual` | 16 | 4 | — | Paylocity (3 files merged in Power Query) | Fact | **Done:** `fact.job_hours`. Move the 4 calculated columns into SQL |
+| `Hours Estimated` | 6 | — | — | Planner workbook + Fabric | Fact (quoted, ETC and ME ETC mixed in one table) | Split into facts with one grain each: `fact.quoted_hours` (budget) and `fact.estimate_to_complete` (monthly snapshot) |
+| `Hours Estimated to Complete History` | 7 | — | — | Fabric | Periodic snapshot | `fact.estimate_to_complete`. **Migrate before Fabric shuts off** |
 | `Costs Estimated to Complete History` | 6 | — | — | Fabric | Periodic snapshot | Same fact as hours ETC (a cost measure beside an hours measure), or its own fact if the grains differ |
 | `Cost Estimated` | 4 | — | — | Planner + Fabric | Fact | Fold into the quoted and ETC facts |
-| `Estimated to Complete Period` | 8 | — | — | Fabric | Dimension | `"Dimension"."EtcPeriod"`, or month attributes on `"Dimension"."Date"` |
+| `Estimated to Complete Period` | 8 | — | — | Fabric | Dimension | `dimension.etc_period`, or month attributes on `dimension.date` |
 | `Standard Fees` | 13 | — | — | Fabric | Rates by ETC period | A reference table with effective dates (a temporal settings table) |
-| `Travel Expenses` | 16 | — | — | Paylocity expenses | Fact | `"Fact"."Expense"` from `"Paylocity"."PaidExpense"` (staging already combines the daily files) |
-| `Part Purchase` | 18 | 1 | — | Total ETO | Fact | `"Fact"."PartPurchase"` |
-| `Sage Part Cost` | 4 | — | — | Sage ledger via Excel | Fact | `"Fact"."JobLedger"` (or part cost) from a Sage extract: a new source |
-| `Job Sales` | 4 | — | — | Excel | Fact | `"Fact"."JobSales"`; remove the bidirectional relationship |
-| `Job Employee Hours` | 6 | — | — | DAX calculated table | Aggregate of hours | An aggregate view over `"Fact"."JobHours"`, not a stored table |
-| `Assembly` | 54 | 3 | 15 | Total ETO | Dimension + measures | `"Dimension"."Assembly"` (or Bill of Materials fact). 54 columns: review which matter |
-| `Job` | 21 | **8** | — | Built from the Planner workbook + jobs seen in hours | Dimension | **`"Dimension"."Job"` from Total ETO's job master**, enriched from Scheduler and ETC Planner. Today it's a job list assembled from whatever appears in the files |
-| `Employee` | 13 | 1 | — | Planner workbook | Dimension | **Done:** `"Dimension"."Employee"` from Paylocity. Team and billing group added 2026-12-02, worked out in the warehouse from position families and the reporting line (README, "Employee department, position family and team"). Department is a column waiting on the Paylocity roster report |
-| `Function Hierarchy` | 23 | 2 | — | Planner workbook, plus "invalids" detected from hours | Dimension (section → function → department → billing group) | `"Dimension"."Function"` from a governed reference table. The reports app already encodes these rules (`sections.ts`, `paylocity-standard-rules.ts`); pick one owner |
-| `ME Estimate to Complete Function` | 4 | — | — | Planner workbook | Bridge on a text key | Fold into `"Dimension"."Function"` / the ETC fact |
-| `Date` | 37 | 4 | — | Range of dates in `Hours Actual` | Dimension | **Done:** `"Dimension"."Date"` (fixed 2015–2035, not tied to one fact's range) |
+| `Travel Expenses` | 16 | — | — | Paylocity expenses | Fact | `fact.expense` from `paylocity.paid_expense` (staging already combines the daily files) |
+| `Part Purchase` | 18 | 1 | — | Total ETO | Fact | `fact.part_purchase` |
+| `Sage Part Cost` | 4 | — | — | Sage ledger via Excel | Fact | `fact.job_ledger` (or part cost) from a Sage extract: a new source |
+| `Job Sales` | 4 | — | — | Excel | Fact | `fact.job_sales`; remove the bidirectional relationship |
+| `Job Employee Hours` | 6 | — | — | DAX calculated table | Aggregate of hours | An aggregate view over `fact.job_hours`, not a stored table |
+| `Assembly` | 54 | 3 | 15 | Total ETO | Dimension + measures | `dimension.assembly` (or Bill of Materials fact). 54 columns: review which matter |
+| `Job` | 21 | **8** | — | Built from the Planner workbook + jobs seen in hours | Dimension | **`dimension.job` from Total ETO's job master**, enriched from Scheduler and ETC Planner. Today it's a job list assembled from whatever appears in the files |
+| `Employee` | 13 | 1 | — | Planner workbook | Dimension | **Done:** `dimension.employee` from Paylocity. Team and billing group added 2026-12-02, worked out in the warehouse from position families and the reporting line (README, "Employee department, position family and team"). Department is a column waiting on the Paylocity roster report |
+| `Function Hierarchy` | 23 | 2 | — | Planner workbook, plus "invalids" detected from hours | Dimension (section → function → department → billing group) | `dimension.function` from a governed reference table. The reports app already encodes these rules (`sections.ts`, `paylocity-standard-rules.ts`); pick one owner |
+| `ME Estimate to Complete Function` | 4 | — | — | Planner workbook | Bridge on a text key | Fold into `dimension.function` / the ETC fact |
+| `Date` | 37 | 4 | — | Range of dates in `Hours Actual` | Dimension | **Done:** `dimension.date` (fixed 2015–2035, not tied to one fact's range) |
 | `LocalDateTable_*` ×20 | 7 each | — | — | Auto date/time | Hidden date tables | **Remove.** One date dimension, related explicitly |
 | `Measure Tables` | 0 | — | **142** | Empty placeholder | Holds measures | **The measure catalog** (ROADMAP Phase 4), with subject areas and descriptions |
 | `Hours Type Selector` | 3 | — | 8 | DAX | Slicer to switch measures | Presentation; belongs in the report, not the warehouse |
 | `Display Costs Header` | 1 | — | — | DAX | Label | Presentation |
 | `Profitability - Engineering Rate`, `- Shop Rate`, `- Project Management %`, `- Manufacturing %` | 1 each | — | 1 each | DAX what-if parameters | Rates typed into the model | Reference table of rates with effective dates, owned by Finance |
 | `Controls` | 3 | — | — | Planner workbook | Hidden settings | Find out what it controls; likely a reference table |
-| `Meta` | 2 | — | — | Refresh time | Last refreshed | `"Integration"."Batch"` |
+| `Meta` | 2 | — | — | Refresh time | Last refreshed | `integration.batch` |
 
 ## Patterns to change
 
@@ -89,15 +89,15 @@ the same flow fed it; to confirm.
 
 | Business process (fact) | Grain | Dimensions |
 |---|---|---|
-| `"Fact"."JobHours"` (done) | One Paylocity punch | Date, Employee, Job*, Function* |
-| `"Fact"."QuotedHours"` | Job × function, per quote version | Job, Function, Date (quote date) |
-| `"Fact"."EstimateToComplete"` | Job × function × ETC month (snapshot) | Job, Function, EtcPeriod / Date |
-| `"Fact"."Expense"` | One paid expense line | Date, Employee, Job, Function |
-| `"Fact"."PartPurchase"` | One purchase line | Date (invoiced), Job, Part |
-| `"Fact"."JobLedger"` (Sage) | One ledger line | Date, Job, Account |
-| `"Fact"."JobSales"` | Job × date | Job, Date |
+| `fact.job_hours` (done) | One Paylocity punch | Date, Employee, Job*, Function* |
+| `fact.quoted_hours` | Job × function, per quote version | Job, Function, Date (quote date) |
+| `fact.estimate_to_complete` | Job × function × ETC month (snapshot) | Job, Function, EtcPeriod / Date |
+| `fact.expense` | One paid expense line | Date, Employee, Job, Function |
+| `fact.part_purchase` | One purchase line | Date (invoiced), Job, Part |
+| `fact.job_ledger` (Sage) | One ledger line | Date, Job, Account |
+| `fact.job_sales` | Job × date | Job, Date |
 
-*Job and Function are still to be built; `"Fact"."JobHours"` keeps the Paylocity codes until then.
+*Job and Function are still to be built; `fact.job_hours` keeps the Paylocity codes until then.
 
 Conformed dimensions: `Date` (done), `Employee` (done), `Job`, `Function`, `Part`, `EtcPeriod`.
 Reference tables with effective dates: rates and percentages (profitability), standard fees.

@@ -873,7 +873,9 @@ function drawDrawer(focusWoId) {
             <input type="text" data-log="po_number" value="${esc(r.po_number || '')}" placeholder="e.g. 4500123456">
           </label>
           <label>PO Value
-            <input type="text" inputmode="decimal" data-log="po_amount" value="${esc(r.po_amount != null ? r.po_amount : '')}" placeholder="172000.00">
+            <input type="text" inputmode="decimal" data-log="po_amount" value="${esc(r.po_amount != null ? r.po_amount : '')}"
+                   ${r.money_hidden ? 'disabled title="Only the ELT can see or change the PO value."' : ''}
+                   placeholder="${r.money_hidden ? 'Withheld — ELT only' : '172000.00'}">
           </label>
           <label class="svc-span">Information Needed
             <textarea data-log="information_needed" rows="2">${esc(r.information_needed || '')}</textarea>
@@ -1100,7 +1102,7 @@ function drawQuotes(list) {
     // requireRole('editor') on the server.
     if (!list || !list.length) return '<div class="svc-sub">No quotes logged.</div>';
     return `<div class="svc-quote-ro">${list.map(q =>
-      `<span><strong>${esc(q.quote_no)}</strong> ${q.amount != null ? esc(money(q.amount)) : ''}
+      `<span><strong>${esc(q.quote_no)}</strong> ${q.money_hidden ? 'Withheld' : q.amount != null ? esc(money(q.amount)) : ''}
        ${quoteStatusPill(q.status)}</span>`).join('')}</div>`;
   }
   if (!list || !list.length) {
@@ -1119,7 +1121,7 @@ function drawQuotes(list) {
           <tr data-quote="${q.id}" class="${q.status === 'superseded' || q.status === 'declined' ? 'is-dim' : ''}">
             <td class="svc-mono" title="${esc(q.notes || '')}">${esc(q.quote_no)}${
               q.notes ? ' <span class="svc-clip" title="' + esc(q.notes) + '">🗒</span>' : ''}</td>
-            <td class="svc-num">${q.amount != null ? esc(money(q.amount)) : '—'}</td>
+            <td class="svc-num" ${q.money_hidden ? 'title="Only the ELT can see quote values."' : ''}>${q.money_hidden ? 'Withheld' : q.amount != null ? esc(money(q.amount)) : '—'}</td>
             <td>${fmtDate(q.sent_date)}</td>
             <td class="svc-cell-center">${quoteStatusPill(q.status)}</td>
             <td class="svc-cell-center svc-quote-actions">
@@ -1233,6 +1235,7 @@ function wireQuoteButtons(request, quotes) {
 function openQuoteForm(request, existing) {
   const q = existing || {};
   const isEdit = !!existing;
+  const moneyHidden = isEdit ? !!q.money_hidden : !!(request && request.money_hidden);
   modal(isEdit ? `Edit quote ${q.quote_no}` : 'Add quote', `
     <div class="svc-form-grid">
       <label class="svc-span">Quote #
@@ -1241,7 +1244,8 @@ function openQuoteForm(request, existing) {
       </label>
       <label>Value
         <input name="amount" type="text" inputmode="decimal" value="${esc(q.amount != null ? q.amount : '')}"
-               placeholder="4200.00">
+               ${moneyHidden ? 'disabled title="Only the ELT can see or change the quote value."' : ''}
+               placeholder="${moneyHidden ? 'Withheld — ELT only' : '4200.00'}">
       </label>
       <label>Date sent
         <input name="sent_date" type="date" value="${esc(q.sent_date ? String(q.sent_date).slice(0, 10) : today())}">

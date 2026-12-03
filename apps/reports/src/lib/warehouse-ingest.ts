@@ -9,7 +9,7 @@ import { describeIngestRun, parseTaskSetting, INGEST_JOB, type IngestBatch, type
 // The reports app reads Paylocity from the DataWarehouse, and the warehouse is
 // filled by tools/data-warehouse/ingest/paylocity_ingest.py: SFTP -> files ->
 // warehouse. That script runs on its own schedule in Task Scheduler (hourly at :30
-// since 2026-11-16, per "Integration"."Batch"), so until now Refresh Data could only
+// since 2026-11-16, per integration.batch), so until now Refresh Data could only
 // re-read what the last scheduled run had loaded. A file Paylocity had just dropped
 // stayed invisible until the next run, whatever anyone pressed.
 //
@@ -118,10 +118,10 @@ async function readBatch(since: Date | null): Promise<IngestBatch | null> {
   type Row = { BatchId: string | number; Status: string; Counts: Record<string, unknown> | null; ErrorMessage: string | null };
   const rows = await warehouseSnapshot((q) =>
     q<Row>(
-      `SELECT "BatchId", "Status", "Counts", "ErrorMessage"
-         FROM "Integration"."Batch"
-        WHERE "JobName" = $1 AND ($2::timestamptz IS NULL OR "StartedAt" >= $2::timestamptz)
-        ORDER BY "BatchId" DESC
+      `SELECT batch_id AS "BatchId", status AS "Status", counts AS "Counts", error_message AS "ErrorMessage"
+         FROM integration.batch
+        WHERE job_name = $1 AND ($2::timestamptz IS NULL OR started_at >= $2::timestamptz)
+        ORDER BY batch_id DESC
         LIMIT 1`,
       [INGEST_JOB, since],
     ),

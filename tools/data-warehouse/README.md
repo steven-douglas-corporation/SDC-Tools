@@ -35,78 +35,80 @@ Most urgent first.
    switching either off.
 
 ```
-sql/      01_schema.sql             tracking tables ("Integration") and raw layer ("RawPaylocity")
-          02_paylocity_staging.sql  typed staging views ("Paylocity")
-          03_dimensions.sql         "Dimension"."Date", "Dimension"."Employee" and its load, "Reference" (family → team)
-          04_facts.sql              "Fact"."JobHours", its load, and "Integration"."RefreshWarehouse"()
+sql/      01_schema.sql             tracking tables (integration) and raw layer (raw_paylocity)
+          02_paylocity_staging.sql  typed staging views (paylocity)
+          03_dimensions.sql         dimension.date, dimension.employee and its load, reference (family → team)
+          04_facts.sql              fact.job_hours, its load, and integration.refresh_warehouse()
           05_access.sql             read-only login for the reports app (reports_app)
           06_people.sql             people's Windows sign-in roles
-          07_monitoring.sql         expected jobs, holidays, "Integration"."JobHealth" (see Monitoring)
+          07_monitoring.sql         expected jobs, holidays, integration.job_health (see Monitoring)
+          08_catalog.sql            the model's design as data (see The catalog); re-run 05 after it
           (all safe to re-run; apply in order)
+catalog/  model.toml (the model's design), load_catalog.py and its tests
 checks/   read-only queries to run after a change or when something looks off (temp_punches.sql)
 ingest/   paylocity_ingest.py, its settings and tests
 ```
 
-Schemas are grouped by layer: raw schemas start with `Raw` (`"RawPaylocity"`, later
-`"RawTotalEto"`), staging schemas are named after the source (`"Paylocity"`), and the
-model is `"Dimension"` and `"Fact"`. It's all one database on purpose: Postgres can't
+Schemas are grouped by layer: raw schemas start with `raw_` (`raw_paylocity`, later
+`raw_total_eto`), staging schemas are named after the source (`paylocity`), and the
+model is `dimension` and `fact`. It's all one database on purpose: Postgres can't
 join across databases in a query.
 
 ## Layers
 
 | Layer | Schema | What it holds |
 |---|---|---|
-| Raw | `"RawPaylocity"` | `"FileRow"`: every row of every file as delivered, as JSON keyed by the sheet's own headers. Never interpreted, so a new or changed report never breaks the load |
-| Staging | `"Paylocity"` | One view per report, typed (dates, numbers, true/false) with parsed codes beside the original text. Source-faithful: no business rules beyond picking the authoritative file for each year of hours |
-| Reference | `"Reference"` | Small lookups we own, not delivered by a source: `"Team"` and `"PositionFamilyTeam"`. Edited by hand; seeded only when a row is missing |
-| Dimensions | `"Dimension"` | `"Date"` (2015–2035) and `"Employee"`: full history, a new version whenever a tracked attribute changes, soft delete when someone leaves the roster. Every dimension has an Unknown row, key -1 |
-| Facts | `"Fact"` | `"JobHours"`: one row per Paylocity punch, keyed to the employee version in effect on the work date, Travel relabelled (Not Defined → Concord, TRAVEL → Travel), plus the pre-Paylocity migration snapshot unpivoted to one row per job and section-function (Employee Unknown, date 2025-01-31). Punches are loaded by replacing whole years, since they have no ID. **Total with `WHERE NOT "SupersededBySnapshot"`**: January 2025 punches on snapshot jobs are already inside the snapshot. See [HOURS-RULES.md](HOURS-RULES.md) |
+| Raw | `raw_paylocity` | `file_row`: every row of every file as delivered, as JSON keyed by the sheet's own headers. Never interpreted, so a new or changed report never breaks the load |
+| Staging | `paylocity` | One view per report, typed (dates, numbers, true/false) with parsed codes beside the original text. Source-faithful: no business rules beyond picking the authoritative file for each year of hours |
+| Reference | `reference` | Small lookups we own, not delivered by a source: `team` and `position_family_team`. Edited by hand; seeded only when a row is missing |
+| Dimensions | `dimension` | `date` (2015–2035) and `employee`: full history, a new version whenever a tracked attribute changes, soft delete when someone leaves the roster. Every dimension has an Unknown row, key -1 |
+| Facts | `fact` | `job_hours`: one row per Paylocity punch, keyed to the employee version in effect on the work date, Travel relabelled (Not Defined → Concord, TRAVEL → Travel), plus the pre-Paylocity migration snapshot unpivoted to one row per job and section-function (Employee Unknown, date 2025-01-31). Punches are loaded by replacing whole years, since they have no ID. **Total with `WHERE NOT superseded_by_snapshot`**: January 2025 punches on snapshot jobs are already inside the snapshot. See [HOURS-RULES.md](HOURS-RULES.md) |
 
 **In medallion terms** (the same layering, different vocabulary):
 
 | Medallion | Here | Why it's this |
 |---|---|---|
-| Bronze | `"RawPaylocity"` + the file archive | As delivered, append-only, every version kept |
-| Silver | `"Paylocity"` staging views | Typed, cleaned, source rules applied. Views, not tables: the data is small, so nothing needs storing, but the layer still exists so parsing and source fixes live in one place |
-| Gold | `"Dimension"` + `"Fact"` | The Kimball dimensional model people and tools query |
-| (outside the layers) | `"Integration"` | Load tracking, settings and refresh functions |
+| Bronze | `raw_paylocity` + the file archive | As delivered, append-only, every version kept |
+| Silver | `paylocity` staging views | Typed, cleaned, source rules applied. Views, not tables: the data is small, so nothing needs storing, but the layer still exists so parsing and source fixes live in one place |
+| Gold | `dimension` + `fact` | The Kimball dimensional model people and tools query |
+| (outside the layers) | `integration` | Load tracking, settings and refresh functions |
 
 The schemas keep their descriptive names rather than Bronze/Silver/Gold; this table is the translation.
 
 The loader refreshes dimensions and facts at the end of every run by calling
-`"Integration"."RefreshWarehouse"()`, all or nothing. To refresh by hand:
-`SELECT "Integration"."RefreshWarehouse"();`
+`integration.refresh_warehouse()`, all or nothing. To refresh by hand:
+`SELECT integration.refresh_warehouse();`
 
 **Employee history** starts at the first roster in Paylocity's current report layout
-(2026-10-02 14:31 UTC), set in `"Integration"."DimensionLoad"`. Earlier rosters had a
+(2026-10-02 14:31 UTC), set in `integration.dimension_load`. Earlier rosters had a
 different position column, which would have looked like a position change for everyone.
 Hours dated before the history starts are keyed to the employee's earliest version.
 
 Still to come: a job dimension matched to Total ETO's job master (punches keep
-`"JobCode"` / `"JobNumber"` until then).
+`job_code` / `job_number` until then).
 
 ### Employee department, position family and team (2026-12-02)
 
-`"Dimension"."Employee"` carries ten more tracked attributes. A change in any of them starts
+`dimension.employee` carries ten more tracked attributes. A change in any of them starts
 a new version, like the others.
 
 | Column | What it is | Filled from |
 |---|---|---|
-| `"PositionFamilyCode"`, `"PositionFamily"` | The family the person's position is in | Paylocity's Position_Families report, as it stood when the roster was taken. A code in several families: 500 (Service) decides, otherwise the lowest number. Family 100 (Leadership) is used only when it is the code's only family |
-| `"TeamCode"`, `"Team"` | Where the person sits by reporting line. **The column to use when a report says "department" or "team"** | The team rule (below) and `"Reference"."PositionFamilyTeam"` |
-| `"BillingGroup"` | The team's group: Engineering, Shop, PM, ... | `"Reference"."Team"` |
-| `"Department"`, `"HireDate"`, `"TerminationDate"`, `"EmploymentStatus"` | HR's own record | **NULL today.** The roster report doesn't carry them; they fill in on the first file that has columns headed exactly `Department`, `Hire Date`, `Termination Date`, `Employment Status` |
-| `"IsTeamOverride"` | The team was set by hand, not by the rule | **NULL today.** Hand-set teams live in the reports app and aren't copied here yet |
+| `position_family_code`, `position_family` | The family the person's position is in | Paylocity's Position_Families report, as it stood when the roster was taken. A code in several families: 500 (Service) decides, otherwise the lowest number. Family 100 (Leadership) is used only when it is the code's only family |
+| `team_code`, `team` | Where the person sits by reporting line. **The column to use when a report says "department" or "team"** | The team rule (below) and `reference.position_family_team` |
+| `billing_group` | The team's group: Engineering, Shop, PM, ... | `reference.team` |
+| `department`, `hire_date`, `termination_date`, `employment_status` | HR's own record | **NULL today.** The roster report doesn't carry them; they fill in on the first file that has columns headed exactly `Department`, `Hire Date`, `Termination Date`, `Employment Status` |
+| `is_team_override` | The team was set by hand, not by the rule | **NULL today.** Hand-set teams live in the reports app and aren't copied here yet |
 
 **The team rule** is the reports app's (`apps/reports/src/lib/team-resolution.ts`), in SQL as
-`"Dimension"."ResolveEmployeeTeam"(roster file, families file)`: Leadership gets no team;
+`dimension.resolve_employee_team(roster file, families file)`: Leadership gets no team;
 everyone else takes the team of their branch head (follow "reports to" upward until the next
 person up is Leadership or missing); if the branch head's family has no team, the person's own
 family decides. Because a team depends on the people above, someone's team can change, and
 start a new version, when only their manager's record changed.
 
-**Which team a family means** is data now: `"Reference"."PositionFamilyTeam"` (family → team)
-and `"Reference"."Team"` (team → name and billing group). They were seeded from the reports
+**Which team a family means** is data now: `reference.position_family_team` (family → team)
+and `reference.team` (team → name and billing group). They were seeded from the reports
 app's code, which still has its own copy: change both until the app reads these.
 
 **Known gaps** against the reports app, until its data is copied here: position-family
@@ -116,21 +118,22 @@ through their branch head), 5 are Leadership, and 5 get none. Across the 87, 3 h
 position code and 4 have a code that is in no family.
 
 **To apply:** as `dw_loader`, `02_paylocity_staging.sql`, `03_dimensions.sql`, `04_facts.sql`;
-then `05_access.sql` as an admin (the new `"Reference"` schema needs its read grant). The next
-load then gives every employee a new version carrying the new attributes. To have the history
-since 2026-10-02 show them too, run once:
+then `05_access.sql` as an admin (the new `reference` schema needs its read grant). On a
+database still in mixed case, do the rename below first. The next load then gives every
+employee a new version carrying the new attributes. To have the history since 2026-10-02
+show them too, run once:
 
 ```sql
-SELECT "Integration"."RebuildEmployeeHistory"();
+SELECT integration.rebuild_employee_history();
 ```
 
-It replays every roster and reloads the job hours in one transaction. Every `"EmployeeKey"`
-is issued again, so check first that nothing outside `"Fact"."JobHours"` has stored one.
+It replays every roster and reloads the job hours in one transaction. Every `employee_key`
+is issued again, so check first that nothing outside `fact.job_hours` has stored one.
 
-Staging views: `"EmployeeInformation"` (current roster), `"EmployeeInformationSnapshot"`
-(every daily roster), `"JobHours"`, `"TempPunch"`, `"PaidExpense"` (all daily files combined, overlap
-removed), `"PositionFamily"` (latest file), `"PositionFamilySnapshot"` (every file), `"HiringPosition"`. Which file owns
-which years of hours is the `"Paylocity"."JobHoursSource"` table; add a row when a new
+Staging views: `employee_information` (current roster), `employee_information_snapshot`
+(every daily roster), `job_hours`, `temp_punch`, `paid_expense` (all daily files combined, overlap
+removed), `position_family` (latest file), `position_family_snapshot` (every file), `hiring_position`. Which file owns
+which years of hours is the `paylocity.job_hours_source` table; add a row when a new
 yearly archive file appears.
 
 ### Temp and contractor punches
@@ -138,51 +141,101 @@ yearly archive file appears.
 Paylocity's Job Hours report cannot carry temp employees, so their hours come from a
 second report: **PunchDetail for the TEMPS group**, delivered daily as
 `/temp_punch_report/Temp Punches.xls` (report key `temp_punches`). It differs from the Job
-Hours files in three ways, all handled in `"Paylocity"."TempPunch"`:
+Hours files in three ways, all handled in `paylocity.temp_punch`:
 
-- **The header is on sheet row 5**, under four preamble rows. `"Integration"."SourceReport"`
-  holds `"HeaderRow" = 5` for it (set in `02_paylocity_staging.sql`). A report's header row
+- **The header is on sheet row 5**, under four preamble rows. `integration.source_report`
+  holds `header_row = 5` for it (set in `02_paylocity_staging.sql`). A report's header row
   must be set *before* its first file loads; changing it later means reloading the files
   (see Day to day).
 - **One row per clock-in and clock-out**, with a regular and an overtime duration instead of
   a total. A punch's hours are the two added. Lunch gaps and punches with no Out are 0 hours.
-- **Names, not an Employee Id.** `"TempPunch"` carries `"EmployeeName"` (first and last), and
-  `"EmployeeId"` is NULL. If Paylocity adds an `Employee Id` (or `Employee ID`) column, it
-  flows through to `"EmployeeId"` here and in `"Fact"."JobHours"` with no change. Until then
+- **Names, not an Employee Id.** `temp_punch` carries `employee_name` (first and last), and
+  `employee_id` is NULL. If Paylocity adds an `Employee Id` (or `Employee ID`) column, it
+  flows through to `employee_id` here and in `fact.job_hours` with no change. Until then
   the reports app matches the name to its own roster.
 
-`"Paylocity"."JobHours"` projects the non-zero punches onto the Job Hours shape, so they load
-into `"Fact"."JobHours"` with `"SourceReport" = 'temp_punches'`, the person's name in
-`"EmployeeName"`, no Travel, and `"EmployeeKey"` -1 (temps are not in the roster). They are
-additive to `current_job_hours`, not a competing owner of the year: the `"Layout"` column of
-`"JobHoursSource"` says which layout a report has (`job_hours` or `punch_detail`). Like the
+`paylocity.job_hours` projects the non-zero punches onto the Job Hours shape, so they load
+into `fact.job_hours` with `source_report = 'temp_punches'`, the person's name in
+`employee_name`, no Travel, and `employee_key` -1 (temps are not in the roster). They are
+additive to `current_job_hours`, not a competing owner of the year: the `layout` column of
+`job_hours_source` says which layout a report has (`job_hours` or `punch_detail`). Like the
 other punches they are replaced a whole year at a time, from the latest file only.
 
 Rows with no job, phase or function load as they are, with NULL codes. Fixing them is a
 Paylocity correction, not a warehouse one. `checks/temp_punches.sql` lists them, the open
 punches, the file's age, and any column Paylocity renames (a renamed hours column makes
-`"Hours"` NULL, not 0, so it can't pass as "nobody worked").
+`hours` NULL, not 0, so it can't pass as "nobody worked").
 
 **To apply** (both files are safe to re-run): `02_paylocity_staging.sql`, then
-`04_facts.sql`, then `SELECT "Integration"."RefreshWarehouse"();`, then run
+`04_facts.sql`, then `SELECT integration.refresh_warehouse();`, then run
 `checks/temp_punches.sql`. Run the two files **as `dw_loader`**: signed in as yourself, start
 the session with `SET ROLE dw_loader;`. Objects created under your own login are owned by
 you, and the loader (which is not a superuser) can't read a view you own, so the next daily
 load would fail with "permission denied".
 
+## The catalog: the model's design
+
+`catalog/model.toml` is the design of the dimensional model: every fact and dimension,
+built or not, with its grain and source, and which fact uses which dimension (the bus
+matrix). It is the first slice of ROADMAP Phase 4.
+
+- **The file is the authority.** Change the design in a pull request, then load it:
+  `python catalog/load_catalog.py` (signed in as yourself; it switches to `dw_loader`).
+  `--check` checks the file without touching the database. The load replaces
+  `catalog.model_table` and `catalog.fact_dimension` in one transaction.
+- **The database never changes the design.** It only answers whether a table exists.
+  `catalog.model_status` gives each designed table a status (`built`, `planned`,
+  `proposed`) and lists any table in `dimension` or `fact` that the design does not
+  mention (`not_in_design`). `catalog.fact_dimension_status` says whether a keyed link
+  is backed by a foreign key.
+- **Where to see it:** Reports, Maintenance, Warehouse Model: the model as a picture, the
+  bus matrix, and the differences between design and database.
+
+When you build a table that is in the design, nothing needs editing: its status turns to
+`built`. When you build one that is not, add it to `model.toml` in the same pull request.
+
+**First-time set-up:** `sql/08_catalog.sql` as `dw_loader`, then `sql/05_access.sql` as an
+admin (it grants `reports_app` the new schema), then `python catalog/load_catalog.py`.
+
 ## Naming
 
-Schemas, tables and columns are PascalCase, which in Postgres means **every
-reference is double-quoted**:
+Schemas, tables, columns, functions, indexes and constraints are lowercase with
+underscores (ADR 0006), so **nothing needs double quotes**:
 
 ```sql
-SELECT "ReportKey", "RowsLoaded" FROM "Integration"."SourceFile" WHERE "Status" = 'loaded';
+SELECT report_key, rows_loaded FROM integration.source_file WHERE status = 'loaded';
 ```
 
-Unquoted, Postgres lowercases the name (`Integration.SourceFile` becomes `integration.sourcefile`)
-and reports that it doesn't exist. Values (report keys like `current_job_hours`,
-statuses like `loaded`) are data and stay lowercase. The database name is quoted
-in SQL too (`"DataWarehouse"`), but not in connection strings.
+Postgres lowercases any name written without quotes, so `Integration.Source_File` works
+too. Write new objects without quotes and they follow the rule by themselves. The one
+exception is the database's own name, which kept its capitals because every connection
+string uses it: it is quoted in SQL (`"DataWarehouse"`), but not in connection strings.
+
+### The rename from mixed case (one time)
+
+Until December 2026 the names were quoted mixed case (`"Fact"."JobHours"`).
+`sql/rename_to_snake_case.sql` renames a database built that way, keeping its data and
+grants. It has to go in together with the loader and the Reports app that use the new
+names, because the old names stop working the moment it runs:
+
+1. Pick a time away from the hourly :30 load. Disable the loader's scheduled task
+   (Task Scheduler `\DataWarehouse\Paylocity ingest`).
+2. Take a backup (see Backups).
+3. As `dw_loader`, in **one transaction** (so a failure leaves the database untouched):
+   ```
+   psql "host=localhost port=5432 dbname=DataWarehouse user=dw_loader" -v ON_ERROR_STOP=1 -1 ^
+     -f rename_to_snake_case.sql -f 01_schema.sql -f 02_paylocity_staging.sql ^
+     -f 03_dimensions.sql -f 04_facts.sql -f 07_monitoring.sql
+   ```
+4. Copy the new `ingest\paylocity_ingest.py` to `D:\DataWarehouse\ingest`.
+5. Merge the change to `master`, so the Reports app picks up its new queries (the
+   server's updater checks every 5 minutes). Between steps 3 and 5 the Reports app's
+   warehouse reads fail; they recover by themselves once it has the new code.
+6. `SELECT integration.refresh_warehouse();`, run `checks/temp_punches.sql`, press
+   Refresh Data in Reports, then enable the scheduled task again.
+
+Anything else that queries the warehouse by the old names (a saved DBeaver query, a
+notebook, a Power BI or Excel connection) must be changed to the new ones.
 
 ## Where things are on SERVER-APP1
 
@@ -236,7 +289,7 @@ a **host and port**, and you pick a **database** on it:
 - **psql:** `psql "host=SERVER-APP1.stevendouglas.local port=5432 dbname=DataWarehouse user=mvest"`
 - **Python (psycopg):** `psycopg.connect(host="SERVER-APP1.stevendouglas.local", dbname="DataWarehouse", user="mvest")`
 
-Remember the naming rule: PascalCase names need double quotes, e.g. `SELECT * FROM "Fact"."JobHours" LIMIT 10;`.
+Names are lowercase with underscores and need no quotes, e.g. `SELECT * FROM fact.job_hours LIMIT 10;`.
 
 How Windows sign-in is wired (server config files in `D:\DataWarehouse\pgdata`, not in git):
 - `pg_hba.conf`: `host all +windows_users 10.0.0.0/24 sspi map=windows`, ahead of the
@@ -273,15 +326,15 @@ run as the Windows account that stored them.
 |---|---|
 | 1. Copy | Every file on the SFTP server not seen before is downloaded to incoming, checked (size matches, the file didn't change on the server mid-copy), hashed and recorded |
 | 2. Remote delete | Only if `delete_after_download` is on, and only after step 1 succeeded and the file still hasn't changed on the server. Reports in `keep_on_server` are never deleted |
-| 3. Load | Each spreadsheet goes into `"RawPaylocity"."FileRow"`, one `jsonb` row per sheet row. PDFs are `skipped`; a file whose exact bytes were already loaded is a `duplicate` |
+| 3. Load | Each spreadsheet goes into `raw_paylocity.file_row`, one `jsonb` row per sheet row. PDFs are `skipped`; a file whose exact bytes were already loaded is a `duplicate` |
 | 4. Archive | Loaded, skipped and duplicate files move from incoming to archive |
-| 5. Refresh | `"Integration"."RefreshWarehouse"()` loads the dimensions and facts from staging, all or nothing |
+| 5. Refresh | `integration.refresh_warehouse()` loads the dimensions and facts from staging, all or nothing |
 | 6. Purge | Archived files older than `archive_days` (365) are deleted; their rows stay in the database. PDFs, which are never loaded, are kept forever (`unloaded_archive_days = 0`) |
 
-Every file is tracked in `"Integration"."SourceFile"` and every run in `"Integration"."Batch"`. A
+Every file is tracked in `integration.source_file` and every run in `integration.batch`. A
 file that fails to load stays in incoming and is retried next run, and the run
 exits non-zero so the scheduled task shows as failed. New reports need no code
-change: their first file adds a row to `"Integration"."SourceReport"`.
+change: their first file adds a row to `integration.source_report`.
 
 ### Telling the reports app (2026-11-19)
 
@@ -316,9 +369,9 @@ database instead:
 
 | Consumer | What it read | Status |
 |---|---|---|
-| Reports app (`apps/reports`), hours import | `\\SERVER-DC1\ClientApps\SFTP\hours\` (`JOB_HOURS_LOCAL_PATH`) | Repointed to `"Fact"."JobHours"` when `DATAWAREHOUSE_URL` is set. **Broken until deployed** |
-| Reports app, hourly roster sync | `...\employees\Employee_Information.xlsx` (`PAYLOCITY_EMPLOYEES_LOCAL_PATH`) | Repointed to `"Dimension"."Employee"` (current rows). **Broken until deployed** |
-| Reports app, position families | `...\position_family_reports\Position_Families.xlsx` | Repointed to `"Paylocity"."PositionFamily"`. **Broken until deployed** |
+| Reports app (`apps/reports`), hours import | `\\SERVER-DC1\ClientApps\SFTP\hours\` (`JOB_HOURS_LOCAL_PATH`) | Repointed to `fact.job_hours` when `DATAWAREHOUSE_URL` is set. **Broken until deployed** |
+| Reports app, hourly roster sync | `...\employees\Employee_Information.xlsx` (`PAYLOCITY_EMPLOYEES_LOCAL_PATH`) | Repointed to `dimension.employee` (current rows). **Broken until deployed** |
+| Reports app, position families | `...\position_family_reports\Position_Families.xlsx` | Repointed to `paylocity.position_family`. **Broken until deployed** |
 | Reports app, position-family overrides | `...\Position_Families_Overrides.xlsx` | Moved into the reports app (2026-10-28): set on Data Management. The file is no longer read |
 | Power BI "Job Hours Report - Management Level" | SharePoint `SDC-PowerBIIntegration` workbooks | **Frozen** at 2026-10-04; being retired |
 | `apps/reports/scripts/etl_job_hours.py`, `check-graph-auth.ts` | SharePoint via Microsoft Graph | Manual scripts; stale, retire |
@@ -381,7 +434,7 @@ day's file, so the hours are a day staler than they need to be.
 
 Since 11/16 the task **runs every hour at :30** (daily trigger, repeat every 1 hour for 1
 day). The 06:30 run takes the morning's file and 07:30 is a free retry, so
-`"ExpectedJob"."DueBy"` is 08:00: an alert only fires when neither worked. Each run with
+`expected_job.due_by` is 08:00: an alert only fires when neither worked. Each run with
 nothing new still rebuilds the facts (about 10 seconds).
 
 Why not once a day: it was, at 06:30, with "Synchronize across time zones" on. That stores
@@ -431,25 +484,25 @@ C:\Python314\python.exe -c "import keyring; print(len(keyring.get_password('data
 ```
 
 Then `--dry-run` (signs in to SFTP and lists files, touches nothing), then the task's
-**Run**, and `"Integration"."Batch"` should get a `succeeded` row.
+**Run**, and `integration.batch` should get a `succeeded` row.
 
 ## Monitoring (2026-11-13)
 
 `sql/07_monitoring.sql` answers "is a load **missing**?". A task that never starts
 writes no failed row, so checking for failures alone saw nothing for three days.
 
-- `"Integration"."ExpectedJob"`: one row per job to watch. `"JobName"` is the tag the job
-  writes into `"Integration"."Batch"`, and `"DueBy"` is the Eastern time it must have
+- `integration.expected_job`: one row per job to watch. `job_name` is the tag the job
+  writes into `integration.batch`, and `due_by` is the Eastern time it must have
   succeeded by on business days. To watch a new job, insert a row.
-- `"Dimension"."Date"."IsHoliday"`: company holidays, so the day after one isn't flagged
+- `dimension.date.is_holiday`: company holidays, so the day after one isn't flagged
   (nobody punched, so the hours legitimately stop the day before). Mark each year's:
-  `UPDATE "Dimension"."Date" SET "IsHoliday" = true, "HolidayName" = 'Thanksgiving' WHERE "Date" = '2026-11-26';`
-- `"Integration"."JobHealth"`: per job, the last run, the last success, the latest
-  business-day deadline (`"DueSince"`), whether it was missed (`"IsOverdue"`), and the day
-  the data should reach (`"ExpectedDataThrough"`).
+  `UPDATE dimension.date SET is_holiday = true, holiday_name = 'Thanksgiving' WHERE date = '2026-11-26';`
+- `integration.job_health`: per job, the last run, the last success, the latest
+  business-day deadline (`due_since`), whether it was missed (`is_overdue`), and the day
+  the data should reach (`expected_data_through`).
 
 The reports app reads `JobHealth` every hour (source `warehouse_load`). When a job is
-overdue, or the hours are behind `"ExpectedDataThrough"`, the Dashboard's Data Sync card
+overdue, or the hours are behind `expected_data_through`, the Dashboard's Data Sync card
 turns red, Job Details and Monthly ETC show a banner with the reason, and, if
 `DATA_ALERT_TEAMS_WEBHOOK_URL` is set in the app's `.env`, Teams gets one post per
 business day until it clears, then a "current again" post.
@@ -457,39 +510,39 @@ business day until it clears, then a "current again" post.
 Check by hand:
 
 ```sql
-SELECT * FROM "Integration"."JobHealth";
+SELECT * FROM integration.job_health;
 ```
 
 ## Day to day
 
 ```sql
 -- Recent runs
-SELECT "BatchId", "StartedAt", "FinishedAt", "Status", "Counts", "ErrorMessage"
-FROM "Integration"."Batch" ORDER BY "BatchId" DESC LIMIT 20;
+SELECT batch_id, started_at, finished_at, status, counts, error_message
+FROM integration.batch ORDER BY batch_id DESC LIMIT 20;
 
 -- Anything stuck or failed
-SELECT "FileId", "ReportKey", "RemotePath", "Status", "ErrorMessage", "LocalPath"
-FROM "Integration"."SourceFile" WHERE "Status" IN ('downloaded', 'failed');
+SELECT file_id, report_key, remote_path, status, error_message, local_path
+FROM integration.source_file WHERE status IN ('downloaded', 'failed');
 
 -- The latest file of each report
-SELECT * FROM "RawPaylocity"."LatestFile";
+SELECT * FROM raw_paylocity.latest_file;
 
 -- Read a report's rows
-SELECT d."RowJson" ->> 'Employee Id' AS "EmployeeId",
-       d."RowJson" ->> 'Job Title'   AS "JobTitle"
-FROM "RawPaylocity"."DataRow" AS d
-JOIN "RawPaylocity"."LatestFile" AS l USING ("FileId")
-WHERE d."ReportKey" = 'employee_information';
+SELECT d.row_json ->> 'Employee Id' AS employee_id,
+       d.row_json ->> 'Job Title'   AS job_title
+FROM raw_paylocity.data_row AS d
+JOIN raw_paylocity.latest_file AS l USING (file_id)
+WHERE d.report_key = 'employee_information';
 ```
 
 **Reload a report with a different header row** (e.g. `temp_labor`, a printed report
-whose header isn't row 1): set its `"HeaderRow"`, then set its files back to
+whose header isn't row 1): set its `header_row`, then set its files back to
 `downloaded`. The next run reloads them from wherever they are, unless purged:
 
 ```sql
-UPDATE "Integration"."SourceReport" SET "HeaderRow" = 8 WHERE "Source" = 'paylocity' AND "ReportKey" = 'temp_labor';
-UPDATE "Integration"."SourceFile" SET "Status" = 'downloaded'
-WHERE "Source" = 'paylocity' AND "ReportKey" = 'temp_labor' AND "Status" = 'loaded' AND "PurgedAt" IS NULL;
+UPDATE integration.source_report SET header_row = 8 WHERE source = 'paylocity' AND report_key = 'temp_labor';
+UPDATE integration.source_file SET status = 'downloaded'
+WHERE source = 'paylocity' AND report_key = 'temp_labor' AND status = 'loaded' AND purged_at IS NULL;
 ```
 
 **Deploy a code change:** copy `ingest\paylocity_ingest.py` to `D:\DataWarehouse\ingest\`.

@@ -43,7 +43,7 @@ export const SYNC_SOURCES = [
   // Whether the warehouse's own daily load ran (2026-11-13). The hours step above can
   // only see the rows the warehouse holds, so a load that never ran looked healthy
   // there for three days. This reads the warehouse's run log against its schedule
-  // ("Integration"."JobHealth") and the hours' date against the prior business day.
+  // (integration.job_health) and the hours' date against the prior business day.
   // After hours_actual, because it compares against the date that step just stamped.
   // See lib/warehouse-load-check.ts.
   { source: "warehouse_load", label: "Warehouse load schedule (Paylocity)", monthScoped: false },

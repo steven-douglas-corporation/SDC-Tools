@@ -1,0 +1,155 @@
+# The warehouse's dimensional model, as designed: every fact and dimension,
+# built or not, and which fact uses which dimension (the bus matrix).
+#
+# This file is the design. Change it in a pull request, then load it with
+#   python catalog/load_catalog.py
+# which replaces the catalog.model_table and catalog.fact_dimension tables.
+# The database never changes this file: catalog.model_status compares the two
+# and reports what is built and what has drifted (sql/08_catalog.sql).
+#
+# design_status   "roadmap"  = agreed, in ROADMAP.md
+#                 "proposed" = suggested, not agreed yet
+# Whether a table is BUILT is not written here. It is read from the database.
+#
+# A fact's dimensions:
+#   keys   the fact is (or will be) keyed to the dimension
+#   codes  the fact carries the source's code today and gets the key once
+#          the dimension is built
+#
+# Names are lowercase with underscores (ADR 0006), without the schema:
+# dimensions live in "dimension", facts in "fact".
+
+# ── Dimensions ───────────────────────────────────────────────────────────────
+
+[[dimension]]
+name = "date"
+design_status = "roadmap"
+description = "Calendar days 2015 to 2035, with company holidays."
+source = "Generated"
+
+[[dimension]]
+name = "employee"
+design_status = "roadmap"
+description = "Paylocity roster with full history: a new version whenever a tracked attribute changes."
+source = "Paylocity employee information"
+
+[[dimension]]
+name = "job"
+design_status = "roadmap"
+description = "One row per job number. Total ETO project, Scheduler job number and Paylocity job code are the same number."
+source = "Total ETO projects, enriched from the Scheduler"
+
+[[dimension]]
+name = "customer"
+design_status = "roadmap"
+description = "Who the job is for."
+source = "Total ETO companies and the Scheduler's customer field"
+
+[[dimension]]
+name = "section"
+design_status = "proposed"
+description = "Section of a job (10, 40, 70...). Total ETO spec and Paylocity section; the match is not confirmed."
+source = "Total ETO specs, Paylocity section codes"
+
+[[dimension]]
+name = "function"
+design_status = "roadmap"
+description = "Function code and its roll-up to department and billing group."
+source = "A governed reference table (today the Planner workbook's Function Hierarchy)"
+
+[[dimension]]
+name = "assembly"
+design_status = "roadmap"
+description = "Assemblies."
+source = "Total ETO"
+
+[[dimension]]
+name = "vendor"
+design_status = "proposed"
+description = "Suppliers on purchase orders."
+source = "Total ETO companies"
+
+# ── Facts: cost and revenue ──────────────────────────────────────────────────
+
+[[fact]]
+name = "part_purchase"
+subject_area = "cost_and_revenue"
+design_status = "roadmap"
+grain = "One purchase order line"
+source = "Total ETO purchase orders and receivers"
+keys = ["date", "job", "section", "assembly", "vendor"]
+
+[[fact]]
+name = "invoice"
+subject_area = "cost_and_revenue"
+design_status = "roadmap"
+grain = "One customer invoice line"
+source = "Total ETO receivables"
+keys = ["date", "job", "customer"]
+
+[[fact]]
+name = "billing_milestone"
+subject_area = "cost_and_revenue"
+design_status = "roadmap"
+grain = "One payment milestone on a job"
+source = "Scheduler project financials"
+keys = ["date", "job", "customer"]
+
+[[fact]]
+name = "job_sales"
+subject_area = "cost_and_revenue"
+design_status = "roadmap"
+grain = "Job by date"
+source = "Job Sales workbook (its feed is still to be traced)"
+keys = ["date", "job", "customer"]
+
+[[fact]]
+name = "job_ledger"
+subject_area = "cost_and_revenue"
+design_status = "roadmap"
+grain = "One ledger line"
+source = "Sage extract (a new source)"
+keys = ["date", "job"]
+
+[[fact]]
+name = "expense"
+subject_area = "cost_and_revenue"
+design_status = "roadmap"
+grain = "One paid expense line"
+source = "Paylocity paid expenses (staging exists: paylocity.paid_expense)"
+keys = ["date", "employee", "job", "section", "function"]
+
+# ── Facts: labor and schedule ────────────────────────────────────────────────
+
+[[fact]]
+name = "job_hours"
+subject_area = "labor_and_schedule"
+design_status = "roadmap"
+grain = "One Paylocity punch row"
+source = "Paylocity job hours, temp punches, and the January 2025 snapshot"
+keys = ["date", "employee"]
+codes = ["job", "section", "function"]
+
+[[fact]]
+name = "estimate_to_complete"
+subject_area = "labor_and_schedule"
+design_status = "roadmap"
+grain = "Job by function by month"
+source = "ETC history (Fabric today)"
+keys = ["date", "job", "function"]
+
+[[fact]]
+name = "assignment"
+subject_area = "labor_and_schedule"
+design_status = "roadmap"
+grain = "One Scheduler task for one person"
+source = "Scheduler tasks"
+keys = ["date", "employee", "job"]
+
+[[fact]]
+name = "job_milestone"
+subject_area = "labor_and_schedule"
+design_status = "roadmap"
+grain = "One row per job, a date per milestone"
+source = "Scheduler projects and milestone tasks"
+keys = ["date", "job", "customer"]

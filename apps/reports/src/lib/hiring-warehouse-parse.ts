@@ -4,13 +4,13 @@ import type { HiringPositionSourceRow } from "@/lib/hiring-workbook-parse";
 // mapping rules are directly unit-testable. Same split as
 // hiring-workbook-parse.ts / paylocity-roster-parse.ts.
 //
-// Open positions come from the DataWarehouse's "Paylocity"."HiringPosition" view
+// Open positions come from the DataWarehouse's paylocity.hiring_position view
 // (the Recruiting export, latest file) since Paylocity files stopped living on
 // the share. The view carries far less than the old Job.xlsx did: no function
 // code, section or location text, no remote/internal flags, no created-by. Those
 // stay null/false on the row below; the one new signal is who is hiring.
 
-/** One row of "Paylocity"."HiringPosition", as the reader selects it. */
+/** One row of paylocity.hiring_position, as the reader selects it. */
 export type WarehouseHiringRow = {
   hiringJobId: string | null;
   jobTitle: string | null;

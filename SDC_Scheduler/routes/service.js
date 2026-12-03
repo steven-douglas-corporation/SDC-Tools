@@ -28,6 +28,7 @@
  */
 const express = require('express');
 const { Router } = require('express');
+const { canSeeMoney, hideServiceRequest, hideServiceQuote, hideServiceHistory } = require('../lib/moneyAccess');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -925,6 +926,8 @@ module.exports = function createRouter(deps) {
                   FIELD(r.urgency, 'machine_down', 'urgent_running', 'schedule', 'quote_mod'),
                   r.created_at DESC
          LIMIT 2000`, args);
+      // PO values and quote amounts are ELT-only (lib/moneyAccess.js).
+      if (!(await canSeeMoney(req, pool))) hideServiceRequest(rows);
       res.json(rows);
     } catch (e) { res.status(503).json({ error: e.message }); }
   });
@@ -951,6 +954,9 @@ module.exports = function createRouter(deps) {
 
       const quotes = await listQuotes(id);
 
+      if (!(await canSeeMoney(req, pool))) {
+        hideServiceRequest(request); hideServiceQuote(quotes); hideServiceHistory(history);
+      }
       res.json({ request, workOrders, attachments, history, quotes });
     } catch (e) { res.status(503).json({ error: e.message }); }
   });
@@ -966,8 +972,10 @@ module.exports = function createRouter(deps) {
 
       const created = await createRequest(b, { source: trim(b.source) || 'internal', createdBy: who(req) });
       // Internal creators may set the management fields in the same breath.
+      const seesMoney = await canSeeMoney(req, pool);
       const updates = {};
       for (const f of INTERNAL_FIELDS) {
+        if (f === 'po_amount' && !seesMoney) continue;
         if (!CUSTOMER_FIELDS.includes(f) && f in b) updates[f] = coerce(f, b[f]);
       }
       if (Object.keys(updates).length) {
@@ -978,7 +986,7 @@ module.exports = function createRouter(deps) {
       await logService(created.id, 'request_created', `Logged internally by ${who(req)}.`, who(req));
 
       const [[row]] = await pool.query('SELECT * FROM service_requests WHERE id = ?', [created.id]);
-      res.json(row);
+      res.json(seesMoney ? row : hideServiceRequest(row));
       notifyClients();
     } catch (e) {
       console.error('[service] create request failed:', e.message);
@@ -1000,11 +1008,16 @@ module.exports = function createRouter(deps) {
       const vocabErr = validateVocab(req.body || {});
       if (vocabErr) return res.status(400).json({ error: vocabErr });
 
+      // Someone who is not shown the PO value cannot change it either, and a
+      // page echoing back the blank must not wipe the stored one.
+      const seesMoney = await canSeeMoney(req, pool);
+      const scrub = (r) => (seesMoney ? r : hideServiceRequest(r));
       const updates = {};
       for (const f of INTERNAL_FIELDS) {
+        if (f === 'po_amount' && !seesMoney) continue;
         if (f in req.body) updates[f] = coerce(f, req.body[f]);
       }
-      if (!Object.keys(updates).length) return res.json(existing);
+      if (!Object.keys(updates).length) return res.json(scrub(existing));
 
       const stamps = [
         ['quote_sent', 'quote_sent_at'],
@@ -1052,7 +1065,7 @@ module.exports = function createRouter(deps) {
       for (const [action, detail] of audit) await logService(id, action, detail, who(req));
 
       const [[row]] = await pool.query('SELECT * FROM service_requests WHERE id = ?', [id]);
-      res.json(row);
+      res.json(scrub(row));
       notifyClients();
     } catch (e) {
       console.error('[service] update request failed:', e.message);
@@ -1120,9 +1133,11 @@ module.exports = function createRouter(deps) {
       const err = validateQuote(req.body || {}, null);
       if (err) return res.status(400).json({ error: err });
 
+      const seesMoney = await canSeeMoney(req, pool);
       const cols = ['service_request_id', 'created_by'];
       const vals = [requestId, who(req)];
       for (const f of QUOTE_FIELDS) {
+        if (f === 'amount' && !seesMoney) continue;
         if (f in req.body) { cols.push(f); vals.push(coerce(f, req.body[f])); }
       }
       const [r] = await pool.query(
@@ -1133,7 +1148,7 @@ module.exports = function createRouter(deps) {
       await logService(requestId, 'quote_added',
         `Quote ${quoteLabel(quote)} logged${quote.sent_date ? `, sent ${quote.sent_date}` : ''}.`, who(req));
 
-      res.json(quote);
+      res.json(seesMoney ? quote : hideServiceQuote(quote));
       notifyClients();
     } catch (e) {
       console.error('[service] create quote failed:', e.message);
@@ -1150,9 +1165,14 @@ module.exports = function createRouter(deps) {
       const err = validateQuote(req.body || {}, existing);
       if (err) return res.status(400).json({ error: err });
 
+      const seesMoney = await canSeeMoney(req, pool);
+      const scrub = (q) => (seesMoney ? q : hideServiceQuote(q));
       const updates = {};
-      for (const f of QUOTE_FIELDS) if (f in req.body) updates[f] = coerce(f, req.body[f]);
-      if (!Object.keys(updates).length) return res.json(existing);
+      for (const f of QUOTE_FIELDS) {
+        if (f === 'amount' && !seesMoney) continue;
+        if (f in req.body) updates[f] = coerce(f, req.body[f]);
+      }
+      if (!Object.keys(updates).length) return res.json(scrub(existing));
 
       await pool.query(
         `UPDATE service_quotes SET ${Object.keys(updates).map(k => `${k} = ?`).join(', ')} WHERE id = ?`,
@@ -1181,7 +1201,7 @@ module.exports = function createRouter(deps) {
           who(req));
       }
 
-      res.json(quote);
+      res.json(scrub(quote));
       notifyClients();
     } catch (e) {
       console.error('[service] update quote failed:', e.message);

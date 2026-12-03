@@ -3,7 +3,7 @@ import type { WarehouseHiringRow } from "@/lib/hiring-warehouse-parse";
 
 // ── Fake Paylocity job postings, for LOCAL DEVELOPMENT ONLY (docs/DEV-ENVIRONMENT.md) ──
 //
-// Postings come from the DataWarehouse's "Paylocity"."HiringPosition" view, which a
+// Postings come from the DataWarehouse's paylocity.hiring_position view, which a
 // dev machine doesn't have, and setting DATAWAREHOUSE_URL would switch hours, temp
 // punches and the roster to the warehouse too. So with SDC_DEV_FAKE_HIRING=1,
 // readHiringPositionsFromWarehouse returns the rows below instead, and they go

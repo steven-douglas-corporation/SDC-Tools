@@ -15,10 +15,58 @@ export function roleOf(r: EmployeeRow, cardTitle: string): string {
   return DASH;
 }
 
-export function DepartmentCardHeader({ title, colors, isAi, className = "" }: { title: string; colors: CardColors; isAi?: boolean; className?: string }) {
+/**
+ * A card header that opens and closes its card (the Org chart canvas): a
+ * button to the keyboard too, with a chevron that turns when the card is open.
+ */
+export type CardHeaderToggle = { open: boolean; onToggle: () => void; title: string };
+
+/** The props that make a card's top bar its open / close control. */
+export function cardToggleProps(t: CardHeaderToggle) {
+  return {
+    role: "button",
+    tabIndex: 0,
+    "aria-expanded": t.open,
+    title: t.title,
+    onClick: t.onToggle,
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      t.onToggle();
+    },
+  } as const;
+}
+export const CARD_TOGGLE_CLASS = "cursor-pointer motion-interactive hover:brightness-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sdc-blue";
+
+export function CardToggleChevron({ open }: { open: boolean }) {
   return (
-    <header className={`px-3.5 py-2.5 ${className}`} style={{ background: colors.bg, color: colors.text }}>
-      <h3 className="flex items-center gap-1 truncate text-sm font-bold">
+    <span aria-hidden className={`shrink-0 text-base leading-none opacity-60 motion-interactive ${open ? "rotate-90" : ""}`}>
+      ›
+    </span>
+  );
+}
+
+export function DepartmentCardHeader({
+  title,
+  colors,
+  isAi,
+  className = "",
+  toggle,
+}: {
+  title: string;
+  colors: CardColors;
+  isAi?: boolean;
+  className?: string;
+  /** Clicking the header opens / closes the card. */
+  toggle?: CardHeaderToggle;
+}) {
+  return (
+    <header
+      className={`flex items-center gap-2 px-3.5 py-2.5 ${toggle ? CARD_TOGGLE_CLASS : ""} ${className}`}
+      style={{ background: colors.bg, color: colors.text }}
+      {...(toggle ? cardToggleProps(toggle) : {})}
+    >
+      <h3 className="flex min-w-0 flex-1 items-center gap-1 truncate text-sm font-bold">
         {title}
         {/* AI department marker (2026-09-22) — a small bot glyph after the
             card name, matching the way the lead star sits beside a person's
@@ -29,6 +77,7 @@ export function DepartmentCardHeader({ title, colors, isAi, className = "" }: { 
           </span>
         )}
       </h3>
+      {toggle && <CardToggleChevron open={toggle.open} />}
     </header>
   );
 }

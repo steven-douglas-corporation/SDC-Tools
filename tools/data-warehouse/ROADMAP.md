@@ -21,7 +21,7 @@ model (Phase 3), and a stable model assumes the warehouse runs reliably (Phase 2
 
 | Phase | Theme | Outcome |
 |---|---|---|
-| 1 | Paylocity ingest | **Done (2026-10-04).** SFTP → raw → staging → `"Dimension"."Employee"`, `"Dimension"."Date"`, `"Fact"."JobHours"`. Reports app reads it |
+| 1 | Paylocity ingest | **Done (2026-10-04).** SFTP → raw → staging → `dimension.employee`, `dimension.date`, `fact.job_hours`. Reports app reads it |
 | 2 | Run it like production | Service, schedule, backups, logging, observability, data-quality checks, schema change process |
 | 3 | The model, derived from Power BI | Every Power BI table and relationship replaced by a warehouse dimension or fact, reconciled against Power BI's numbers |
 | 4 | Measure catalog and semantics | Every measure defined once in SQL, with descriptions, synonyms and ownership on every table, column and measure |
@@ -39,16 +39,16 @@ model (Phase 3), and a stable model assumes the warehouse runs reliably (Phase 2
 
 **Logging**
 - Structured logs: one JSON line per event (run, step, file, rows, duration, outcome), written to `D:\DataWarehouse\logs` and kept 90 days.
-- Step timings in `"Integration"."Batch"."Counts"`, so slow steps show up as a trend, not a surprise.
+- Step timings in `integration.batch.counts`, so slow steps show up as a trend, not a surprise.
 
 **Observability**
-- Health views in the database, e.g. `"Integration"."Health"`: last successful run, age of the newest file per report, and failed or stuck files.
+- Health views in the database, e.g. `integration.health`: last successful run, age of the newest file per report, and failed or stuck files.
 - Alerts by email or Teams when a run fails, no new file arrives for a report within 26 hours, or a check below fails.
 - A status page (in the reports app, or as a published dashboard) showing freshness per report, rows per load and recent failures.
 
 **Data-quality checks**, run after every load and recorded per batch:
 - **Volume:** rows per report against the previous version. Warn on a large swing.
-- **Reconciliation:** hours in `"Fact"."JobHours"` equal hours in staging; staging equals raw.
+- **Reconciliation:** hours in `fact.job_hours` equal hours in staging; staging equals raw.
 - **Completeness:** share of punches with an Unknown employee or date. The goal is 0.
 - **Schema drift:** a report's header row changed (new, missing or renamed column).
 
@@ -66,15 +66,15 @@ model (Phase 3), and a stable model assumes the warehouse runs reliably (Phase 2
 
    | Power BI table | Warehouse |
    |---|---|
-   | `Employee` | `"Dimension"."Employee"` (done) |
-   | `Date`, `LocalDateTable_*` | `"Dimension"."Date"` (done; the 18 auto date tables go away) |
-   | `Hours Actual`, `Job Employee Hours` | `"Fact"."JobHours"` (done) |
-   | `Job`, `Assembly` | `"Dimension"."Job"`, `"Dimension"."Assembly"` from Total ETO |
-   | `Function Hierarchy` | `"Dimension"."Function"` (section / function / department) |
-   | `Hours Estimated`, `Hours Estimated to Complete History`, `Costs Estimated to Complete History`, `Estimated to Complete Period` | `"Fact"."EstimateToComplete"` (monthly snapshot) and `"Dimension"."EtcPeriod"` |
-   | `Job Sales` | `"Fact"."JobSales"` |
-   | `Part Purchase`, `Sage Part Cost` | `"Fact"."PartPurchase"`, `"Dimension"."Part"` |
-   | `Travel Expenses` | `"Fact"."Expense"` (from `"Paylocity"."PaidExpense"`) |
+   | `Employee` | `dimension.employee` (done) |
+   | `Date`, `LocalDateTable_*` | `dimension.date` (done; the 18 auto date tables go away) |
+   | `Hours Actual`, `Job Employee Hours` | `fact.job_hours` (done) |
+   | `Job`, `Assembly` | `dimension.job`, `dimension.assembly` from Total ETO |
+   | `Function Hierarchy` | `dimension.function` (section / function / department) |
+   | `Hours Estimated`, `Hours Estimated to Complete History`, `Costs Estimated to Complete History`, `Estimated to Complete Period` | `fact.estimate_to_complete` (monthly snapshot) and `dimension.etc_period` |
+   | `Job Sales` | `fact.job_sales` |
+   | `Part Purchase`, `Sage Part Cost` | `fact.part_purchase`, `dimension.part` |
+   | `Travel Expenses` | `fact.expense` (from `paylocity.paid_expense`) |
    | `Standard Fees`, `Profitability - *` | Settings tables, or measures in the catalog |
 
 3. **New sources.** Total ETO (SQL Server `SDC`, read-only), the Scheduler and ETC Planner (MySQL), and the Fabric tables (ETC history, Standard Fees) before Fabric is shut off.
@@ -88,26 +88,28 @@ model (Phase 3), and a stable model assumes the warehouse runs reliably (Phase 2
 | Field | Example |
 |---|---|
 | Name | Actual Hours |
-| Definition (SQL) | `sum("Hours")` over `"Fact"."JobHours"` |
+| Definition (SQL) | `sum(hours)` over `fact.job_hours` |
 | Grain and allowed dimensions | Employee, Date, Job, Section, Function |
 | Filters built in | e.g. Concord vs Travel |
 | Source DAX | The Power BI measure it replaces, for traceability |
 | Owner, status | Who signs off on it; draft / certified / deprecated |
 | Validation | A query whose result must match a known figure |
 
-Measure definitions live in the repo (YAML, reviewed in PRs) and are loaded into `"Catalog"` tables. The ~170 Power BI measures are the starting list, translated from DAX to SQL with LLM help and checked against Power BI's output.
+**Started (2026-12-02):** the model's own design (facts, dimensions and the bus matrix) is in `catalog/model.toml`, loaded into `catalog.model_table` and `catalog.fact_dimension` and shown on the Reports app's Warehouse Model page. Columns and measures follow the same pattern. The file is TOML, not YAML, because Python reads it with no extra package and the loader's settings already use it.
+
+Measure definitions live in the repo (reviewed in PRs) and are loaded into `catalog` tables. The ~170 Power BI measures are the starting list, translated from DAX to SQL with LLM help and checked against Power BI's output.
 
 **Semantic information** on every table, column and measure:
 - Description in plain English, units, and example values.
 - **Synonyms:** the Power BI model's `cultures/en-US.tmdl` already holds Q&A synonyms. Import them rather than starting from scratch.
 - Sensitivity flags (personal data, pay), owner, and source lineage (raw table → staging → model).
-- Stored in `"Catalog"` tables and mirrored to Postgres `COMMENT ON`, so tools like DBeaver show them.
+- Stored in `catalog` tables and mirrored to Postgres `COMMENT ON`, so tools like DBeaver show them.
 
 ## Phase 5 — Vectors, tags and semantic search
 
 **Embeddings**
 - One embedding per catalog item (table, column, measure), built from its name, description, synonyms and, for measures, the definition. Re-embed when any of those change.
-- Stored in Postgres with pgvector: `"Catalog"."Embedding"` (item, model name and version, vector, source text hash), with an HNSW index.
+- Stored in Postgres with pgvector: `catalog.embedding` (item, model name and version, vector, source text hash), with an HNSW index.
 - Store vectors, not pairwise distances. Postgres computes cosine distance at query time in milliseconds at this size. Distances stored in advance go stale with every model or description change. If a screen needs "related items", keep a small precomputed top-10 per item and rebuild it when embeddings change.
 - Model: the source text is metadata, not row data, so a hosted embedding model is reasonable. Voyage AI is Anthropic's recommended provider. A local open-source model keeps everything on-site if preferred. Record the model and version with each vector, because vectors from different models can't be compared.
 
@@ -163,7 +165,7 @@ the same number. `run_sql` is the escape hatch.
 - **Per-person access:** the assistant acts as the person asking, using the same Windows
   identity as `sql/06_people.sql`. Sensitive data (pay, personal details) is protected by
   Postgres row- and column-level security, not by the prompt.
-- Every call is logged (who, which tool, the SQL, row count, time) in an `"Integration"`
+- Every call is logged (who, which tool, the SQL, row count, time) in an `integration`
   audit table, which is also how we learn which questions people actually ask.
 
 **Reading before writing**

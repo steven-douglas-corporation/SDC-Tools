@@ -1,7 +1,8 @@
 name: CI — All Apps
 
 # One job per app, each running the same three commands the app defines:
-# `npm run lint`, `npm test`, and `npm run build` where the app has a build.
+# `npm run lint`, `npm test`, and `npm run build` where the app has a build
+# (the Scheduler has tests only).
 # A job fails the PR on lint ERRORS and test failures; lint warnings are shown
 # in the log and do not block (see docs/adr/0005-lint-config-copied-per-app.md).
 #
@@ -30,8 +31,8 @@ jobs:
     name: Lint configs
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4.2.2
-      - uses: actions/setup-node@v4.1.0
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Every app's eslint.config.mjs matches packages/eslint-config
@@ -44,8 +45,8 @@ jobs:
       run:
         working-directory: apps/assemblies
     steps:
-      - uses: actions/checkout@v4.2.2
-      - uses: actions/setup-node@v4.1.0
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -65,8 +66,8 @@ jobs:
       run:
         working-directory: apps/build-readiness
     steps:
-      - uses: actions/checkout@v4.2.2
-      - uses: actions/setup-node@v4.1.0
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -87,8 +88,8 @@ jobs:
       run:
         working-directory: apps/calendar
     steps:
-      - uses: actions/checkout@v4.2.2
-      - uses: actions/setup-node@v4.1.0
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -125,8 +126,8 @@ jobs:
       run:
         working-directory: apps/state-logic
     steps:
-      - uses: actions/checkout@v4.2.2
-      - uses: actions/setup-node@v4.1.0
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -146,8 +147,8 @@ jobs:
       run:
         working-directory: apps/shell
     steps:
-      - uses: actions/checkout@v4.2.2
-      - uses: actions/setup-node@v4.1.0
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -165,8 +166,8 @@ jobs:
       run:
         working-directory: apps/reports
     steps:
-      - uses: actions/checkout@v4.2.2
-      - uses: actions/setup-node@v4.1.0
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -205,10 +206,29 @@ jobs:
           AUTH_URL: http://localhost:3021
           AUTH_SECRET: ci-test-secret-do-not-use-in-production
 
+  scheduler:
+    name: SDC Scheduler
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: SDC_Scheduler
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-node@v4.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          # A workspace member: installs resolve through the ROOT lockfile.
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      # No lint script or build here. The tests need no database: they stub the
+      # pool and the Reports connection (see test/moneyHide.test.js).
+      - run: npm test
+
   # ── One status for branch protection to require ────────────────────────────
   all-green:
     name: All checks passed
-    needs: [lint-configs, assemblies, build-readiness, calendar, state-logic, shell, reports]
+    needs: [lint-configs, assemblies, build-readiness, calendar, state-logic, shell, reports, scheduler]
     runs-on: ubuntu-latest
     steps:
       - run: echo "All CI jobs passed"

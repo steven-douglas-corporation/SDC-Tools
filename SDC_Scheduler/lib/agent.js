@@ -15,6 +15,7 @@
  *   ANTHROPIC_MAX_TOKENS  (default 1024)
  * Degrades gracefully: clear error when the key isn't set.
  */
+const { hideServiceHistory } = require('./moneyAccess');
 require('dotenv').config();
 
 let Anthropic = null;
@@ -87,6 +88,48 @@ function assertReadOnly(sql) {
   if (m) throw new Error(`Query references a sensitive column ("${m[0]}") — blocked.`);
   return s;
 }
+// Dollars the assistant must not hand to a non-ELT account: the Scheduler
+// columns that hold a price or a PO / quote / milestone amount, and the two
+// tables that exist for them. A bare "SELECT *" on the tables that carry them
+// is refused too, since it would pull them in without naming them.
+// Service history lines quote PO / quote dollars as text, so any row with a
+// "detail" string is masked the same way the Service Log masks it.
+const MONEY_IDENT = /\b(contract_value|po_amount|quote_amount|amount|project_financials|service_quotes)\b/i;
+const MONEY_COLUMNS = ['contract_value', 'po_amount', 'quote_amount', 'amount'];
+function assertNoMoney(sql) {
+  // No comments. A quote inside a comment is not a string to MySQL, so the
+  // literal-stripping below would swallow real SQL between two of them and let
+  // a column through: SELECT name, /* ' */ contract_value AS x /* ' */ FROM projects.
+  // The assistant has no need for comments, so refuse them (this also refuses
+  // a "#" or "--" inside a quoted value; the assistant can rephrase).
+  if (/\/\*|--|#/.test(String(sql || ''))) throw new Error('Comments are not allowed in assistant queries.');
+  // Text inside quotes is data, not a column ("amount due" is fine).
+  const s = String(sql || '').replace(/'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.)*"/g, "''");
+  const m = s.match(MONEY_IDENT);
+  if (m) throw new Error(`Sales price, PO and quote amounts are ELT-only — ("${m[0]}") is not available to your account.`);
+  // If the query mentions projects or service_requests anywhere (comma join,
+  // db-qualified name, parenthesised table, UNION), refuse any "SELECT *" or
+  // "x.*": tracking aliases misses forms, and a UNION renames the columns.
+  if (/\b(?:projects|service_requests)\b/i.test(s) && /(?:\bselect\s+(?:distinct\s+)?|\.\s*)\*/i.test(s)) {
+    throw new Error('SELECT * and alias.* are not available in a query that reads projects or service_requests for your account (they include sales price and PO amounts). Name the columns you need.');
+  }
+  return String(sql || '');
+}
+// Belt and braces: whatever the query was, money keys never leave in a row, and
+// service-history text has its dollar figures masked.
+function stripMoneyKeys(result) {
+  const clean = (r) => {
+    if (r && typeof r === 'object') {
+      MONEY_COLUMNS.forEach(k => { if (k in r) delete r[k]; });
+      // Every string value, not just one called "detail": a renamed or
+      // concatenated column (SELECT detail AS note ...) carries the same text.
+      for (const k of Object.keys(r)) if (typeof r[k] === 'string') r[k] = hideServiceHistory({ detail: r[k] }).detail;
+    }
+    return r;
+  };
+  if (result && Array.isArray(result.rows)) result.rows.forEach(clean);
+  return result;
+}
 async function runReadOnly(pool, sql) {
   const conn = await pool.getConnection();
   try {
@@ -131,7 +174,8 @@ async function findProject(pool, query) {
   return { query, jobNumber: num, matchCount: matches.length, matches };
 }
 
-async function execTool(name, args, pool, etoDb) {
+// seesMoney is false unless the caller proved the account is ELT — fail closed.
+async function execTool(name, args, pool, etoDb, seesMoney = false) {
   args = args || {};
   switch (name) {
     case 'find_project':
@@ -147,8 +191,12 @@ async function execTool(name, args, pool, etoDb) {
         return cols.length ? { table: args.table, columns: cols } : { error: `Table "${args.table}" not found.` };
       } finally { try { await conn.query('ROLLBACK'); } catch (_) {} conn.release(); }
     }
-    case 'run_select':
-      return runReadOnly(pool, assertReadOnly(args.sql));
+    case 'run_select': {
+      const sql = assertReadOnly(args.sql);
+      if (!seesMoney) assertNoMoney(sql);
+      const out = await runReadOnly(pool, sql);
+      return seesMoney ? out : stripMoneyKeys(out);
+    }
     case 'eto_readiness':
       if (!etoDb || !etoDb.CONFIGURED) return { error: 'Total ETO is not configured on this server.' };
       return etoReadinessSummary(etoDb, parseInt(args.job, 10));
@@ -212,7 +260,7 @@ function _buildMessages(history, context, question) {
  * Returns { answer, tools, history, usage }. `history` is the updated array
  * the client should send next turn for continuity.
  */
-async function ask({ pool, etoDb, question, context, history }) {
+async function ask({ pool, etoDb, question, context, history, seesMoney = false }) {
   if (!question || !String(question).trim()) throw new Error('Ask a question.');
   const client = _getClient();
   const messages = _buildMessages(history, context, question);
@@ -239,7 +287,7 @@ async function ask({ pool, etoDb, question, context, history }) {
     const toolResults = [];
     for (const tu of toolUses) {
       let result;
-      try { result = await execTool(tu.name, tu.input || {}, pool, etoDb); }
+      try { result = await execTool(tu.name, tu.input || {}, pool, etoDb, seesMoney); }
       catch (e) { result = { error: e.message }; }
       toolLog.push({ name: tu.name, args: tu.input || {}, ok: !(result && result.error) });
       toolResults.push({
@@ -282,7 +330,7 @@ function _sumUsage(a, b) {
  *   onEvent({type:'done', tools, usage, history})
  *   onEvent({type:'error', error})
  */
-async function askStream({ pool, etoDb, question, context, history, onEvent }) {
+async function askStream({ pool, etoDb, question, context, history, onEvent, seesMoney = false }) {
   if (!question || !String(question).trim()) { onEvent({ type: 'error', error: 'Ask a question.' }); return; }
   let client;
   try { client = _getClient(); }
@@ -311,7 +359,7 @@ async function askStream({ pool, etoDb, question, context, history, onEvent }) {
       for (const tu of toolUses) {
         onEvent({ type: 'tool_start', name: tu.name, args: tu.input || {} });
         let result;
-        try { result = await execTool(tu.name, tu.input || {}, pool, etoDb); }
+        try { result = await execTool(tu.name, tu.input || {}, pool, etoDb, seesMoney); }
         catch (e) { result = { error: e.message }; }
         toolLog.push({ name: tu.name, args: tu.input || {}, ok: !(result && result.error) });
         onEvent({ type: 'tool_done', name: tu.name, ok: !(result && result.error) });
@@ -365,4 +413,4 @@ async function extractBudgetImage({ image, mediaType } = {}) {
   return { budget };
 }
 
-module.exports = { ask, askStream, status, MODEL, extractBudgetImage };
+module.exports = { assertNoMoney, stripMoneyKeys, ask, askStream, status, MODEL, extractBudgetImage };

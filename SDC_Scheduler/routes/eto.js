@@ -1,5 +1,6 @@
 'use strict';
 const { Router } = require('express');
+const { canSeeMoney, hideCosting } = require('../lib/moneyAccess');
 
 module.exports = function createRouter(deps) {
   const { pool, io, requireRole, etoDb, ops } = deps;
@@ -54,6 +55,8 @@ module.exports = function createRouter(deps) {
     try {
       const costing = await etoDb.getProjectCosting(job);
       if (!costing) return res.status(404).json({ error: `No ETO costing for project ${job}` });
+      // Sales price and margins are ELT-only (lib/moneyAccess.js).
+      if (!(await canSeeMoney(req, deps.pool))) hideCosting(costing);
       res.json(costing);
     } catch (e) {
       res.status(503).json({ error: e.message });

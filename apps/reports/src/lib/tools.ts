@@ -43,7 +43,10 @@ export const isTrackerPath = (path: string): boolean => path === "/tracker" || p
 // has an /admin address but is about Reports' data only (rosters, finances, data quality), so it
 // lives in Reports' menu, not Admin.
 const isReportsHousekeeping = (path: string): boolean =>
-  path === "/admin/data-management" || path.startsWith("/admin/data-management/");
+  path === "/admin/data-management" ||
+  path.startsWith("/admin/data-management/") ||
+  path === "/admin/warehouse-model" ||
+  path.startsWith("/admin/warehouse-model/");
 
 const isSharedPath = (path: string): boolean =>
   !isReportsHousekeeping(path) && (path === "/feedback" || path === "/audit-log" || path.startsWith("/admin/"));

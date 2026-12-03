@@ -3,6 +3,7 @@
 import { assertActionPermission } from "@/lib/require-permission";
 import { getPoBomContext, getRequiredDates, type PoBomContext, type RequiredDates } from "@/lib/open-po-bom";
 import { getReceivedDates, type ReceivedDates } from "@/lib/open-po-receipts";
+import { getTrackedPos, type TrackedPos } from "@/lib/po-tracking";
 
 /**
  * Open POs' timeline: when the BOM needs each outstanding PO line's part. Asked once, when
@@ -28,6 +29,17 @@ export async function loadOpenPoReceivedDates(lineIds: string[]): Promise<Receiv
     .filter((id): id is string => !!id)
     .slice(0, 20_000);
   return getReceivedDates(ids.map(Number));
+}
+
+/**
+ * Open POs' Tracking column and tracking filters: the page's POs' tracking numbers, from Total
+ * ETO, else the Scheduler's Vendor POs (po-tracking.ts). Asked once the page is up, for the POs
+ * it already has.
+ */
+export async function loadOpenPoTracking(poNumbers: string[]): Promise<TrackedPos> {
+  await assertActionPermission("open-pos:view");
+  const pos = (Array.isArray(poNumbers) ? poNumbers : []).map((p) => String(p).slice(0, 32)).slice(0, 20_000);
+  return getTrackedPos(pos);
 }
 
 /** Open POs' PO panel: where this PO's parts sit in the BOM. Asked on click, one PO at a time. */

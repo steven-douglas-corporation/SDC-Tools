@@ -127,8 +127,8 @@ export async function registerTempPeople(): Promise<RegisteredTemps> {
   try {
     const seen = await warehouseSnapshot((q) =>
       q<TempNameSeen>(
-        `SELECT DISTINCT "EmployeeName" AS "name", "EmployeeId" AS "reportId"
-         FROM "Fact"."JobHours" WHERE "SourceReport" = $1 AND "EmployeeName" IS NOT NULL`,
+        `SELECT DISTINCT employee_name AS "name", employee_id AS "reportId"
+         FROM fact.job_hours WHERE source_report = $1 AND employee_name IS NOT NULL`,
         [TEMP_REPORT_KEY],
       ),
     );
