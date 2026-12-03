@@ -62,13 +62,25 @@ export function parseReadinessParts(json: string | null): ReadinessParts | null 
   } catch {
     return null;
   }
-  if (Array.isArray(v)) return { units: v as AssemblyParts[], job: [] };
+  if (Array.isArray(v)) return { units: cleanUnits(v), job: [] };
   if (v && typeof v === "object" && Array.isArray((v as ReadinessParts).units)) {
-    const r = v as ReadinessParts;
-    return { units: r.units, job: Array.isArray(r.job) ? r.job : [] };
+    const r = v as { units: unknown[]; job?: unknown };
+    return { units: cleanUnits(r.units), job: Array.isArray(r.job) ? cleanParts(r.job) : [] };
   }
   return null;
 }
+
+// Entry by entry, so one malformed row costs only itself, never the job's (or the page's) readiness.
+const isPart = (p: unknown): p is AssemblyPart =>
+  Array.isArray(p) && p.length >= 3 && Number.isSafeInteger(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2]);
+const cleanParts = (parts: unknown[]): AssemblyPart[] => parts.filter(isPart).map((p) => [p[0], p[1], p[2]]);
+const cleanUnits = (units: unknown[]): AssemblyParts[] =>
+  units.flatMap((u) => {
+    if (!u || typeof u !== "object") return [];
+    const { key, label, parts } = u as Record<string, unknown>;
+    if (typeof key !== "string" || !Array.isArray(parts)) return [];
+    return [{ key, label: typeof label === "string" ? label : key, parts: cleanParts(parts) }];
+  });
 
 /** Every unit of a job's BOM with at least one part, in the walk's order. Pure. */
 export function assemblyPartsOf(bom: JobBom): AssemblyParts[] {

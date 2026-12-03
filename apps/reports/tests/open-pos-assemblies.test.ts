@@ -199,6 +199,20 @@ test("stored readiness parts read back in both shapes; anything else is unreadab
   assert.equal(parseReadinessParts(null), null);
 });
 
+test("a malformed entry costs only itself: the rest of the job's parts still read", () => {
+  const json = JSON.stringify({
+    units: [{ key: "A", label: "A", parts: [[11, 2, 1], "junk", [12, "x", 0], [13, 1]] }, null, { label: "no key", parts: [] }, { key: "B", parts: [[14, 1, 1]] }],
+    job: [[11, 2, 1], { id: 12 }],
+  });
+  assert.deepEqual(parseReadinessParts(json), {
+    units: [
+      { key: "A", label: "A", parts: [[11, 2, 1]] },
+      { key: "B", label: "B", parts: [[14, 1, 1]] },
+    ],
+    job: [[11, 2, 1]],
+  });
+});
+
 test("job readiness after: what the card's POs bring, each part capped at what the job needs", () => {
   // Job needs 10 of part 11 (2 in hand) and 6 of part 12 (6 in hand): 8 of 16 now.
   const job = readinessForItems(

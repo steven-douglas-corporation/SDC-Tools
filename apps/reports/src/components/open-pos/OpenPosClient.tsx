@@ -963,6 +963,13 @@ type DaysInput = { before: string; after: string; value: number; onChange: (n: n
 // anything else goes back to the last good one on leaving the box. The arrow keys step it.
 function DaysField({ days, onFocus }: { days: DaysInput; onFocus?: () => void }) {
   const [draft, setDraft] = useState(String(days.value));
+  // n changed from outside (restored from this browser, or typed in the other box: Basic and
+  // Advanced share it): show it. A valid number typed here is the same n, so nothing jumps.
+  const [shown, setShown] = useState(days.value);
+  if (days.value !== shown) {
+    setShown(days.value);
+    setDraft(String(days.value));
+  }
   return (
     <input
       type="number"
@@ -1113,6 +1120,7 @@ export function OpenPosClient({
   const supplierColumn = groupBy === "projects" && !bySupplier;
   const dropSupplierSort = () => setPoSort((s) => (s?.id === "supplier" ? null : s));
   const chooseGroupBy = (g: GroupBy) => {
+    setLandingKeep(null);
     setGroupBy(g);
     if (g === "suppliers") dropSupplierSort();
     // A card order the other grouping doesn't have (readiness is a job's, amount stays with
@@ -1190,15 +1198,18 @@ export function OpenPosClient({
   const [assemblies, setAssemblies] = useState<{ state: RequiredState; byJob: ReadonlyMap<string, JobAssemblies> }>({ state: "loading", byJob: new Map() });
   useEffect(() => {
     let live = true;
-    const items: Record<string, number[]> = {};
-    for (const r of data.rows) for (const l of r.items) if (l.itemId != null) (items[l.jobId] ??= []).push(l.itemId);
+    // Here's POs too (closed ones included): Here can be split by assembly, and a part only on a
+    // closed PO, or a job whose POs are all closed, would otherwise read as loose or as no data.
+    const byJob = new Map<string, Set<number>>();
+    for (const r of [...data.rows, ...data.here]) for (const l of r.items) if (l.itemId != null) byJob.set(l.jobId, (byJob.get(l.jobId) ?? new Set()).add(l.itemId));
+    const items = Object.fromEntries([...byJob].map(([j, ids]) => [j, [...ids]]));
     loadOpenPoAssemblies(items)
       .then((res) => live && setAssemblies(res.ok ? { state: "ok", byJob: new Map(Object.entries(res.byJob)) } : { state: "failed", byJob: new Map() }))
       .catch(() => live && setAssemblies({ state: "failed", byJob: new Map() }));
     return () => {
       live = false;
     };
-  }, [data.rows]);
+  }, [data.rows, data.here]);
   // Each job's ItemID → assemblies lookup, and each open PO's place against them ("in",
   // "loose", "nodata") for the Assembly filters. Empty until the assemblies are read.
   const assemblyIndexByJob = useMemo(() => new Map([...assemblies.byJob].map(([j, a]) => [j, assemblyIndex(a.units)])), [assemblies.byJob]);
@@ -1210,6 +1221,18 @@ export function OpenPosClient({
   // Ticked to start, and Clear filters ticks it again (by request: opening a PO to find it is
   // only loose parts is the thing to avoid), so it isn't counted as a filter being on.
   const [excludeLoose, setExcludeLoose] = useState(EXCLUDE_LOOSE_DEFAULT);
+  // Advanced's ticks as they apply: a group whose source is still loading or couldn't be read
+  // shows a note in place of its boxes, so its ticks (kept from an earlier visit, say) are left
+  // out rather than emptying the page with nothing on screen to untick. They come back with it.
+  const advApplied = useMemo(
+    () => ({
+      ...adv,
+      required: required.state === "ok" ? adv.required : NO_ADV_FILTERS.required,
+      tracking: tracking.state === "ok" ? adv.tracking : NO_ADV_FILTERS.tracking,
+      assembly: assemblies.state === "ok" ? adv.assembly : NO_ADV_FILTERS.assembly,
+    }),
+    [adv, required.state, tracking.state, assemblies.state],
+  );
 
   // Here has no timeline (nothing to place on it), but the Timeline has its own Basic list
   // without Here (2026-11-20), so every view can always be picked.
@@ -1261,6 +1284,9 @@ export function OpenPosClient({
   // never before (`restored`), so the defaults of the first render can't overwrite what's kept.
   // A landing on a job or supplier (the URL) keeps its own grouping.
   const [restored, setRestored] = useState(false);
+  // Arrived on a job or supplier by link: the grouping and card order kept from before, saved in
+  // place of the landing's until the user picks a grouping or an order themselves.
+  const [landingKeep, setLandingKeep] = useState<{ groupBy?: string; sort?: string } | null>(null);
   useEffect(() => {
     const p = readOpenPosPrefs(
       {
@@ -1299,34 +1325,17 @@ export function OpenPosClient({
     if (p.byAssembly != null) setByAssembly(p.byAssembly);
     if (p.byProject != null) setByProject(p.byProject);
     if (p.dotsBy) setDotsBy(p.dotsBy as DotsBy);
+    // A landing's grouping is for this visit: what was kept stays kept (see `landingKeep`).
+    if (initial?.focus) setLandingKeep({ groupBy: p.groupBy, sort: p.sort });
     setRestored(true);
     /* eslint-enable react-hooks/set-state-in-effect */
     // Once, on arrival: later changes are the user's own and are saved below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  useEffect(() => {
-    if (!restored) return;
-    writeOpenPosPrefs({
-      tile,
-      timelineTile,
-      soonDays,
-      trackedOnly,
-      excludeLoose,
-      filterMode,
-      adv: Object.fromEntries(Object.entries(adv).map(([k, ids]) => [k, [...ids]])),
-      groupBy,
-      sort,
-      timelineSort,
-      bySupplier,
-      byAssembly,
-      byProject,
-      dotsBy,
-    });
-  }, [restored, tile, timelineTile, soonDays, trackedOnly, excludeLoose, filterMode, adv, groupBy, sort, timelineSort, bySupplier, byAssembly, byProject, dotsBy]);
   // How many POs each box would leave, on top of the search and the other groups' ticks.
   const advCount = useMemo(
     () =>
-      advCounts(searchRows(data.rows, searchIn, query), adv, advCtx, {
+      advCounts(searchRows(data.rows, searchIn, query), advApplied, advCtx, {
         received: ADV_OPTIONS.received.map((o) => o.id),
         timing: ADV_OPTIONS.timing.map((o) => o.id),
         invoiced: ADV_OPTIONS.invoiced.map((o) => o.id),
@@ -1336,12 +1345,13 @@ export function OpenPosClient({
         assembly: ADV_OPTIONS.assembly.map((o) => o.id),
         jobStatus: statusOptions,
       }),
-    [data.rows, searchIn, query, adv, advCtx, expectedOpts, statusOptions],
+    [data.rows, searchIn, query, advApplied, advCtx, expectedOpts, statusOptions],
   );
 
   // Basic's Has tracking box narrows the open POs under either list's pick. Here isn't read for
   // tracking (open POs only), so it doesn't apply there.
-  const trackFilter = filterMode === "basic" && mode === "open" && trackedOnly;
+  // Only once tracking is read: until then (or if it can't be) the box is a note, nothing to untick.
+  const trackFilter = filterMode === "basic" && mode === "open" && trackedOnly && tracking.state === "ok";
   // Basic's Exclude loose parts: only once the assemblies are read (until then no part is known
   // to be loose). Open POs only, like Has tracking.
   const assemblyFilter = filterMode === "basic" && mode === "open" && excludeLoose && assemblies.state === "ok";
@@ -1357,11 +1367,11 @@ export function OpenPosClient({
                   (!trackFilter || trackedPos.has(r.poNumber)) &&
                   (!assemblyFilter || !onlyLooseParts(assemblyOf.get(r.poNumber))),
               )
-            : data.rows.filter((r) => advMatch(r, adv, advCtx)),
+            : data.rows.filter((r) => advMatch(r, advApplied, advCtx)),
         searchIn,
         query,
       ),
-    [mode, data.rows, data.here, filterMode, basicTile, adv, advCtx, soonDays, trackFilter, trackedPos, assemblyFilter, assemblyOf, searchIn, query],
+    [mode, data.rows, data.here, filterMode, basicTile, advApplied, advCtx, soonDays, trackFilter, trackedPos, assemblyFilter, assemblyOf, searchIn, query],
   );
 
   // Each pick's POs, value and jobs, with Basic's two boxes applied when ticked, so a count is
@@ -1372,7 +1382,7 @@ export function OpenPosClient({
       TILES.map((t) => {
         const all = data.rows.filter((r) => inTile(r, t.id, advCtx, soonDays));
         const keepAssembly = (r: OpenPoRow) => !(excludeLoose && assemblies.state === "ok") || !onlyLooseParts(assemblyOf.get(r.poNumber));
-        const keepTracking = (r: OpenPoRow) => !trackedOnly || trackedPos.has(r.poNumber);
+        const keepTracking = (r: OpenPoRow) => !trackedOnly || tracking.state !== "ok" || trackedPos.has(r.poNumber);
         const rows = all.filter((r) => keepAssembly(r) && keepTracking(r));
         const jobs = new Set(rows.flatMap((r) => jobsFor(r, t.id, data.asOf, required.byLine, soonDays))).size;
         return {
@@ -1384,7 +1394,7 @@ export function OpenPosClient({
           loose: all.filter((r) => keepTracking(r) && onlyLooseParts(assemblyOf.get(r.poNumber))).length,
         };
       }),
-    [data.rows, data.asOf, required.byLine, advCtx, soonDays, trackedOnly, trackedPos, excludeLoose, assemblies.state, assemblyOf],
+    [data.rows, data.asOf, required.byLine, advCtx, soonDays, trackedOnly, tracking.state, trackedPos, excludeLoose, assemblies.state, assemblyOf],
   );
   // The timeline drawing only the rows that arrive after they're required (its Basic pick):
   // on a project row a split PO is dated by that job's lines, so not every row of a listed PO is.
@@ -1528,6 +1538,30 @@ export function OpenPosClient({
       : widened?.seq === focus.seq && widened.from !== "notReceived" && filterMode === "basic" && timelineTile === "notReceived"
         ? `${focusName} has no POs${trackFilter ? " with tracking" : ""} that ${widened.from === "late" ? "are late" : "arrive after they're required"}, so this shows every PO still to arrive${trackFilter ? " with tracking" : ""}.`
         : undefined;
+  // Save the filters and layout picks on every change once restored (see `restored` above).
+  // Not the one-visit changes: a landing's grouping (`landingKeep`), and the Timeline pick a
+  // landing widened to Not yet received (`widened`), which saves as the pick it widened from.
+  useEffect(() => {
+    if (!restored) return;
+    const widenedPick = widened && focus && widened.seq === focus.seq && timelineTile === "notReceived" ? widened.from : timelineTile;
+    writeOpenPosPrefs({
+      tile,
+      timelineTile: widenedPick,
+      soonDays,
+      trackedOnly,
+      excludeLoose,
+      filterMode,
+      adv: Object.fromEntries(Object.entries(adv).map(([k, ids]) => [k, [...ids]])),
+      groupBy: landingKeep ? landingKeep.groupBy : groupBy,
+      sort: landingKeep ? landingKeep.sort : sort,
+      timelineSort,
+      bySupplier,
+      byAssembly,
+      byProject,
+      dotsBy,
+    });
+  }, [restored, tile, timelineTile, widened, focus, soonDays, trackedOnly, excludeLoose, filterMode, adv, landingKeep, groupBy, sort, timelineSort, bySupplier, byAssembly, byProject, dotsBy]);
+
   // "See on timeline" (a card's drawer, a PO's panel): close it, switch, and land there.
   const seeOnTimeline = (f: Omit<Focus, "seq">) => {
     focusOn(f);
@@ -1679,7 +1713,7 @@ export function OpenPosClient({
   // With loose parts excluded (Basic's box, or Advanced's Assembly ticks without Loose parts),
   // a PO that is partly in assemblies is listed under those only, not under its loose-parts
   // headings as well.
-  const dropLoose = filterMode === "basic" ? assemblyFilter : adv.assembly.size > 0 && !adv.assembly.has("loose");
+  const dropLoose = filterMode === "basic" ? assemblyFilter : advApplied.assembly.size > 0 && !advApplied.assembly.has("loose");
   /** When Build Readiness last read a job's BOM, for hover text: "Dec 3, 2:34 PM". */
   const asOfText = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const assemblyHeadsFor = (jobId: string, pos: CardPo[]): AssemblyHeads => {
@@ -2209,7 +2243,10 @@ export function OpenPosClient({
                 <OptionList
                   label="Order cards"
                   value={sort}
-                  onChange={setSort}
+                  onChange={(s) => {
+                    setLandingKeep(null);
+                    setSort(s);
+                  }}
                   options={(groupBy === "projects" ? PROJECT_SORTS : SUPPLIER_SORTS).map((id) => ({ value: id, label: sortLabel(id), title: sortTip(id) }))}
                 />
               )}
