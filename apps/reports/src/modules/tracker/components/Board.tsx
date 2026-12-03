@@ -69,9 +69,9 @@ function Editor({ task, board, onDone }: { task: BoardTask; board: BoardData; on
     <div className="mt-3 space-y-2 border-t border-sdc-border-soft pt-3 text-xs">
       {isTask && (
         <label className="flex items-center justify-between gap-2">
-          <span className="font-semibold text-sdc-navy">Assignee</span>
+          <span className="font-semibold text-sdc-navy">Assigned to</span>
           <select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)} className={`${SMALL_INPUT} w-40`}>
-            <option value="">Nobody</option>
+            <option value="">Nobody yet</option>
             {board.people.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
