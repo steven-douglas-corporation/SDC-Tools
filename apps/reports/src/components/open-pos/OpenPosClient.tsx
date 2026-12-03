@@ -21,6 +21,8 @@ import {
   isLooseKey,
   NO_ASSEMBLY,
   onlyLooseParts,
+  readinessOrder,
+  type CardReadiness,
   type JobAssemblies,
 } from "@/lib/open-pos-assemblies";
 import { card, TOOLBAR_BTN_COMPACT, TOOLBAR_BTN_ACTIVE, TOOLBAR_BTN_NEUTRAL } from "@/components/ui/classnames";
@@ -97,7 +99,7 @@ type Mode = "open" | "here";
 type FilterMode = "basic" | "advanced";
 type View = OpenPosView;
 type GroupBy = "projects" | "suppliers";
-type CardSort = "next" | "amount" | "name";
+type CardSort = "next" | "amount" | "name" | "gain" | "least" | "needed";
 
 /** What the Timeline lands on: the group by either grouping, and a PO in it. See OpenPosClient. */
 type Focus = { job?: string; supplier?: string; po?: string; seq: number };
@@ -512,11 +514,16 @@ function PoParts({ po, today, requiredByLine }: { po: CardPo; today: string; req
 // the first whenever a card had a late line, and "Soonest expected" was that minus late lines).
 // Labels and hover text depend on what the cards are and the Money pick: sortLabel / sortTip.
 // "name" (Job number / Supplier A–Z) is first and the default (2026-11-18, by request).
-const SORTS: { id: CardSort }[] = [{ id: "name" }, { id: "next" }, { id: "amount" }];
+// Project cards (2026-12-03, by request): build readiness instead of Biggest amount first,
+// Biggest readiness gain, Least ready first and Needed soonest (the Timeline's). Supplier cards
+// keep the amount: readiness is a job's, not a supplier's.
+const PROJECT_SORTS: CardSort[] = ["name", "gain", "least", "needed", "next"];
+const SUPPLIER_SORTS: CardSort[] = ["name", "next", "amount"];
 // The Timeline's own (2026-11-30): Needed soonest first and its default, then the cards' three.
 const TIMELINE_SORTS: TimelineGroupSort[] = ["needed", "name", "next", "amount"];
-type CardOrderable = { totals: Record<MetricId, number>; next: string | null };
+type CardOrderable = { totals: Record<MetricId, number>; next: string | null; needed: string | null; ready?: CardReadiness };
 const byDay = (a: string | null, b: string | null) => (a ?? "9999").localeCompare(b ?? "9999");
+const NO_READINESS: CardReadiness = { now: null, after: null };
 
 function cardOrder(sort: CardSort, metric: MetricId, a: CardOrderable, b: CardOrderable, byName: () => number): number {
   const amount = b.totals[metric] - a.totals[metric];
@@ -524,6 +531,9 @@ function cardOrder(sort: CardSort, metric: MetricId, a: CardOrderable, b: CardOr
   // The earliest date still to arrive: an overdue line's date is in the past, so the longest
   // overdue lead, then the soonest still to come; cards with everything here go last.
   if (sort === "next") return byDay(a.next, b.next) || amount;
+  // The earliest BOM required date among the card's POs still to arrive; none last.
+  if (sort === "needed") return byDay(a.needed, b.needed) || byName();
+  if (sort === "gain" || sort === "least") return readinessOrder(sort, a.ready ?? NO_READINESS, b.ready ?? NO_READINESS) || byName();
   return amount;
 }
 
@@ -534,6 +544,8 @@ function groupCard(pos: CardPo[], metric: MetricId) {
   const next = pos.map((p) => p.dates.expected).filter((d): d is string => !!d);
   return {
     next: next.length ? next.reduce((a, b) => (a <= b ? a : b)) : null,
+    // Needed soonest: as the Timeline's, among the POs still to arrive.
+    needed: earliestDay(pos.filter((p) => p.dates.outstanding).map((p) => p.dates.required)),
     pos: [...pos].sort((a, b) => b.money[metric] - a.money[metric]),
     ordered: ms.reduce((s, m) => s + m.ordered, 0),
     received: ms.reduce((s, m) => s + m.received, 0),
@@ -1130,6 +1142,9 @@ export function OpenPosClient({
   const chooseGroupBy = (g: GroupBy) => {
     setGroupBy(g);
     if (g === "suppliers") dropSupplierSort();
+    // A card order the other grouping doesn't have (readiness is a job's, amount stays with
+    // suppliers) goes back to the default.
+    if (!(g === "projects" ? PROJECT_SORTS : SUPPLIER_SORTS).includes(sort)) setSort("name");
   };
   const toggleBySupplier = () => {
     setBySupplier((v) => !v);
@@ -1354,10 +1369,15 @@ export function OpenPosClient({
             },
           ]);
     return [...by]
-      .map(([jobId, pos]) => ({ jobId, name: jobName.get(jobId) ?? "", ...groupCard(pos, metric) }))
+      .map(([jobId, pos]) => {
+        // The card's readiness now and once its POs arrive (its bar), for the readiness orders.
+        const job = assemblies.state === "ok" ? assemblies.byJob.get(jobId)?.job : null;
+        const r = job ? assemblyReadiness(job, incomingByItem(pos.map((c) => c.row), jobId)) : NO_READINESS;
+        return { jobId, name: jobName.get(jobId) ?? "", ...groupCard(pos, metric), ready: { now: r.now, after: r.after } };
+      })
       .sort((a, b) => cardOrder(sort, metric, a, b, () => a.jobId.localeCompare(b.jobId, undefined, { numeric: true })));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- data.asOf: without it the React Compiler cannot keep this memo and skips the component (tried 2026-11-16)
-  }, [shownShares, metric, sort, jobName, data.asOf, required.byLine]);
+  }, [shownShares, metric, sort, jobName, data.asOf, required.byLine, assemblies.state, assemblies.byJob]);
 
   // One card per vendor, whole-PO amounts (a vendor's PO is the vendor's, whichever jobs it charges).
   const suppliers = useMemo(() => {
@@ -1548,20 +1568,30 @@ export function OpenPosClient({
   // The amount the "Biggest amount first" choices sort by: the Money pick (Open), or the value
   // that has arrived (Here).
   const amountName = mode === "here" ? "value here (received, at PO price)" : `${cur.short.toLowerCase()}, the amount picked under Money`;
-  const sortLabel = (id: TimelineGroupSort) =>
+  const sortLabel = (id: TimelineGroupSort | CardSort) =>
     id === "needed"
       ? "Needed soonest"
-      : id === "next"
-        ? "Most overdue first"
-        : id === "amount"
-          ? "Biggest amount first"
-          : groupBy === "projects"
-            ? "Job number"
-            : "Supplier A–Z";
-  const sortTip = (id: TimelineGroupSort) =>
+      : id === "gain"
+        ? "Biggest readiness gain"
+        : id === "least"
+          ? "Least ready first"
+          : id === "next"
+            ? "Most overdue first"
+            : id === "amount"
+              ? "Biggest amount first"
+              : groupBy === "projects"
+                ? "Job number"
+                : "Supplier A–Z";
+  const sortTip = (id: TimelineGroupSort | CardSort) =>
     id === "needed"
-      ? "The groups whose earliest BOM required date, among their POs still to arrive, comes soonest go first: what the build needs next. Inside each, the PO needed soonest first. Groups with no required date go last"
-      : id === "next"
+      ? shownView === "timeline"
+        ? "The groups whose earliest BOM required date, among their POs still to arrive, comes soonest go first: what the build needs next. Inside each, the PO needed soonest first. Groups with no required date go last"
+        : "The jobs whose earliest BOM required date, among the POs on their card still to arrive, comes soonest go first: what the build needs next. Cards with no required date go last"
+      : id === "gain"
+        ? "The jobs whose readiness would rise the most once the POs on their card arrive go first: the light part of the bar, in points of the job (so a small job going 40% → 90% comes before a big one going 60% → 65%). It follows the filters: with Expected in n days, the biggest gain by that date. Ties go to the less ready job; jobs with no readiness data go last"
+        : id === "least"
+          ? "The jobs with the lowest readiness now go first: the solid part of the bar, the same figure as Build Readiness. It doesn't change with the filters. Ties go to the bigger gain; jobs with no readiness data go last"
+          : id === "next"
       ? `The ${things} whose oldest undelivered line was due longest ago come first, then those with the soonest delivery still to come. Those with everything here go last`
       : id === "amount"
         ? `Largest ${amountName} first`
@@ -1968,7 +1998,7 @@ export function OpenPosClient({
                   label="Order cards"
                   value={sort}
                   onChange={setSort}
-                  options={SORTS.map((s) => ({ value: s.id, label: sortLabel(s.id), title: sortTip(s.id) }))}
+                  options={(groupBy === "projects" ? PROJECT_SORTS : SUPPLIER_SORTS).map((id) => ({ value: id, label: sortLabel(id), title: sortTip(id) }))}
                 />
               )}
             </SideGroup>

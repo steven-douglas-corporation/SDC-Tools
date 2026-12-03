@@ -176,3 +176,20 @@ export function assemblyReadiness(unit: ReadinessBase, incoming: ReadonlyMap<num
   const coveredAfter = Math.min(unit.requiredQty, unit.coveredQty + gain);
   return { now: pctOf(unit.coveredQty, unit.requiredQty), after: pctOf(coveredAfter, unit.requiredQty), requiredQty: unit.requiredQty, coveredQty: unit.coveredQty, coveredAfter };
 }
+
+// ── Ordering project cards by readiness (2026-12-03, by request) ──────────────────────────
+//
+// In place of Biggest amount first on project cards: "gain", the biggest readiness gain (the
+// light part of the card's bar: after − now, in points of the job, so a small job going
+// 40% → 90% ranks above a big one going 60% → 65%), ties to the less ready job; and "least",
+// the lowest readiness now, ties to the bigger gain. Jobs with no readiness go last either way.
+
+export type CardReadiness = { now: number | null; after: number | null };
+
+/** Compare two project cards by readiness: negative when `a` comes first, 0 for a tie. */
+export function readinessOrder(by: "gain" | "least", a: CardReadiness, b: CardReadiness): number {
+  if ((a.now == null) !== (b.now == null)) return a.now == null ? 1 : -1;
+  if (a.now == null || b.now == null) return 0;
+  const gain = (r: CardReadiness) => (r.after ?? r.now ?? 0) - (r.now ?? 0);
+  return by === "gain" ? gain(b) - gain(a) || a.now - b.now : a.now - b.now || gain(b) - gain(a);
+}

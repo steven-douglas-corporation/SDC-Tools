@@ -9,6 +9,7 @@ import { quantityReadiness } from "../src/lib/job-bom-rules";
 import { buildOpenPos, type OpenPoJob } from "../src/lib/open-pos-rules";
 import {
   readinessForItems,
+  readinessOrder,
   assembliesForItems,
   assemblyIndex,
   assemblyKeysOf,
@@ -211,4 +212,21 @@ test("job readiness after: what the card's POs bring, each part capped at what t
   assert.equal(assemblyReadiness(job, incomingByItem([row("MIX"), row("MORE")], "1101")).after, 100);
   // No POs on the card: after is now.
   assert.equal(assemblyReadiness(job, new Map()).after, 50);
+});
+
+test("ordering project cards by readiness: biggest gain, least ready; no data last", () => {
+  const cards = {
+    small: { now: 40, after: 90 }, // +50
+    big: { now: 60, after: 65 }, // +5
+    stuck: { now: 20, after: 20 }, // +0
+    tie: { now: 30, after: 80 }, // +50, less ready than "small"
+    none: { now: null, after: null },
+  };
+  const order = (by: "gain" | "least") =>
+    Object.entries(cards)
+      .sort(([, a], [, b]) => readinessOrder(by, a, b))
+      .map(([k]) => k);
+  assert.deepEqual(order("gain"), ["tie", "small", "big", "stuck", "none"]);
+  assert.deepEqual(order("least"), ["stuck", "tie", "small", "big", "none"]);
+  assert.equal(readinessOrder("gain", cards.none, { now: null, after: null }), 0);
 });
