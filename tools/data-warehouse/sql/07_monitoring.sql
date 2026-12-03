@@ -46,7 +46,7 @@ INSERT INTO integration.expected_job (job_name, description, due_by, notes)
 VALUES ('paylocity_ingest',
         'Paylocity load into the warehouse',
         '08:00',
-        'Task Scheduler \DataWarehouse\Paylocity ingest on SERVER-APP1, every hour at :30, '
+        'Task Scheduler \DataWarehouse\Hourly load on SERVER-APP1, every hour at :30, '
         'runs as SERVER-APP1\svc-datawarehouse. '
         'Output: D:\DataWarehouse\logs\paylocity_ingest.log.')
 ON CONFLICT (job_name) DO UPDATE

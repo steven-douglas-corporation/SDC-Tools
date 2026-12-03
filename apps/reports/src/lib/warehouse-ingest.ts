@@ -19,8 +19,8 @@ import { describeIngestRun, parseTaskSetting, INGEST_JOB, type IngestBatch, type
 // copying both passwords to the account the app runs as. Starting the task moves no
 // secret anywhere, and the run is logged, locked and recorded exactly like a scheduled one.
 //
-// WAREHOUSE_INGEST_TASK names the task, folder included (`\DataWarehouse\Paylocity
-// ingest`). Unset means this step does not exist: a developer laptop has no such
+// WAREHOUSE_INGEST_TASK names the task, folder included (`\DataWarehouse\Hourly
+// load`). Unset means this step does not exist: a developer laptop has no such
 // task. The account the app runs as needs the right to start it; without that the
 // step fails with Task Scheduler's own message and the refresh carries on.
 

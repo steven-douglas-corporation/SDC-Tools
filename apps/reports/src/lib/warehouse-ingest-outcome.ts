@@ -47,7 +47,7 @@ export type IngestBatch = {
 
 /**
  * WAREHOUSE_INGEST_TASK is the scheduled task as Task Scheduler shows it, folder
- * included: `\DataWarehouse\Paylocity ingest`. PowerShell wants the folder and the
+ * included: `\DataWarehouse\Hourly load`. PowerShell wants the folder and the
  * name apart, and the folder with a backslash at both ends.
  */
 export function parseTaskSetting(raw: string | undefined | null): { taskPath: string; taskName: string } | null {
