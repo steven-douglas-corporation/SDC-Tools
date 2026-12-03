@@ -95,7 +95,9 @@ model (Phase 3), and a stable model assumes the warehouse runs reliably (Phase 2
 | Owner, status | Who signs off on it; draft / certified / deprecated |
 | Validation | A query whose result must match a known figure |
 
-Measure definitions live in the repo (YAML, reviewed in PRs) and are loaded into `catalog` tables. The ~170 Power BI measures are the starting list, translated from DAX to SQL with LLM help and checked against Power BI's output.
+**Started (2026-12-02):** the model's own design (facts, dimensions and the bus matrix) is in `catalog/model.toml`, loaded into `catalog.model_table` and `catalog.fact_dimension` and shown on the Reports app's Warehouse Model page. Columns and measures follow the same pattern. The file is TOML, not YAML, because Python reads it with no extra package and the loader's settings already use it.
+
+Measure definitions live in the repo (reviewed in PRs) and are loaded into `catalog` tables. The ~170 Power BI measures are the starting list, translated from DAX to SQL with LLM help and checked against Power BI's output.
 
 **Semantic information** on every table, column and measure:
 - Description in plain English, units, and example values.

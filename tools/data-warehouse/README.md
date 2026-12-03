@@ -42,7 +42,9 @@ sql/      01_schema.sql             tracking tables (integration) and raw layer 
           05_access.sql             read-only login for the reports app (reports_app)
           06_people.sql             people's Windows sign-in roles
           07_monitoring.sql         expected jobs, holidays, integration.job_health (see Monitoring)
+          08_catalog.sql            the model's design as data (see The catalog); re-run 05 after it
           (all safe to re-run; apply in order)
+catalog/  model.toml (the model's design), load_catalog.py and its tests
 checks/   read-only queries to run after a change or when something looks off (temp_punches.sql)
 ingest/   paylocity_ingest.py, its settings and tests
 ```
@@ -127,6 +129,30 @@ punches, the file's age, and any column Paylocity renames (a renamed hours colum
 the session with `SET ROLE dw_loader;`. Objects created under your own login are owned by
 you, and the loader (which is not a superuser) can't read a view you own, so the next daily
 load would fail with "permission denied".
+
+## The catalog: the model's design
+
+`catalog/model.toml` is the design of the dimensional model: every fact and dimension,
+built or not, with its grain and source, and which fact uses which dimension (the bus
+matrix). It is the first slice of ROADMAP Phase 4.
+
+- **The file is the authority.** Change the design in a pull request, then load it:
+  `python catalog/load_catalog.py` (signed in as yourself; it switches to `dw_loader`).
+  `--check` checks the file without touching the database. The load replaces
+  `catalog.model_table` and `catalog.fact_dimension` in one transaction.
+- **The database never changes the design.** It only answers whether a table exists.
+  `catalog.model_status` gives each designed table a status (`built`, `planned`,
+  `proposed`) and lists any table in `dimension` or `fact` that the design does not
+  mention (`not_in_design`). `catalog.fact_dimension_status` says whether a keyed link
+  is backed by a foreign key.
+- **Where to see it:** Reports, Maintenance, Warehouse Model: the model as a picture, the
+  bus matrix, and the differences between design and database.
+
+When you build a table that is in the design, nothing needs editing: its status turns to
+`built`. When you build one that is not, add it to `model.toml` in the same pull request.
+
+**First-time set-up:** `sql/08_catalog.sql` as `dw_loader`, then `sql/05_access.sql` as an
+admin (it grants `reports_app` the new schema), then `python catalog/load_catalog.py`.
 
 ## Naming
 

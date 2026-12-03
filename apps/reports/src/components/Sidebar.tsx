@@ -313,6 +313,19 @@ const REPORT_GROUPS: Omit<NavGroup, "tool">[] = [
           </Icon>
         ),
       },
+      {
+        href: "/admin/warehouse-model",
+        label: "Warehouse Model",
+        isActive: (p) => p === "/admin/warehouse-model",
+        icon: (
+          <Icon>
+            <rect x="6" y="2.5" width="4" height="3" rx="0.6" />
+            <rect x="1.5" y="10.5" width="4" height="3" rx="0.6" />
+            <rect x="10.5" y="10.5" width="4" height="3" rx="0.6" />
+            <path d="M8 5.5 V8 M3.5 10.5 V8 H12.5 V10.5" strokeLinecap="round" strokeLinejoin="round" />
+          </Icon>
+        ),
+      },
     ],
   },
 ];
