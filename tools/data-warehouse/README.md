@@ -285,21 +285,26 @@ database instead:
 Power BI also reads Job Sales, Job Ledger and Project Planner workbooks from that
 SharePoint site. Those aren't on the SFTP server, so check whether the same flow fed them.
 
-## Open item: backups (not set up yet)
+## Backups (partly done)
 
-Nothing under `D:\DataWarehouse` is backed up, and since the 2026-10-04 cut-over it holds
-the only copies of the Paylocity data: the database (`pgdata`) and the original files
-(`paylocity\archive`). A disk failure on SERVER-APP1 would lose that history for good.
+Since the 2026-10-04 cut-over `D:\DataWarehouse` holds the only copies of the Paylocity data: the
+database (`pgdata`) and the original files (`paylocity\archive`). A disk failure on SERVER-APP1 would
+lose that history for good.
 
-Recommended (logged 2026-10-04, not yet done):
+**Done (2026-12-02):** a nightly `pg_dump` of `DataWarehouse` (custom format) and the roles, taken at
+19:00 by the Windows task "SDC Nightly DB Backup" together with every MySQL database, into
+`D:\Backups\postgres`. See [`tools/backup/README.md`](../backup/README.md) and the runbook. A restore
+into a scratch database was tested against the live data.
 
-1. **Nightly database dump**, after the 06:30 load, e.g. 07:30:
-   `pg_dump -h localhost -U postgres -Fc -f <backup folder>\DataWarehouse_yyyymmdd.dump DataWarehouse`
-   (custom format: compressed, restorable table by table with `pg_restore`).
-2. **Copy the archive folder** (`D:\DataWarehouse\paylocity\archive`) to the same backup location.
-3. **The backup location must be off this machine:** a file share on another server, or cloud
-   storage. Keep at least 30 daily dumps plus month-end dumps for a year.
-4. **Test a restore** into a scratch database once, then quarterly.
+**Still open:**
+
+1. **An off-machine copy.** The dumps are on `D:` of the same server. They need a copy on a file share
+   on another server, or cloud storage.
+2. **The archive folder** (`D:\DataWarehouse\paylocity\archive`) is not backed up. Copy it to the same
+   backup location.
+3. **Longer retention.** The task keeps 7 days. This README recommended at least 30 daily dumps plus
+   month-end dumps for a year; that needs the off-machine copy.
+4. **A test restore every quarter** (one was done on 2026-12-02).
 
 ## Setup still to do (needs an admin PowerShell)
 

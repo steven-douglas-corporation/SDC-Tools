@@ -16,12 +16,14 @@ running as `SYSTEM`, 2-hour limit, catches up if the server was off.
 1. MySQL: lists every database except `information_schema`, `performance_schema` and `sys`, and
    writes one gzip file each to `D:\Backups\mysql` (new databases are picked up automatically).
    Includes procedures, triggers and events. Plus one file with the users and their grants.
+   **The users-and-grants file and the dump of the `mysql` database contain MySQL password hashes.**
 2. PostgreSQL: `pg_dump` of `DataWarehouse` (custom format) and the roles (globals only, **no
-   password hashes**) to `D:\Backups\postgres`.
+   Postgres password hashes**) to `D:\Backups\postgres`.
 3. Checks each file: size, a "Dump completed" marker for MySQL, `pg_restore --list` for Postgres.
 4. Deletes files older than 7 days, **only after a fully clean run**.
 5. Posts to a Teams chat on failure only. Add `-NotifyOnSuccess $true` to the task's command line for a daily "backup OK" post too.
-   Posts name no databases, customers or data. The log is `D:\Backups\logs\backup_<date>.log`.
+   A success post names nothing. A failure post lists which dumps failed (for example a database name)
+   but no data, customers or details. The log is `D:\Backups\logs\backup_<date>.log`.
 
 It refuses to start with under 10 GB free on `D:` and will not run two copies at once. Exit code 1 means
 something failed, so Task Scheduler shows the run as failed.
@@ -61,14 +63,20 @@ database of that name**.
   to a scratch name, then load it with `mysql`. Users and grants are in `_users_and_grants_*.sql.gz`.
 - **PostgreSQL:** `createdb` a scratch database, then
   `pg_restore -d <scratch> --no-owner --no-privileges --exit-on-error DataWarehouse_<stamp>.dump`.
+  The roles file (`globals_*.sql`) has no passwords, so after restoring roles every login needs a new
+  password (the apps' passwords are in their `.env` files).
 
 Both restores were tested on 2026-12-02 against the live data (tables and row counts matched; one
 warehouse table had one row added after the dump, as expected). Repeat a restore test about once a quarter.
+The MySQL users-and-grants file was **not** restore-tested; its hashes may not round-trip as text, so
+check it before relying on it. The `mysql` database dump holds the same accounts as a second copy.
 
 ## Limits
 
 - The backups are on `D:` of the same server. Copy them somewhere off the machine (a restricted network
   share) before relying on them. This is not done yet.
+- Treat the backup files as secrets: they hold all company database content and the MySQL password
+  hashes. Any copy (including a network share) must be limited to administrators.
 - Not covered: server and database configuration files (`my.ini`, `pg_hba.conf`), the apps' `.env` files,
   and `D:\DataWarehouse\paylocity\archive` (the original Paylocity files).
 - A logical dump rebuilds the databases from text. It is not a full-server image.

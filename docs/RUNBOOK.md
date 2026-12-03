@@ -144,8 +144,8 @@ is down. Script, setup and restore steps: [`tools/backup/README.md`](../tools/ba
   (administrators and SYSTEM only). Never commit them.
 - **Not covered:** the backups are on the same server (copy them to a restricted network share
   before relying on them), the servers' config files and apps' `.env` files, and
-  `D:\DataWarehouse\paylocity\archive`. The Scheduler's own 02:00 backup is removed by PR #335
-  once that is merged and deployed; until then both run.
+  `D:\DataWarehouse\paylocity\archive`. The Scheduler's own 02:00 backup was removed in PR #335
+  (merged); it stops once that release is running on the server.
 
 ## Known sharp edges
 
