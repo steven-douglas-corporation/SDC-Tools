@@ -1,5 +1,5 @@
 import { hasInvoiceBalance } from "@/lib/left-to-invoice";
-import { addDays, poDates, stateCounts, vsRequired, type OpenPoMoney, type OpenPoRow, type PoDates } from "@/lib/open-pos-rules";
+import { addDays, isChargeLine, poDates, stateCounts, vsRequired, type OpenPoLine, type OpenPoMoney, type OpenPoRow, type PoDates } from "@/lib/open-pos-rules";
 
 // ── Open POs' Advanced filters: checkboxes by category (2026-11-16) ───────────────────────
 //
@@ -124,6 +124,44 @@ export function expectedBand(r: OpenPoRow, today: string, days: number, jobId?: 
   if (!d.expected) return "none";
   if (d.expected < today) return "before";
   return d.expected <= addDays(today, days) ? "soon" : "later";
+}
+
+/**
+ * The same bands for ONE line's own expected date (not the PO's next part); null when nothing of
+ * it is still to arrive, or it isn't a part line with receipt data (a charge, a credit).
+ */
+export function lineBand(l: OpenPoLine, today: string, days: number): ExpectedBand | null {
+  if (l.quantity <= 0 || isChargeLine(l) || l.receivedQty == null || l.receivedQty >= l.quantity) return null;
+  if (!l.expected) return "none";
+  if (l.expected < today) return "before";
+  return l.expected <= addDays(today, days) ? "soon" : "later";
+}
+
+/**
+ * Which lines' deliveries the readiness "once they arrive" counts (2026-12-03, by request): with
+ * a pick or ticks about WHEN parts arrive, only the lines that fall in it, so "once the POs
+ * expected in 7 days arrive" doesn't count a line of theirs due in 60. Basic: Expected in n days
+ * (lines in the n days) and Late (late lines). Advanced: the Expected and Timing ticks. Anything
+ * else: undefined, every line still to come.
+ */
+export function readinessLines(
+  pick: { basic: true; tile: string } | { basic: false; expected: ReadonlySet<string>; timing: ReadonlySet<string> },
+  today: string,
+  days: number,
+): ((l: OpenPoLine) => boolean) | undefined {
+  if (pick.basic) {
+    if (pick.tile === "soon") return (l) => lineBand(l, today, days) === "soon";
+    if (pick.tile === "late") return (l) => lineBand(l, today, days) === "before";
+    return undefined;
+  }
+  const { expected, timing } = pick;
+  if (!expected.size && !timing.size) return undefined;
+  return (l) => {
+    const b = lineBand(l, today, days);
+    if (!b) return false;
+    const timed = !timing.size || (b === "before" ? timing.has("late") : timing.has("coming"));
+    return timed && (!expected.size || expected.has(b));
+  };
 }
 
 /** Is the next part to arrive expected from `today` through `today` + `days`? Pass `jobId` for one job's lines. */

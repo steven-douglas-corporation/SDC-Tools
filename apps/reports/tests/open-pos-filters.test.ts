@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { PartsCostLine } from "../src/lib/sync-totaleto";
-import { buildOpenPos, poDates, type OpenPoJob } from "../src/lib/open-pos-rules";
+import { buildOpenPos, poDates, type OpenPoJob, type OpenPoLine, type OpenPoRow } from "../src/lib/open-pos-rules";
+import { incomingByItem } from "../src/lib/open-pos-assemblies";
 import {
+  lineBand,
+  readinessLines,
   advCounts,
   advMatch,
   arrivesAfterRequired,
@@ -316,4 +319,60 @@ test("a split PO under Expected in n days: each job by its own next part to arri
   assert.deepEqual(jobs(14), ["1101", "1102"]);
   // Without n, the default 7.
   assert.deepEqual(row.jobIds.filter((j) => shareMeetsPick(row, j, "soon", TODAY, new Map())), ["1101"]);
+});
+
+// ── Readiness "once these arrive" counts only the lines in the window picked (2026-12-03) ──
+//
+// By request: a PO expected in the next 7 days with another line due in 60 adds only the line
+// due in the 7 days to the card's light bar, not both.
+
+const pl = (o: Partial<OpenPoLine> & { lineId: string; itemId: number }): OpenPoLine => ({
+  jobId: "1101",
+  partNumber: "P",
+  description: null,
+  quantity: 1,
+  receivedQty: 0,
+  unitPrice: 1,
+  expected: null,
+  original: null,
+  leftToInvoice: 0,
+  ...o,
+});
+const SOON_LINE = pl({ lineId: "pod:a", itemId: 11, quantity: 2, expected: "2026-11-09" });
+const LATER_LINE = pl({ lineId: "pod:b", itemId: 12, quantity: 3, expected: "2027-01-05" });
+const LATE_LINE = pl({ lineId: "pod:c", itemId: 13, quantity: 4, expected: "2026-11-01" });
+const UNDATED_LINE = pl({ lineId: "pod:d", itemId: 14, quantity: 5 });
+const HERE_LINE = pl({ lineId: "pod:e", itemId: 15, quantity: 1, receivedQty: 1, expected: "2026-11-09" });
+const SHIP_LINE = pl({ lineId: "pod:f", itemId: 16, partNumber: "Shipping", quantity: 189, expected: "2026-11-09" });
+const WINDOW_PO = { poNumber: "W1", jobIds: ["1101"], items: [SOON_LINE, LATER_LINE, LATE_LINE, UNDATED_LINE, HERE_LINE, SHIP_LINE] } as unknown as OpenPoRow;
+
+test("lineBand dates one line by its own expected date", () => {
+  assert.equal(lineBand(SOON_LINE, TODAY, 7), "soon");
+  assert.equal(lineBand(LATER_LINE, TODAY, 7), "later");
+  assert.equal(lineBand(LATE_LINE, TODAY, 7), "before");
+  assert.equal(lineBand(UNDATED_LINE, TODAY, 7), "none");
+  assert.equal(lineBand(HERE_LINE, TODAY, 7), null, "all here: nothing to arrive");
+  assert.equal(lineBand(SHIP_LINE, TODAY, 7), null, "a charge is not a part");
+  assert.equal(lineBand(LATER_LINE, TODAY, 60), "soon", "n moves the window");
+});
+
+const incoming = (counts?: (l: OpenPoLine) => boolean) => Object.fromEntries(incomingByItem([WINDOW_PO], "1101", counts));
+
+test("Expected in n days counts only the lines due in the n days; Late only the late ones", () => {
+  assert.deepEqual(incoming(readinessLines({ basic: true, tile: "soon" }, TODAY, 7)), { 11: 2 });
+  assert.deepEqual(incoming(readinessLines({ basic: true, tile: "late" }, TODAY, 7)), { 13: 4 });
+});
+
+test("other Basic picks count every line still to come", () => {
+  for (const tile of ["notReceived", "all", "after"]) assert.equal(readinessLines({ basic: true, tile }, TODAY, 7), undefined, tile);
+  assert.deepEqual(incoming(undefined), { 11: 2, 12: 3, 13: 4, 14: 5 });
+});
+
+test("Advanced: the Expected and Timing ticks pick the lines, both together when both are ticked", () => {
+  const adv = (expected: string[], timing: string[]) => incoming(readinessLines({ basic: false, expected: new Set(expected), timing: new Set(timing) }, TODAY, 7));
+  assert.equal(readinessLines({ basic: false, expected: new Set(), timing: new Set() }, TODAY, 7), undefined, "nothing ticked: every line");
+  assert.deepEqual(adv(["soon", "none"], []), { 11: 2, 14: 5 });
+  assert.deepEqual(adv([], ["late"]), { 13: 4 });
+  assert.deepEqual(adv([], ["coming"]), { 11: 2, 12: 3, 14: 5 }, "coming: today or later, or not dated");
+  assert.deepEqual(adv(["soon", "before"], ["coming"]), { 11: 2 }, "within the n days AND still coming");
 });

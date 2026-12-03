@@ -61,6 +61,7 @@ import {
   datesArriveAfter,
   expectedWithin,
   NO_ADV_FILTERS,
+  readinessLines,
   shareMeetsPick,
   SOON_DAYS_DEFAULT,
   SOON_DAYS_MAX,
@@ -1233,6 +1234,20 @@ export function OpenPosClient({
     }),
     [adv, required.state, tracking.state, assemblies.state],
   );
+  // Which lines' deliveries "readiness once these arrive" counts (2026-12-03, by request): under a
+  // pick about when parts arrive (Expected in n days, Late, Advanced's Expected and Timing), only
+  // the lines in it; otherwise every line still to come. Here: every line.
+  const countsLine = useMemo(
+    () =>
+      mode !== "open"
+        ? undefined
+        : readinessLines(
+            filterMode === "basic" ? { basic: true, tile: basicTile } : { basic: false, expected: advApplied.expected, timing: advApplied.timing },
+            data.asOf,
+            soonDays,
+          ),
+    [mode, filterMode, basicTile, advApplied.expected, advApplied.timing, data.asOf, soonDays],
+  );
 
   // Here has no timeline (nothing to place on it), but the Timeline has its own Basic list
   // without Here (2026-11-20), so every view can always be picked.
@@ -1429,12 +1444,12 @@ export function OpenPosClient({
       .map(([jobId, pos]) => {
         // The card's readiness now and once its POs arrive (its bar), for the readiness orders.
         const job = assemblies.state === "ok" ? assemblies.byJob.get(jobId)?.job : null;
-        const r = job ? assemblyReadiness(job, incomingByItem(pos.map((c) => c.row), jobId)) : NO_READINESS;
+        const r = job ? assemblyReadiness(job, incomingByItem(pos.map((c) => c.row), jobId, countsLine)) : NO_READINESS;
         return { jobId, name: jobName.get(jobId) ?? "", ...groupCard(pos, metric), ready: { now: r.now, after: r.after } };
       })
       .sort((a, b) => cardOrder(sort, metric, a, b, () => a.jobId.localeCompare(b.jobId, undefined, { numeric: true })));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- data.asOf: without it the React Compiler cannot keep this memo and skips the component (tried 2026-11-16)
-  }, [shownShares, metric, sort, jobName, data.asOf, required.byLine, assemblies.state, assemblies.byJob]);
+  }, [shownShares, metric, sort, jobName, data.asOf, required.byLine, assemblies.state, assemblies.byJob, countsLine]);
 
   // One card per vendor, whole-PO amounts (a vendor's PO is the vendor's, whichever jobs it charges).
   const suppliers = useMemo(() => {
@@ -1449,12 +1464,12 @@ export function OpenPosClient({
     return [...by]
       .map(([name, pos]) => {
         // How much the jobs these POs charge depend on this supplier (open-pos-assemblies.ts).
-        const dependence = assemblies.state === "ok" ? supplierDependence(pos.map((p) => p.row), assemblies.byJob) : null;
+        const dependence = assemblies.state === "ok" ? supplierDependence(pos.map((p) => p.row), assemblies.byJob, countsLine) : null;
         return { name, jobs: new Set(pos.flatMap((p) => p.row.jobIds)).size, ...groupCard(pos, metric), dependence, dep: dependence?.pct ?? null };
       })
       .sort((a, b) => cardOrder(sort, metric, a, b, () => a.name.localeCompare(b.name)));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- data.asOf: as for projects above
-  }, [shown, metric, sort, data.asOf, required.byLine, assemblies.state, assemblies.byJob]);
+  }, [shown, metric, sort, data.asOf, required.byLine, assemblies.state, assemblies.byJob, countsLine]);
 
   const tableColumns = useMemo(() => listColumns((r) => poDates(r.items, undefined, required.byLine), required.state, tracking), [required, tracking]);
 
@@ -1725,7 +1740,7 @@ export function OpenPosClient({
       return dropLoose && inOne.length ? inOne : keys;
     };
     const units = new Map(job?.units.map((u) => [u.key, u]) ?? []);
-    const incoming = incomingByItem(pos.map((c) => c.row), jobId);
+    const incoming = incomingByItem(pos.map((c) => c.row), jobId, countsLine);
     const asOf = job ? asOfText(job.computedAt) : "";
     const qty = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 1 });
     const poCount = (rows: CardPo[]) => `${rows.length} ${rows.length === 1 ? "PO" : "POs"}`;
@@ -1796,14 +1811,16 @@ export function OpenPosClient({
         title:
           "No job readiness yet: it fills in with Build Readiness's next refresh of this job, unless nothing on its BOM is released. Build Readiness covers Active jobs; HeadStart jobs aren't in it",
       };
-    const r = assemblyReadiness(job.job, incomingByItem(pos.map((c) => c.row), jobId));
+    const r = assemblyReadiness(job.job, incomingByItem(pos.map((c) => c.row), jobId, countsLine));
     const n = `${pos.length} ${pos.length === 1 ? "PO" : "POs"} on this card`;
-    const which =
-      filterMode === "basic" && basicTile === "soon"
-        ? `the ${n}, expected ${soonRange(data.asOf, soonDays)},`
+    // Says which lines count when the pick narrows them (countsLine).
+    const which = !countsLine
+      ? `the ${n}`
+      : filterMode === "basic" && basicTile === "soon"
+        ? `the lines of the ${n} expected ${soonRange(data.asOf, soonDays)}`
         : filterMode === "basic" && basicTile === "late"
-          ? `the ${n}, late ones,`
-          : `the ${n}`;
+          ? `the late lines of the ${n}`
+          : `the lines of the ${n} that match the Expected and Timing ticks`;
     const qty = (x: number) => x.toLocaleString(undefined, { maximumFractionDigits: 1 });
     return {
       now: r.now,
@@ -1812,8 +1829,10 @@ export function OpenPosClient({
         r.requiredQty,
       )}), the same figure as on Build Readiness. ${
         r.after != null && r.now != null && r.after > r.now
-          ? `${r.after}% once ${which}${trackFilter ? " those with tracking," : ""} arrive, the lighter part of the bar.`
-          : "The POs on this card add nothing to it."
+          ? `${r.after}% once ${which}${trackFilter ? " (POs with tracking)" : ""} arrive, the lighter part of the bar.`
+          : countsLine
+            ? `Nothing it needs comes on ${which}.`
+            : "The POs on this card add nothing to it."
       } What's left is on no PO shown here: not ordered, or filtered out`,
     };
   };
@@ -1866,7 +1885,7 @@ export function OpenPosClient({
     label: (jobId, rows) => {
       const pos = uniquePos(rows);
       const job = assemblies.state === "ok" ? assemblies.byJob.get(jobId)?.job : null;
-      const r = job ? assemblyReadiness(job, incomingByItem(pos.map((c) => c.row), jobId)) : null;
+      const r = job ? assemblyReadiness(job, incomingByItem(pos.map((c) => c.row), jobId, countsLine)) : null;
       return (
         <>
           {jobId}
@@ -1893,7 +1912,7 @@ export function OpenPosClient({
     title: (jobId, rows) => {
       const pos = uniquePos(rows);
       const job = assemblies.state === "ok" ? assemblies.byJob.get(jobId)?.job : null;
-      const r = job ? assemblyReadiness(job, incomingByItem(pos.map((c) => c.row), jobId)) : null;
+      const r = job ? assemblyReadiness(job, incomingByItem(pos.map((c) => c.row), jobId, countsLine)) : null;
       const name = `${jobId}${jobName.get(jobId) ? ` · ${jobName.get(jobId)}` : ""}`;
       return `${name}: ${pos.length} ${pos.length === 1 ? "PO" : "POs"} from this supplier, its share of each. ${
         r?.now != null

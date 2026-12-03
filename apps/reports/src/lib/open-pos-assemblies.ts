@@ -1,7 +1,7 @@
 import { quantityReadiness } from "@/lib/job-bom-rules";
 import type { AssemblyPart, AssemblyParts } from "@/lib/build-readiness-assembly-parts";
 import { isLooseUnitKey } from "@/lib/build-readiness-tree";
-import { isChargeLine, type OpenPoRow } from "@/lib/open-pos-rules";
+import { isChargeLine, type OpenPoLine, type OpenPoRow } from "@/lib/open-pos-rules";
 
 export { isLooseUnitKey };
 
@@ -143,12 +143,15 @@ export const onlyLooseParts = (s: ReadonlySet<string> | undefined) => !!s && s.h
 /**
  * Still to arrive on one job's lines of these POs, per ItemID: quantity less received, on part
  * lines with receipt data (credits, charges and lines with no receipt data add nothing).
+ * `counts`: only the lines it accepts (open-pos-filters.ts readinessLines: the ones due in the
+ * window picked); every line when absent.
  */
-export function incomingByItem(rows: readonly OpenPoRow[], jobId: string): Map<number, number> {
+export function incomingByItem(rows: readonly OpenPoRow[], jobId: string, counts?: (l: OpenPoLine) => boolean): Map<number, number> {
   const by = new Map<number, number>();
   for (const r of rows)
     for (const l of r.items) {
       if (l.jobId !== jobId || l.itemId == null || l.quantity <= 0 || isChargeLine(l) || l.receivedQty == null) continue;
+      if (counts && !counts(l)) continue;
       const left = l.quantity - l.receivedQty;
       if (left > 0) by.set(l.itemId, (by.get(l.itemId) ?? 0) + left);
     }
@@ -264,7 +267,11 @@ export type SupplierDependence = {
   noData: string[];
 };
 
-export function supplierDependence(rows: readonly OpenPoRow[], byJob: ReadonlyMap<string, JobAssemblies>): SupplierDependence {
+export function supplierDependence(
+  rows: readonly OpenPoRow[],
+  byJob: ReadonlyMap<string, JobAssemblies>,
+  counts?: (l: OpenPoLine) => boolean,
+): SupplierDependence {
   const jobIds = [...new Set(rows.flatMap((r) => r.jobIds))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const jobs: SupplierDependence["jobs"] = [];
   const noData: string[] = [];
@@ -276,7 +283,7 @@ export function supplierDependence(rows: readonly OpenPoRow[], byJob: ReadonlyMa
       noData.push(jobId);
       continue;
     }
-    const r = assemblyReadiness(job, incomingByItem(rows, jobId));
+    const r = assemblyReadiness(job, incomingByItem(rows, jobId, counts));
     jobs.push({ jobId, ...r });
     missingQty += Math.max(0, r.requiredQty - r.coveredQty);
     bringsQty += Math.max(0, r.coveredAfter - r.coveredQty);
