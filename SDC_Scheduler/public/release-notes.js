@@ -4,6 +4,20 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.44',
+    date: '2026-12-03',
+    notes: [
+      'PO dates and tracking now come from Total ETO only. The Scheduler shows them and is no longer a second place to type them.',
+      '',
+      'VENDOR PO TRACK:',
+      '   ▸ On a PO that comes from Total ETO (the ones with the ETO tag), PO Date, ETA, Delivery and Tracking # can no longer be typed in the Scheduler. They show greyed with an ETO tag. Change them on the PO in Total ETO and they show here at the next sync, which runs every 30 minutes.',
+      '   ▸ Tracking is now read from the PO in Total ETO. Until now it was typed here only.',
+      '   ▸ Tracking that was typed here and is not in Total ETO yet stays on the row with a "!" beside it, and says NOT IN ETO when the row is opened. Enter it on the PO in Total ETO and the mark clears at the next sync.',
+      '   ▸ Priority, PM, Comments, Ship Date and Lead (wks) are unchanged. POs added by hand with "+ Add PO" are unchanged.',
+      '   ▸ A change the Scheduler will not save now says why, instead of only turning the box red.',
+    ],
+  },
+  {
     version: '13.43',
     date: '2026-12-02',
     notes: [

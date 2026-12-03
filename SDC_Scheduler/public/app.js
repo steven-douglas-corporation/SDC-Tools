@@ -12627,6 +12627,8 @@ const VPO_STATUS = {
   soon:     { label: 'Due ≤1 wk', color: '#ffde51' },
   open:     { label: 'Open',     color: '#d9d9d9' },
 };
+// On a row synced from Total ETO these come from ETO and cannot be typed here.
+const VPO_ETO_ONLY = ['po_date', 'eta', 'delivery_date', 'tracking'];
 let _vpoState = null;
 let _vpoAddOpen = false;
 let _vpoChangeBound = false;
@@ -13004,9 +13006,11 @@ async function _vpoSetField(id, field, val, inputEl) {
   if (inputEl) { inputEl.classList.remove('sp-saved','sp-save-err'); inputEl.classList.add('sp-saving'); }
   try {
     const upd = await api.vendorPOs.update(id, { [field]: val });
+    if (upd && upd.error) throw new Error(upd.error); // e.g. a date or tracking that Total ETO owns
     if (upd) Object.assign(r, upd); else r[field] = val;
     if (inputEl) { inputEl.classList.remove('sp-saving'); inputEl.classList.add('sp-saved'); setTimeout(() => { try { inputEl.classList.remove('sp-saved'); } catch(_){} }, 1500); }
-  } catch (_) {
+  } catch (err) {
+    showToast((err && err.message) || 'Could not save', { kind: 'error' });
     if (inputEl) { inputEl.classList.remove('sp-saving'); inputEl.classList.add('sp-save-err'); setTimeout(() => { try { inputEl.classList.remove('sp-save-err'); } catch(_){} }, 2000); }
   }
 }
@@ -13032,6 +13036,13 @@ function renderVendorPOsPage() {
 
   const detailInput = (r, c) => {
     const val = r[c.key];
+    // PO dates and tracking are entered in Total ETO only (DEVPRAC-12): shown, not typed.
+    if (r.eto_synced && VPO_ETO_ONLY.includes(c.key)) {
+      const shown = c.type === 'date' ? _vpoFmtDate(val) : (val || '');
+      const notInEto = c.key === 'tracking' && val && !r.tracking_from_eto;
+      const tip = notInEto ? 'Typed in the Scheduler before tracking moved to Total ETO. Enter it on the PO in Total ETO.' : 'From Total ETO. Change it on the PO in Total ETO.';
+      return `<label class="sp-field"><span>${escapeHtml(c.label)} <span class="vpo-eto-pill" title="${tip}">${notInEto ? 'NOT IN ETO' : 'ETO'}</span></span><input type="text" class="sp-dinput" disabled title="${tip}" value="${escapeHtml(shown)}"/></label>`;
+    }
     const a = `data-id="${r.id}" data-field="${c.key}"`;
     let inp;
     if (c.type === 'num') inp = `<input type="number" step="any" class="sp-dinput" ${a} value="${val ?? ''}"/>`;
@@ -13065,7 +13076,7 @@ function renderVendorPOsPage() {
         ${isList ? `<span class="vpo-vendor${r.vendor ? ' vpo-filter-click' : ''}" ${r.vendor ? `data-fk="fVendor" data-fv="${escapeHtml(r.vendor)}"` : ''}>${escapeHtml(r.vendor || '')}</span>` : ''}
         <span class="vpo-eta">${etaStr}${slipMark}</span>
         ${isList ? `<span class="vpo-ship">${r.ship_date ? escapeHtml(_vpoFmtDate(r.ship_date)) : ''}</span>` : ''}
-        ${isList ? `<span class="vpo-track">${_vpoTrackingLink(r.tracking)}</span>` : ''}
+        ${isList ? `<span class="vpo-track">${_vpoTrackingLink(r.tracking)}${r.eto_synced && r.tracking && !r.tracking_from_eto ? ' <span class="vpo-slip" title="Not in Total ETO yet. Enter this tracking on the PO in Total ETO.">!</span>' : ''}</span>` : ''}
         ${isList ? `<span class="vpo-pm${r.pm ? ' vpo-filter-click' : ''}" ${r.pm ? `data-fk="fPm" data-fv="${escapeHtml(r.pm)}"` : ''}>${escapeHtml(r.pm || '')}</span>` : ''}
         ${isList ? `<span class="vpo-price">${priceCell}</span>` : ''}
         <label class="sp-done" title="Partial shipment"><input type="checkbox" data-id="${r.id}" data-field="partial" ${r.partial ? 'checked' : ''}/></label>

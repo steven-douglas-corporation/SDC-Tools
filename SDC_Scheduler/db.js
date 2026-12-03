@@ -445,6 +445,10 @@ async function init() {
   // Pre-revision ETA — when a buyer revises dates in ETO, eta carries the new
   // promise and eta_original keeps the initial one so rows can show the slip.
   await pool.query(`ALTER TABLE vendor_pos ADD COLUMN eta_original VARCHAR(32)`).catch(() => {});
+  // 1 when the row's tracking text came from Total ETO at the last sync. 0 on a
+  // synced row with tracking means it was typed here before ETO became the only
+  // place to enter it, and still has to be put into ETO (DEVPRAC-12).
+  await pool.query(`ALTER TABLE vendor_pos ADD COLUMN tracking_from_eto TINYINT(1) DEFAULT 0`).catch(() => {});
   // Separate Power BI job ID — lets a project link a different job number for
   // hours data than the one used for ETO (e.g. multi-job rollups like "1129&1143").
   await pool.query(`ALTER TABLE projects ADD COLUMN hours_job_id VARCHAR(255)`).catch(() => {});
