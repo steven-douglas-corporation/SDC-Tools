@@ -465,6 +465,16 @@ def purge_archive(wh: Warehouse, retention: dict, counts: collections.Counter, e
 # pull=0 in the URL matters: the app's refresh endpoint normally starts THIS job
 # first, and without it the two would start each other.
 
+def refresh_errors(result) -> list[str]:
+    """The loads inside the refresh that failed. The refresh guards each Total ETO load, so one
+    failing leaves the others (and the hours) loaded; it reports that as {"error": "..."} under
+    the load's name (sql/04_facts.sql). Those make this run a failed one, so it is seen."""
+    if not isinstance(result, dict):
+        return []
+    return [f"refresh {name}: {part['error']}" for name, part in result.items()
+            if isinstance(part, dict) and part.get("error")]
+
+
 def should_notify(counts: dict, refreshed: bool) -> bool:
     """Only when files were loaded AND the dimensions and facts were rebuilt from them."""
     return refreshed and int(counts.get("loaded", 0)) > 0
@@ -558,6 +568,9 @@ def run(settings: dict, dry_run: bool = False) -> int:
             counts["warehouse"] = wh.refresh_warehouse()
             refreshed = True
             log.info("warehouse refreshed: %s", json.dumps(counts["warehouse"]))
+            for problem in refresh_errors(counts["warehouse"]):
+                errors.append(problem)
+                log.error(problem)
         except Exception as e:
             errors.append(f"refresh warehouse: {e}")
             log.error("warehouse refresh failed: %s", e)

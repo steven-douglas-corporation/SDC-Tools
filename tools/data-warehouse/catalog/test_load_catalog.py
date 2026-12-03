@@ -71,7 +71,8 @@ class ModelFileTest(unittest.TestCase):
             tables, links = build_rows(tomllib.load(f))
         names = {t[0] for t in tables}
         self.assertIn("fact.job_hours", names)
-        self.assertIn(("fact.job_hours", "dimension.job", "code"), links)
+        self.assertIn(("fact.job_hours", "dimension.job", "key"), links)
+        self.assertIn(("fact.job_hours", "dimension.function", "code"), links)
         # Every link points at tables in the file, so the foreign keys will hold.
         for fact, dimension, _ in links:
             self.assertIn(fact, names)

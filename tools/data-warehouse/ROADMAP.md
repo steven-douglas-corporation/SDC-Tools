@@ -69,17 +69,17 @@ model (Phase 3), and a stable model assumes the warehouse runs reliably (Phase 2
    | `Employee` | `dimension.employee` (done) |
    | `Date`, `LocalDateTable_*` | `dimension.date` (done; the 18 auto date tables go away) |
    | `Hours Actual`, `Job Employee Hours` | `fact.job_hours` (done) |
-   | `Job`, `Assembly` | `dimension.job`, `dimension.assembly` from Total ETO |
+   | `Job`, `Assembly` | `dimension.job` (done 2026-12-03, with `dimension.customer`; job stages and milestones from Total ETO done the same day as `dimension.lifecycle`, `dimension.milestone`, `fact.job_milestone` and `fact.job_summary`, planned dates from the Scheduler still to add), `dimension.assembly` from Total ETO |
    | `Function Hierarchy` | `dimension.function` (section / function / department) |
    | `Hours Estimated`, `Hours Estimated to Complete History`, `Costs Estimated to Complete History`, `Estimated to Complete Period` | `fact.estimate_to_complete` (monthly snapshot) and `dimension.etc_period` |
    | `Job Sales` | `fact.job_sales` |
-   | `Part Purchase`, `Sage Part Cost` | `fact.part_purchase`, `dimension.part` |
+   | `Part Purchase`, `Sage Part Cost` | `fact.part_purchase` (purchase order lines and extra costs done 2026-12-03, with `dimension.vendor`; the historical cost column still to add), `dimension.part` |
    | `Travel Expenses` | `fact.expense` (from `paylocity.paid_expense`) |
    | `Standard Fees`, `Profitability - *` | Settings tables, or measures in the catalog |
 
 3. **New sources.** Total ETO (SQL Server `SDC`, read-only), the Scheduler and ETC Planner (MySQL), and the Fabric tables (ETC history, Standard Fees) before Fabric is shut off. The Total ETO copy job (`total_eto/total_eto_copy.py`, into `raw_total_eto`) was written 2026-12-02 and made its first live copy that evening (243 tables, checked against Total ETO); it has run hourly since, as the first step of the one hourly task. See the README.
 4. **Reconciliation.** The Power BI model's SharePoint inputs are frozen as of 2026-10-04, so its numbers are a fixed target. Each new fact must match Power BI for settled months before Power BI is retired.
-5. **Open decisions:** which family each of the 8 position codes listed under more than one family belongs to; the job dimension's handling of named categories ("2025 SERVICE") and machine-suffixed codes ("1037-02"), matching the reports app's rules.
+5. **Open decisions:** which family each of the 8 position codes listed under more than one family belongs to; ~~the job dimension's handling of named categories ("2025 SERVICE") and machine-suffixed codes ("1037-02")~~ settled 2026-12-03: the reports app's rules, written out in the README and in `sql/03_dimensions.sql`. Also settled 2026-12-03: every fact with a job carries the job's `customer_key`, and every dimension and fact has `data_source` and `data_lineage` (a JSON array of steps). Still open: reconciling `fact.part_purchase` against Power BI's Part Purchase for settled months, and whether `fact.invoice` or the Job Sales workbook is the revenue Power BI reports.
 
 ## Phase 4 — Measure catalog and semantics
 
