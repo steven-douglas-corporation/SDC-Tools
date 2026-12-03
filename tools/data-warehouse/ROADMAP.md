@@ -77,7 +77,7 @@ model (Phase 3), and a stable model assumes the warehouse runs reliably (Phase 2
    | `Travel Expenses` | `fact.expense` (from `paylocity.paid_expense`) |
    | `Standard Fees`, `Profitability - *` | Settings tables, or measures in the catalog |
 
-3. **New sources.** Total ETO (SQL Server `SDC`, read-only), the Scheduler and ETC Planner (MySQL), and the Fabric tables (ETC history, Standard Fees) before Fabric is shut off.
+3. **New sources.** Total ETO (SQL Server `SDC`, read-only), the Scheduler and ETC Planner (MySQL), and the Fabric tables (ETC history, Standard Fees) before Fabric is shut off. The Total ETO copy job (`total_eto/total_eto_copy.py`, into `raw_total_eto`) was written 2026-12-02 and made its first live copy that evening (243 tables, checked against Total ETO); it has run hourly since, as the first step of the one hourly task. See the README.
 4. **Reconciliation.** The Power BI model's SharePoint inputs are frozen as of 2026-10-04, so its numbers are a fixed target. Each new fact must match Power BI for settled months before Power BI is retired.
 5. **Open decisions:** which family each of the 8 position codes listed under more than one family belongs to; the job dimension's handling of named categories ("2025 SERVICE") and machine-suffixed codes ("1037-02"), matching the reports app's rules.
 

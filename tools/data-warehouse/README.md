@@ -17,7 +17,7 @@ Most urgent first.
 
 1. **Done 2026-10-04, account changed 2026-11-13:** Postgres runs as the `DataWarehousePostgres`
    Windows service (`NetworkService`, automatic start, logs in `pgdata\log`), and the load is
-   scheduled every hour at :30 (Task Scheduler `\DataWarehouse\Paylocity ingest`; see "The
+   scheduled every hour at :30 (Task Scheduler `\DataWarehouse\Hourly load`; see "The
    schedule"). It ran as `jculp`
    until 11/9, when Jon changed his Windows password and the task could no longer start: no
    load on 11/10-11/12, and nothing said so. It now runs as the local service account
@@ -59,6 +59,7 @@ join across databases in a query.
 | Layer | Schema | What it holds |
 |---|---|---|
 | Raw | `raw_paylocity` | `file_row`: every row of every file as delivered, as JSON keyed by the sheet's own headers. Never interpreted, so a new or changed report never breaks the load |
+| Raw | `raw_total_eto` | A copy of Total ETO's tables, one warehouse table per source table, replaced whole on every run. **Copied hourly since 2026-12-02**: see [Total ETO copy](#total-eto-copy) |
 | Staging | `paylocity` | One view per report, typed (dates, numbers, true/false) with parsed codes beside the original text. Source-faithful: no business rules beyond picking the authoritative file for each year of hours |
 | Dimensions | `dimension` | `date` (2015–2035) and `employee`: full history, a new version whenever a tracked attribute changes, soft delete when someone leaves the roster. Every dimension has an Unknown row, key -1 |
 | Facts | `fact` | `job_hours`: one row per Paylocity punch, keyed to the employee version in effect on the work date, Travel relabelled (Not Defined → Concord, TRAVEL → Travel), plus the pre-Paylocity migration snapshot unpivoted to one row per job and section-function (Employee Unknown, date 2025-01-31). Punches are loaded by replacing whole years, since they have no ID. **Total with `WHERE NOT superseded_by_snapshot`**: January 2025 punches on snapshot jobs are already inside the snapshot. See [HOURS-RULES.md](HOURS-RULES.md) |
@@ -68,6 +69,7 @@ join across databases in a query.
 | Medallion | Here | Why it's this |
 |---|---|---|
 | Bronze | `raw_paylocity` + the file archive | As delivered, append-only, every version kept |
+| Bronze | `raw_total_eto` | As it is in Total ETO at the last copy; no history |
 | Silver | `paylocity` staging views | Typed, cleaned, source rules applied. Views, not tables: the data is small, so nothing needs storing, but the layer still exists so parsing and source fixes live in one place |
 | Gold | `dimension` + `fact` | The Kimball dimensional model people and tools query |
 | (outside the layers) | `integration` | Load tracking, settings and refresh functions |
@@ -92,6 +94,60 @@ Staging views: `employee_information` (current roster), `employee_information_sn
 removed), `position_family`, `hiring_position`. Which file owns
 which years of hours is the `paylocity.job_hours_source` table; add a row when a new
 yearly archive file appears.
+
+### Total ETO copy
+
+**Status (2026-12-02): running hourly.** It is the first step of the hourly task (see "The
+schedule") and is watched by `integration.job_health`. The first copy (batch 450) took 10
+seconds for 243 tables and 534,812 rows, 58 MB in the warehouse; row counts and the totals
+of all 1,001 numeric columns matched Total ETO. The first run under the service account
+(batch 451, 21:23 ET) succeeded.
+
+`total_eto/total_eto_copy.py` copies Total ETO's tables (SQL Server database `SDC`) into
+`raw_total_eto`. Total ETO is only ever read.
+
+- **Everything except a short list.** Every table is copied unless `total_eto/settings.toml`
+  excludes it. A table Total ETO adds in an upgrade arrives by itself; nobody has to
+  remember to add it. Excluded today: the event log (529 MB of Total ETO's 786 MB, no use
+  in the model), sign-in tokens and passcodes, `tblSystemProperties` (its rows include the
+  SMTP password and QuickBooks tokens), the import templates (`iEmployees` …) and one-off
+  backup tables.
+- **Columns left out.** `tblEmployee.EmpBaseHourlyCost`, `tblApplication.License`, and any
+  column whose name contains password, passcode, token, secret or mfa (yes/no columns
+  excepted). What was left out of each table is recorded in `integration.copied_table`.
+- **Full replace, every run.** The tables are small (about 260 MB without the event log),
+  so each run empties and refills them. No change tracking is switched on in Total ETO and
+  nothing is installed on its server. History is not kept: the copy is Total ETO as of
+  the last run.
+- **Names** follow ADR 0006: `tblPurchaseOrderDetails.ProjectID` becomes
+  `raw_total_eto.tbl_purchase_order_details.project_id`. A name Postgres reserves gets a
+  trailing underscore (`order_`). `integration.copied_table` lists every source name
+  beside its warehouse name, with row counts and the time of the last copy.
+- **When Total ETO's columns change**, the copy of that table is rebuilt. If a view was
+  built on the old columns the rebuild is refused, the table keeps its previous rows, and
+  the run is recorded as failed naming the view. Staging views should name their columns
+  (no `SELECT *`) so an added column never blocks anything.
+- **One table failing does not stop the rest.** It keeps its previous rows, and the run
+  shows as failed in `integration.batch` with the reason.
+- **Access.** `raw_total_eto` is not granted to `reports_app`. It holds costing, vendor
+  pricing and employee records; apps read what is built on top of it.
+
+Setup, once:
+
+1. A SQL Server admin gives the account that runs the job read-only access to `SDC`:
+   `total_eto/grant_read_access.sql`. The job signs in as that Windows account, so no
+   password is stored anywhere.
+2. Install the SQL Server driver for the job's Python, from an admin prompt:
+   `C:\Python314\python.exe -m pip install -r total_eto\requirements.txt`
+3. Run `sql/09_total_eto_raw.sql` in the warehouse (done on live 2026-12-02).
+4. `python total_eto_copy.py --dry-run` lists what would be copied and what is left out,
+   and changes nothing. Read that list before the first real run.
+5. Schedule it: it is the first step of `run_hourly.py` (see "The schedule"), so the
+   hourly task runs it. `sql/09_total_eto_raw.sql` adds its row to `integration.expected_job` so
+   `integration.job_health` watches it. Not before: an expected job that has never run
+   shows as overdue.
+
+Tests: `python -m unittest discover -s total_eto` (no database needed).
 
 ### Temp and contractor punches
 
@@ -176,7 +232,7 @@ grants. It has to go in together with the loader and the Reports app that use th
 names, because the old names stop working the moment it runs:
 
 1. Pick a time away from the hourly :30 load. Disable the loader's scheduled task
-   (Task Scheduler `\DataWarehouse\Paylocity ingest`).
+   (Task Scheduler `\DataWarehouse\Hourly load`).
 2. Take a backup (see Backups).
 3. As `dw_loader`, in **one transaction** (so a failure leaves the database untouched):
    ```
@@ -371,19 +427,36 @@ D:\DataWarehouse\pgsql\bin\pg_ctl.exe register -N DataWarehousePostgres -U "NT A
 Start-Service DataWarehousePostgres
 ```
 
-Then schedule the daily run. It runs as `svc-datawarehouse` (below), never as a person:
+Then schedule the hourly run. It runs as `svc-datawarehouse` (below), never as a person:
 a person's password changes, and the task silently stops starting.
 
 ```powershell
-$action  = New-ScheduledTaskAction -Execute "C:\Windows\System32\cmd.exe" -Argument '/c C:\Python314\python.exe D:\DataWarehouse\ingest\paylocity_ingest.py --settings D:\DataWarehouse\ingest\settings.toml >> D:\DataWarehouse\logs\paylocity_ingest.log 2>&1' -WorkingDirectory D:\DataWarehouse\ingest
+$action  = New-ScheduledTaskAction -Execute "C:\Python314\python.exe" -Argument 'D:\DataWarehouse\run_hourly.py' -WorkingDirectory D:\DataWarehouse
 $trigger = New-ScheduledTaskTrigger -Once -At 5:30am -RepetitionInterval (New-TimeSpan -Hours 1)   # every hour at :30
-Register-ScheduledTask -TaskPath "\DataWarehouse\" -TaskName "Paylocity ingest" -Action $action -Trigger $trigger -User "SERVER-APP1\svc-datawarehouse" -Password (Read-Host "Password for svc-datawarehouse")
+Register-ScheduledTask -TaskPath "\DataWarehouse\" -TaskName "Hourly load" -Action $action -Trigger $trigger -User "SERVER-APP1\svc-datawarehouse" -Password (Read-Host "Password for svc-datawarehouse")
 ```
 
-The script prints its log to the console, so the `cmd /c … >> …log 2>&1` wrapper is what
-keeps it: without it a failed run leaves only "0x1" in Task Scheduler.
+`run_hourly.py` writes each load's output to its own file in `D:\DataWarehouse\logs`, so
+a failed run leaves more than "0x1" in Task Scheduler.
+
+The task was called `\DataWarehouse\Paylocity ingest` until 2026-12-02, when it started
+running every load. The Reports app starts it by name for Refresh Data
+(`WAREHOUSE_INGEST_TASK` in its `.env`), so the two must be renamed together.
 
 ### The schedule
+
+**One task runs every load, in order** (`run_hourly.py`, written 2026-12-02): the Total ETO
+copy first, then the Paylocity load, whose last step is the refresh of dimensions and
+facts. That way the refresh always reads a Total ETO copy made a moment earlier.
+
+No step can stop another. Each runs as its own process with its own log
+(`logs\total_eto_copy.log`, `logs\paylocity_ingest.log`) and a time limit (15 and 40
+minutes). A step that fails, crashes, hangs or cannot start is noted in
+`logs\run_hourly.log` and the next one still runs. To add a load, add a line to `STEPS`
+in `run_hourly.py`. `python run_hourly.py --list` shows the steps and runs nothing.
+
+Refresh Data in the Reports app starts this same task and waits for it, so a refresh
+someone asks for now also re-copies Total ETO first (about 10 seconds).
 
 Paylocity drops `current_job_hours` on the SFTP at **06:01 Eastern** (`temp_punches` at
 05:05), every day. The load must start **after** that: a run before it loads the previous

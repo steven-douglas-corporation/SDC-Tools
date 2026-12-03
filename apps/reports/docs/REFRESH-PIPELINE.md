@@ -43,7 +43,7 @@ on the SFTP server now instead of what the last scheduled run found. This app's 
 startup passes do not start it: the load's own schedule covers the unattended case. See `src/lib/warehouse-ingest.ts`.
 
 - **Setting:** `WAREHOUSE_INGEST_TASK` in `.env`, the task as Task Scheduler names it
-  (`\DataWarehouse\Paylocity ingest`). Unset, the pull is skipped.
+  (`\DataWarehouse\Hourly load`). Unset, the pull is skipped.
 - **Permission:** the Windows account the app runs as must be allowed to start the task. The
   task still runs as `svc-datawarehouse`, so no SFTP or database password moves.
 - **If it fails or is still running after 150s:** the refresh carries on with what the
