@@ -592,6 +592,7 @@ function OpenPoCard({
   amountInHeader,
   listHeight,
   readiness,
+  foldDefault,
   requiredState,
   tracking,
   onOpenCard,
@@ -629,6 +630,8 @@ function OpenPoCard({
    * null when there is none to show), with its hover text. Without it, lines received.
    */
   readiness?: { now: number | null; after: number | null; title: string };
+  /** Project cards: how their headings start, from the page's Collapse all / Expand all (ListCard's foldDefault). */
+  foldDefault?: { collapsed: boolean; reset: number };
 }) {
   const p = pct(counts.received, counts.lines);
   const valuePct = pct(money.received, money.ordered);
@@ -836,6 +839,7 @@ function OpenPoCard({
       sort={poSort}
       onSort={onPoSort}
       groupBy={byAssembly ? { key: (c) => c.assembly ?? "", label: byAssembly.label, title: byAssembly.title, sub: bySupplier ? supplierGroups : undefined } : bySupplier ? supplierGroups : undefined}
+      foldDefault={foldDefault}
     />
   );
 }
@@ -1137,6 +1141,9 @@ export function OpenPosClient({
   // lines, from the Build Readiness snapshot (open-pos-assemblies.ts). Read once the page is up,
   // with each job's ItemIDs; a job missing from `byJob` has no snapshot with assemblies yet.
   const [byAssembly, setByAssembly] = useState(false);
+  // Collapse all / Expand all: how every project card's headings start; `reset` clears the
+  // headings opened or shut by hand (ListCard foldDefault).
+  const [foldAll, setFoldAll] = useState({ collapsed: false, reset: 0 });
   const [assemblies, setAssemblies] = useState<{ state: RequiredState; byJob: ReadonlyMap<string, JobAssemblies> }>({ state: "loading", byJob: new Map() });
   useEffect(() => {
     let live = true;
@@ -1676,6 +1683,7 @@ export function OpenPosClient({
             bySupplier={bySupplier}
             byAssembly={assemblyHeadsFor(p.jobId, p.pos)}
             readiness={jobReadinessFor(p.jobId, p.pos)}
+            foldDefault={foldAll}
             supplierColumn={supplierColumn}
             amountInHeader={sort === "amount"}
             listHeight={cardDims.list}
@@ -1901,6 +1909,29 @@ export function OpenPosClient({
                 >
                   {bySupplier ? "☑" : "☐"} Split by supplier
                 </button>
+              )}
+              {/* Every card's headings at once (2026-12-03, by request). Only while a split gives
+                  the cards headings to fold. */}
+              {groupBy === "projects" && shownView === "cards" && (bySupplier || byAssembly) && (
+                <div className="flex gap-1.5">
+                  {(
+                    [
+                      [true, "Collapse all", "Fold every card's headings, so each card lists its assemblies (or suppliers) with their figures and no PO rows. Cards that show up later start folded too"],
+                      [false, "Expand all", "Open every heading on every card, both levels"],
+                    ] as const
+                  ).map(([collapsed, label, tip]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      aria-pressed={foldAll.collapsed === collapsed}
+                      onClick={() => setFoldAll((f) => ({ collapsed, reset: f.reset + 1 }))}
+                      title={`${tip}. A heading opened or shut by hand afterwards keeps that until you press this again`}
+                      className={`${TOOLBAR_BTN_COMPACT} ${foldAll.collapsed === collapsed ? TOOLBAR_BTN_ACTIVE : TOOLBAR_BTN_NEUTRAL} flex-1 justify-center`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               )}
             </SideGroup>
           )}

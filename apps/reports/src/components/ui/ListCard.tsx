@@ -82,6 +82,12 @@ export type ListCardProps<T> = {
    */
   groupBy?: ListCardGroupBy<T> & { sub?: ListCardGroupBy<T> };
   /**
+   * How the group headings start, set by the page for every card at once (Collapse all /
+   * Expand all): `collapsed` folds the top-level headings (sub-headings start open). A heading
+   * clicked open or shut keeps that until `reset` changes, which puts every heading back.
+   */
+  foldDefault?: { collapsed: boolean; reset: number };
+  /**
    * Shows every row: the card grows to its list instead of scrolling it inside a fixed
    * height. For pages that lay cards out in columns (ListCardGrid `flow="columns"`), where a
    * tall card costs nothing and a scroll box inside a scrolling page is one more thing to aim at.
@@ -159,9 +165,10 @@ export function ListCard<T>({
   listHeight,
   onCardClick,
   detailsTitle,
+  foldDefault,
   expand,
 }: ListCardProps<T>) {
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const toggleRow = (k: string) =>
     setExpanded((s) => {
@@ -191,8 +198,18 @@ export function ListCard<T>({
   const sortable = columns.filter((c) => c.sortValue).map((c) => ({ id: c.id, value: c.sortValue! }));
   const ordered = sort ? sortRows(rows, sortable, sort) : rows;
   const groups = groupBy ? groupRows(ordered, groupBy.key) : [];
+  // A heading is open unless folded. `foldDefault.collapsed` starts the top-level headings
+  // folded instead (sub-headings always start open); `toggled` holds the headings clicked away
+  // from their start, and a new `foldDefault.reset` clears them (the page's Collapse all /
+  // Expand all). Adjusting state while rendering: React's pattern for a change of input.
+  const [seenReset, setSeenReset] = useState(foldDefault?.reset);
+  if (foldDefault && foldDefault.reset !== seenReset) {
+    setSeenReset(foldDefault.reset);
+    setToggled(new Set());
+  }
+  const isOpen = (k: string, nested: boolean) => (!nested && foldDefault?.collapsed ? toggled.has(k) : !toggled.has(k));
   const toggle = (k: string) =>
-    setCollapsed((s) => {
+    setToggled((s) => {
       const n = new Set(s);
       if (n.has(k)) n.delete(k);
       else n.add(k);
@@ -366,7 +383,7 @@ export function ListCard<T>({
         {rows.length === 0 && emptyText != null && <p className="col-span-full px-3 py-3 text-center text-label text-sdc-gray-400">{emptyText}</p>}
         {groupBy
           ? groups.map((g) => {
-              const open = !collapsed.has(g.key);
+              const open = isOpen(g.key, false);
               const sub = groupBy.sub;
               return (
                 <Fragment key={`group:${g.key}`}>
@@ -378,7 +395,7 @@ export function ListCard<T>({
                       ? groupRows(g.rows, sub.key).map((s) => {
                           // Its own fold, per group: "\u0000" cannot be in a key typed by anyone.
                           const k = `${g.key}\u0000${s.key}`;
-                          const subOpen = !collapsed.has(k);
+                          const subOpen = isOpen(k, true);
                           return (
                             <Fragment key={`sub:${k}`}>
                               <GroupHeader open={subOpen} onToggle={() => toggle(k)} title={sub.title?.(s.key, s.rows)} nested>
