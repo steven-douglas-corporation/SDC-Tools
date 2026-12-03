@@ -28,6 +28,7 @@ current-actor.ts      turns the signed-in user into a tracker person; ELT is all
 org-units.ts          the departments, worked out from the employee roster and the org chart's groups
 actions.ts            "use server" entry points for the screens
 api.ts                shared by the read-only API routes
+pr-check.ts           asks Claude whether a pull request does what a card asks; returns a verdict and changes nothing
 components/           the screens' React components, and format.ts for dates and forecast reasons
 ```
 
@@ -40,6 +41,7 @@ db/tracker/migrations/          0001 schema, 0002 roles, 0003 work kinds, 0004 d
 scripts/tracker/migrate.ts      applies the migrations (npm run db:tracker-migrate)
 scripts/tracker/migrate-server.ps1  applies them to the company server, and creates the two logins
 scripts/tracker/run-forecast.ts the forecast as its own process, for the nightly job
+scripts/tracker/check-pr-cards.ts  dry run of pr-check.ts on named pull requests: prints verdicts, writes nothing
 tests/tracker-*.test.ts         engine, schema, service and wording tests
 ```
 
