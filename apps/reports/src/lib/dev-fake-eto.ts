@@ -162,12 +162,40 @@ export function fakePartsLines(jobId: string): PartsCostLine[] {
   const lines = rawFakePartsLines(jobId);
   const base = Number(jobId) * 10_000;
   const ids = new Map<string, number>();
-  return lines.map((l) => {
+  const withIds = lines.map((l) => {
     if (!l.poNumber || !l.partNumber) return l;
     let id = ids.get(l.partNumber);
     if (id == null) ids.set(l.partNumber, (id = base + 100 + ids.size));
     return { ...l, itemId: id };
   });
+  return shareAPo(jobId, withIds);
+}
+
+// ── Two POs that charge two jobs each (2026-12-03, by request) ───────────────────────────
+//
+// Real POs can charge more than one job; the fakes had none, so Open POs' handling of them (a
+// card per job with its own share, the PO panel's section per job) couldn't be tried locally.
+// Here the second job's first open PO joins the first job's first open PO: same PO number and
+// supplier, each job keeping its own lines and parts (so each job's BOM still matches). Seeded
+// jobs only: the sample jobs never share a PO number (tests/dev-fake-sample-jobs.test.ts).
+const SHARED_POS: readonly [host: string, guest: string][] = [
+  ["9001", "9002"],
+  ["9003", "9004"],
+];
+
+/** A job's first PO with something still to arrive: its number and supplier. */
+function firstOpenPo(lines: readonly PartsCostLine[]): { poNumber: string; supplier: string | null } | null {
+  const l = lines.find((x) => x.poNumber && x.quantity > 0 && (x.receivedQty ?? 0) < x.quantity);
+  return l?.poNumber ? { poNumber: l.poNumber, supplier: l.supplier } : null;
+}
+
+function shareAPo(jobId: string, lines: PartsCostLine[]): PartsCostLine[] {
+  const pair = SHARED_POS.find(([, guest]) => guest === jobId);
+  if (!pair) return lines;
+  const host = firstOpenPo(rawFakePartsLines(pair[0]));
+  const mine = firstOpenPo(lines);
+  if (!host || !mine) return lines;
+  return lines.map((l) => (l.poNumber === mine.poNumber ? { ...l, poNumber: host.poNumber, supplier: host.supplier } : l));
 }
 
 function rawFakePartsLines(jobId: string): PartsCostLine[] {
