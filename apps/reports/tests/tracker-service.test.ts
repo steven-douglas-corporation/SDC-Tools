@@ -1211,6 +1211,20 @@ test("timeline: the forecast mark grows in fixed buckets with the hours estimate
   assert.equal(effortDotSize(300), huge);
 });
 
+test("timeline: lateness reads as words — nothing when on time or early, then days, weeks, months", async () => {
+  const { lateness } = await import("../src/modules/tracker/components/format");
+  assert.equal(lateness(0), "");
+  assert.equal(lateness(-5), "");
+  assert.equal(lateness(1), "1 day late");
+  assert.equal(lateness(5), "5 days late");
+  assert.equal(lateness(13), "13 days late");
+  assert.equal(lateness(14), "2 wks late");
+  assert.equal(lateness(21), "3 wks late");
+  assert.equal(lateness(59), "8 wks late");
+  assert.equal(lateness(60), "2 mo late");
+  assert.equal(lateness(120), "4 mo late");
+});
+
 test("a parent's own hours are flagged as not counted, and can be cleared", async () => {
   const { getTaskDetail } = await import("../src/modules/tracker/service/task-detail");
   const { getBoard, uncountedHours } = await import("../src/modules/tracker/service/queries");
