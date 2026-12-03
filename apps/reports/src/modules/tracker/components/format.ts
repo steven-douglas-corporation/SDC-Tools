@@ -28,6 +28,25 @@ export function hours(value: number | null | undefined): string {
   return `${(Math.round(value * 10) / 10).toLocaleString("en-US", { maximumFractionDigits: 1 })} h`;
 }
 
+/** The diameter the due-date timeline draws a project's plain forecast dot at, with no size channel. */
+export const EFFORT_DOT_BASE = 7;
+
+/**
+ * How big to draw a project's forecast dot on the due-date timeline, so a bigger project reads as a
+ * bigger mark. Four buckets over fixed hour thresholds — fixed, not relative to what else is on
+ * screen, so a project keeps the same size whatever is filtered in or out. A project with no
+ * estimate keeps the base size: the mark is unchanged, we just don't know its size. Diameter in px.
+ * Size is only a rough magnitude cue; the exact hours go in the marker's tooltip.
+ */
+export function effortDotSize(estimatedHours: number | null | undefined): number {
+  const h = estimatedHours ?? 0;
+  if (h <= 0) return EFFORT_DOT_BASE; // no estimate yet: the plain marker
+  if (h < 40) return 9;
+  if (h < 120) return 12;
+  if (h < 300) return 15;
+  return 18;
+}
+
 /**
  * How the hours typed on a parent compare with what the cards under it add up to. This is the
  * check a person makes before clearing the parent's own hours, so the screen makes it for them.
