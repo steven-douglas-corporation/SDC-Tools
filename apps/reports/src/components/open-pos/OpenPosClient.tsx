@@ -448,7 +448,10 @@ type CardPo = {
   assembly?: string;
 };
 
-/** A project card's Split by assembly: which assemblies a PO is listed under, and each heading's words and hover text. */
+/** A supplier card's Split by project: each project heading's words and hover text, by job number. */
+type ProjectHeads = { label: (jobId: string, rows: CardPo[]) => ReactNode; title: (jobId: string, rows: CardPo[]) => string };
+
+/** A card's Split by assembly: which assemblies a PO is listed under, and each heading's words and hover text. */
 type AssemblyHeads = {
   keysOf: (c: CardPo) => string[];
   label: (key: string, rows: CardPo[]) => ReactNode;
@@ -592,6 +595,7 @@ function OpenPoCard({
   onPoSort,
   bySupplier,
   byAssembly,
+  byProject,
   supplierColumn,
   amountInHeader,
   listHeight,
@@ -624,6 +628,8 @@ function OpenPoCard({
   bySupplier?: boolean;
   /** Project cards: POs under their assembly (each row's `assembly`), and under supplier inside it when `bySupplier`. */
   byAssembly?: AssemblyHeads;
+  /** Supplier cards: POs under the project they charge (each row's `jobId`, one row per job), assemblies inside when `byAssembly`. */
+  byProject?: ProjectHeads;
   /** Project cards, ungrouped: a Supplier column. Supplier cards are the supplier already. */
   supplierColumn?: boolean;
   /** The cards are ordered by amount: the amount moves from the subtitle to the header's right, in bold. */
@@ -857,12 +863,22 @@ function OpenPoCard({
       columns={columns}
       rows={listed}
       // A PO under two assemblies is two rows: keyed by both, so each opens on its own.
-      rowKey={({ row, assembly }) => (assembly == null ? row.poNumber : `${row.poNumber}\u0000${assembly}`)}
+      rowKey={({ row, assembly, jobId }) => (assembly == null && !byProject ? row.poNumber : `${row.poNumber}\u0000${byProject ? (jobId ?? "") : ""}\u0000${assembly ?? ""}`)}
       onRowClick={(po) => onOpenPo(po.row)}
       rowTitle={({ row }) => `Open PO ${row.poNumber}: its lines, and what they do for the build`}
       sort={poSort}
       onSort={onPoSort}
-      groupBy={byAssembly ? { key: (c) => c.assembly ?? "", label: byAssembly.label, title: byAssembly.title, sub: bySupplier ? supplierGroups : undefined } : bySupplier ? supplierGroups : undefined}
+      groupBy={
+        // Supplier cards split by project (2026-12-03, by request): project headings, with the
+        // assemblies inside each when split by assembly too (an assembly is one job's).
+        byProject
+          ? { key: (c) => c.jobId ?? "", label: byProject.label, title: byProject.title, sub: byAssembly ? { key: (c) => c.assembly ?? "", label: byAssembly.label, title: byAssembly.title } : undefined }
+          : byAssembly
+            ? { key: (c) => c.assembly ?? "", label: byAssembly.label, title: byAssembly.title, sub: bySupplier ? supplierGroups : undefined }
+            : bySupplier
+              ? supplierGroups
+              : undefined
+      }
       foldDefault={foldDefault}
     />
   );
@@ -1165,6 +1181,8 @@ export function OpenPosClient({
   // lines, from the Build Readiness snapshot (open-pos-assemblies.ts). Read once the page is up,
   // with each job's ItemIDs; a job missing from `byJob` has no snapshot with assemblies yet.
   const [byAssembly, setByAssembly] = useState(false);
+  // Supplier cards' Split by project (2026-12-03, by request).
+  const [byProject, setByProject] = useState(false);
   // Collapse all / Expand all: how every project card's headings start; `reset` clears the
   // headings opened or shut by hand (ListCard foldDefault).
   const [foldAll, setFoldAll] = useState({ collapsed: false, reset: 0 });
@@ -1578,8 +1596,11 @@ export function OpenPosClient({
     poSort == null ? "amount" : (PO_SORTS.find((s) => s.id === poSort.id && PO_SORT_FIRST[s.id] === poSort.dir)?.id ?? "");
   const choosePoSort = (id: string) => setPoSort({ id, dir: PO_SORT_FIRST[id] ?? "asc" });
   const cardDims = CARD_SIZES[cardSize];
-  // Split by assembly: Cards view, project cards only (Timeline and Table don't split by it).
-  const splitByAssembly = byAssembly && groupBy === "projects" && shownView === "cards";
+  // Split by assembly / project: Cards view only (Timeline and Table don't split by them). On
+  // project cards, assembly then supplier; on supplier cards (2026-12-03, by request), project
+  // then assembly: an assembly is one job's, so it always sits inside its project there.
+  const splitByAssembly = byAssembly && shownView === "cards";
+  const splitByProject = groupBy === "suppliers" && shownView === "cards" && (byProject || byAssembly);
   // A project card's assembly headings: each assembly's readiness now, and once the POs listed
   // under it arrive (the card's POs are the ones shown: the filters apply). Keys other than an
   // assembly's: NO_ASSEMBLY, and two that stand in while there are no assemblies to show.
@@ -1591,8 +1612,7 @@ export function OpenPosClient({
   const dropLoose = filterMode === "basic" ? assemblyFilter : adv.assembly.size > 0 && !adv.assembly.has("loose");
   /** When Build Readiness last read a job's BOM, for hover text: "Dec 3, 2:34 PM". */
   const asOfText = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  const assemblyHeadsFor = (jobId: string, pos: CardPo[]): AssemblyHeads | undefined => {
-    if (!splitByAssembly) return undefined;
+  const assemblyHeadsFor = (jobId: string, pos: CardPo[]): AssemblyHeads => {
     const job = assemblies.byJob.get(jobId);
     const index = assemblyIndexByJob.get(jobId) ?? new Map<number, string[]>();
     const keysOf = (row: OpenPoRow) => {
@@ -1722,6 +1742,74 @@ export function OpenPosClient({
       }. It follows the filters, like the light part of the project cards' bar`,
     };
   };
+  // Supplier cards split by project (2026-12-03, by request): each PO once per job it charges,
+  // with that job's share, the same jobs the project cards list it under (jobsFor).
+  const splitPerJob = (pos: CardPo[]): CardPo[] =>
+    pos.flatMap((c) =>
+      jobsFor(c.row, sharePick, data.asOf, required.byLine, soonDays).map((jobId) => ({
+        row: c.row,
+        jobId,
+        money: c.row.shares.find((s) => s.jobId === jobId)?.money ?? c.money,
+        counts: lineCounts(c.row.items, jobId),
+        dates: poDates(c.row.items, jobId, required.byLine),
+      })),
+    );
+  // Rows under a heading, each PO once (split by assembly too lists a PO once per assembly).
+  const uniquePos = (rows: CardPo[]) => [...new Map(rows.map((c) => [c.row.poNumber, c])).values()];
+  // A supplier card's project headings: the job, its POs from this supplier, and its readiness
+  // now → once those POs arrive (as the bar's hover, one job at a time).
+  const projectHeads: ProjectHeads = {
+    label: (jobId, rows) => {
+      const pos = uniquePos(rows);
+      const job = assemblies.state === "ok" ? assemblies.byJob.get(jobId)?.job : null;
+      const r = job ? assemblyReadiness(job, incomingByItem(pos.map((c) => c.row), jobId)) : null;
+      return (
+        <>
+          {jobId}
+          {jobName.get(jobId) && <span className="font-normal"> · {jobName.get(jobId)}</span>}
+          <span className="font-normal text-sdc-gray-400">
+            {" "}
+            · {pos.length} {pos.length === 1 ? "PO" : "POs"}
+          </span>
+          {r?.now != null && (
+            <span className="font-normal text-sdc-gray-400">
+              {" "}
+              · Ready <span className="font-semibold text-sdc-navy">{r.now}%</span>
+              {r.after != null && r.after > r.now && (
+                <>
+                  {" → "}
+                  <span className="font-semibold text-sdc-navy">{r.after}%</span>
+                </>
+              )}
+            </span>
+          )}
+        </>
+      );
+    },
+    title: (jobId, rows) => {
+      const pos = uniquePos(rows);
+      const job = assemblies.state === "ok" ? assemblies.byJob.get(jobId)?.job : null;
+      const r = job ? assemblyReadiness(job, incomingByItem(pos.map((c) => c.row), jobId)) : null;
+      const name = `${jobId}${jobName.get(jobId) ? ` · ${jobName.get(jobId)}` : ""}`;
+      return `${name}: ${pos.length} ${pos.length === 1 ? "PO" : "POs"} from this supplier, its share of each. ${
+        r?.now != null
+          ? `Job readiness ${r.now}% now${r.after != null && r.after > r.now ? `, ${r.after}% once these POs arrive` : "; these POs add nothing to it"}, by quantity as on the project cards. `
+          : "No readiness for this job in Build Readiness. "
+      }Click to show or hide them`;
+    },
+  };
+  // A supplier card's assembly headings, inside its project headings: each job's own (assemblyHeadsFor).
+  const assemblyHeadsAcross = (pos: CardPo[]): AssemblyHeads => {
+    const rowsByJob = new Map<string, CardPo[]>();
+    for (const c of pos) rowsByJob.set(c.jobId ?? "", [...(rowsByJob.get(c.jobId ?? "") ?? []), c]);
+    const heads = new Map([...rowsByJob].map(([j, rows]) => [j, assemblyHeadsFor(j, rows)]));
+    const of = (jobId: string | undefined) => heads.get(jobId ?? "") ?? assemblyHeadsFor(jobId ?? "", []);
+    return {
+      keysOf: (c) => of(c.jobId).keysOf(c),
+      label: (key, rows) => of(rows[0]?.jobId).label(key, rows),
+      title: (key, rows) => of(rows[0]?.jobId).title(key, rows),
+    };
+  };
   // The cards, one per project or supplier.
   const cardEls =
     groupBy === "projects"
@@ -1742,7 +1830,7 @@ export function OpenPosClient({
             oldestLate={p.oldestLate}
             pos={p.pos}
             bySupplier={bySupplier}
-            byAssembly={assemblyHeadsFor(p.jobId, p.pos)}
+            byAssembly={splitByAssembly ? assemblyHeadsFor(p.jobId, p.pos) : undefined}
             readiness={jobReadinessFor(p.jobId, p.pos)}
             foldDefault={foldAll}
             supplierColumn={supplierColumn}
@@ -1756,7 +1844,10 @@ export function OpenPosClient({
             onOpenCard={() => setOpenCard({ kind: "projects", key: p.jobId })}
           />
         ))
-      : suppliers.map((s) => (
+      : suppliers.map((s) => {
+          // Split by project (or assembly): one row per job the PO charges, under its project.
+          const rows = splitByProject ? splitPerJob(s.pos) : s.pos;
+          return (
           <OpenPoCard
             key={s.name}
             title={s.name}
@@ -1767,7 +1858,10 @@ export function OpenPosClient({
             money={{ ...s.totals, ordered: s.ordered, received: s.received }}
             counts={s.counts}
             oldestLate={s.oldestLate}
-            pos={s.pos}
+            pos={rows}
+            byProject={splitByProject ? projectHeads : undefined}
+            byAssembly={splitByProject && splitByAssembly ? assemblyHeadsAcross(rows) : undefined}
+            foldDefault={foldAll}
             amountInHeader={sort === "amount"}
             listHeight={cardDims.list}
             dependence={supplierDependenceText(s.name, s.dependence)}
@@ -1778,7 +1872,8 @@ export function OpenPosClient({
             tracking={tracking}
             onOpenCard={() => setOpenCard({ kind: "suppliers", key: s.name })}
           />
-        ));
+          );
+        });
   const timeline = (
     <PoTimeline
       rows={timelineRows}
@@ -1972,13 +2067,43 @@ export function OpenPosClient({
                   {bySupplier ? "☑" : "☐"} Split by supplier
                 </button>
               )}
+              {/* Supplier cards (2026-12-03, by request): project, then assembly inside it (an
+                  assembly is one job's, so assembly alone still puts the project above it). */}
+              {groupBy === "suppliers" && shownView === "cards" && (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={byProject || byAssembly}
+                    onClick={() => {
+                      // Off takes Split by assembly with it: assemblies only sit inside a project here.
+                      if (byProject || byAssembly) {
+                        setByProject(false);
+                        setByAssembly(false);
+                      } else setByProject(true);
+                    }}
+                    title="Inside each supplier, list its POs under the project they charge, each headed by the job's readiness now → once this supplier's POs there arrive. A PO for several jobs is listed under each, with that job's share"
+                    className={`${TOOLBAR_BTN_COMPACT} ${byProject || byAssembly ? TOOLBAR_BTN_ACTIVE : TOOLBAR_BTN_NEUTRAL} justify-start`}
+                  >
+                    {byProject || byAssembly ? "☑" : "☐"} Split by project
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={byAssembly}
+                    onClick={() => setByAssembly((v) => !v)}
+                    title="Inside each project, list the supplier's POs under the assembly their parts are for, each headed by its readiness now → once the POs listed under it arrive. Turns Split by project on too: an assembly is one job's"
+                    className={`${TOOLBAR_BTN_COMPACT} ${byAssembly ? TOOLBAR_BTN_ACTIVE : TOOLBAR_BTN_NEUTRAL} justify-start`}
+                  >
+                    {byAssembly ? "☑" : "☐"} Split by assembly
+                  </button>
+                </>
+              )}
               {/* Every card's headings at once (2026-12-03, by request). Only while a split gives
                   the cards headings to fold. */}
-              {groupBy === "projects" && shownView === "cards" && (bySupplier || byAssembly) && (
+              {shownView === "cards" && (groupBy === "projects" ? bySupplier || byAssembly : byProject || byAssembly) && (
                 <div className="flex gap-1.5">
                   {(
                     [
-                      [true, "Collapse all", "Fold every card's headings, so each card lists its assemblies (or suppliers) with their figures and no PO rows. Cards that show up later start folded too"],
+                      [true, "Collapse all", "Fold every card's headings, so each card lists its assemblies, suppliers or projects with their figures and no PO rows. Cards that show up later start folded too"],
                       [false, "Expand all", "Open every heading on every card, both levels"],
                     ] as const
                   ).map(([collapsed, label, tip]) => (
