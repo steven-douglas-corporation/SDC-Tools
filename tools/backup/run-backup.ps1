@@ -16,7 +16,7 @@
 #>
 param(
   [int]$RetentionDays = 7,
-  [bool]$NotifyOnSuccess = $true,
+  [bool]$NotifyOnSuccess = $false,
   [string]$Root = 'D:\Backups',
   [switch]$TestTeams   # send one clearly-labelled test post to Teams, then exit (no backup is run)
 )

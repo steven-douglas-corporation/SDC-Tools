@@ -20,7 +20,7 @@ running as `SYSTEM`, 2-hour limit, catches up if the server was off.
    password hashes**) to `D:\Backups\postgres`.
 3. Checks each file: size, a "Dump completed" marker for MySQL, `pg_restore --list` for Postgres.
 4. Deletes files older than 7 days, **only after a fully clean run**.
-5. Posts to a Teams chat on success and on failure (`-NotifyOnSuccess $false` turns the success post off).
+5. Posts to a Teams chat on failure only. Add `-NotifyOnSuccess $true` to the task's command line for a daily "backup OK" post too.
    Posts name no databases, customers or data. The log is `D:\Backups\logs\backup_<date>.log`.
 
 It refuses to start with under 10 GB free on `D:` and will not run two copies at once. Exit code 1 means
