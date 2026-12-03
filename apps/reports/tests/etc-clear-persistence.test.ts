@@ -139,8 +139,9 @@ test("clearing a CARRY-FORWARD cell survives the reload", () => {
   assert.equal(newEtcSeedText(before), "100");
   const afterClear = cell({ hoursWorked: 0, priorEtc: 100, cleared: true });
   assert.equal(newEtcSeedText(afterClear), "");
-  // Not yellow: no hours were booked here, so nothing is being asked of anybody.
-  assert.equal(isNewEtcCellDecided(afterClear, ""), true);
+  // Yellow (2026-12-03, by request): any emptied New ETC cell asks for a value,
+  // whether or not hours were booked to it.
+  assert.equal(isNewEtcCellDecided(afterClear, ""), false);
 });
 
 test("clearing a plain typed draft survives the reload", () => {
