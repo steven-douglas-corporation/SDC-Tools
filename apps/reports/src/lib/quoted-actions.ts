@@ -12,6 +12,7 @@ import { assertProjectsEditable } from "@/lib/projects-edit-mode";
 import { CELL_SPECS, parseCell } from "@/lib/cell-rules";
 import { allInCents } from "@/lib/change-quotes";
 import { auth } from "@/lib/auth";
+import { syncJobPricingToScheduler } from "@/lib/scheduler-pricing-sync";
 import { hasPermission, type AppRole } from "@/lib/permissions";
 
 const HOURS_PREFIX = "quoted__";
@@ -567,6 +568,10 @@ async function saveJobFields(formData: FormData): Promise<{ written: number; con
 
   await prisma.$transaction(updates.map((u) => prisma.job.update({ where: { id: u.id }, data: u.data })));
 
+  // Mirror the 4 contract figures to the Scheduler whenever one of them moved here
+  // (Total always rides along with Sales Price, see above) — see scheduler-pricing-sync.ts.
+  const pricingChangedIds = updates.filter((u) => ["salesPrice", "totalPrice", "netTerms"].some((f) => f in u.data)).map((u) => u.id);
+
   await logAudit({
     action: "quoted.saveJobFields",
     entityType: "Job",
@@ -575,6 +580,9 @@ async function saveJobFields(formData: FormData): Promise<{ written: number; con
       (conflicts.length > 0 ? ` — REFUSED ${conflicts.length} stale write(s) already changed by another user` : ""),
     metadata: { changed: changedFieldSummaries, conflicts },
   });
+
+  // After the audit row, and not awaited — see scheduler-pricing-sync.ts.
+  if (pricingChangedIds.length > 0) void syncJobPricingToScheduler(pricingChangedIds);
 
   // Announce every field that actually moved (§33.1). One event per CELL, not per
   // job: the banner names a column, and a receiving browser updates one input.
@@ -821,6 +829,10 @@ async function saveNewRows(formData: FormData): Promise<number> {
     summary: `Added ${created.length} new project${created.length === 1 ? "" : "s"} from the Projects tab`,
     metadata: { jobIds: created.map((j) => j.jobId) },
   });
+
+  // A new row can set Sales Price / Net Terms at creation (see NewRow above) — mirror
+  // them to the Scheduler the same as an edit on an existing job would.
+  void syncJobPricingToScheduler(created.map((j) => j.id));
 
   return created.length;
 }

@@ -4,6 +4,18 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.50',
+    date: '2026-12-04',
+    notes: [
+      'Invoicing amounts now follow the live Sales Price from Reports.',
+      '',
+      'INVOICING:',
+      '   ▸ Milestone dollar amounts are now worked out from the Sales Price that Reports keeps up to date. Change quotes are not added in; they stay their own milestone rows.',
+      '   ▸ The old imported contract value is no longer used. A job Reports has not sent a price for yet shows percent only until it does.',
+      '   ▸ Prices are still hidden from anyone who is not allowed to see them.',
+    ],
+  },
+  {
     version: '13.49',
     date: '2026-12-04',
     notes: [

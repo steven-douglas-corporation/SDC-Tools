@@ -486,6 +486,25 @@ async function init() {
   await pool.query(`ALTER TABLE projects ADD COLUMN customer_manually_edited TINYINT(1) DEFAULT 0`).catch(() => {});
   await pool.query(`ALTER TABLE projects ADD COLUMN customer_synced_at DATETIME`).catch(() => {});
 
+  // Contract pricing mirrored from the ETC Planner's Projects grid (2026-12-04):
+  // sales price, change quote, total (sales + change quote) and net terms (days),
+  // keyed by job_number === ETC Planner's Job.jobId. Separate from contract_value
+  // above on purpose — contract_value is a one-time hand import that explicitly
+  // excludes change quotes (see scripts/import-sales-prices.js), and pricing_total
+  // here does not share that meaning.
+  //
+  // The ETC Planner is the only writer (routes/integration.js's
+  // /api/integration/project-pricing, called from its own save actions). This app
+  // must never edit these 4 fields itself — same read-only-from-here contract as
+  // the Scheduler team roster is, in reverse. pricing_synced_at is the last time
+  // the Planner pushed, so a stale/never-synced row is visible rather than assumed
+  // current.
+  await pool.query(`ALTER TABLE projects ADD COLUMN pricing_sales_price DECIMAL(14,2)`).catch(() => {});
+  await pool.query(`ALTER TABLE projects ADD COLUMN pricing_change_quotes DECIMAL(14,2)`).catch(() => {});
+  await pool.query(`ALTER TABLE projects ADD COLUMN pricing_total DECIMAL(14,2)`).catch(() => {});
+  await pool.query(`ALTER TABLE projects ADD COLUMN pricing_net_terms INT`).catch(() => {});
+  await pool.query(`ALTER TABLE projects ADD COLUMN pricing_synced_at DATETIME`).catch(() => {});
+
   // ─── Customer portal login accounts ───────────────────────────────────────
   // One login per customer (not per project — a customer with 5 projects
   // signs in once and sees all 5). customer_name is the join key against

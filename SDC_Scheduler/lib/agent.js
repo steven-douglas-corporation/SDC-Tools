@@ -94,8 +94,8 @@ function assertReadOnly(sql) {
 // is refused too, since it would pull them in without naming them.
 // Service history lines quote PO / quote dollars as text, so any row with a
 // "detail" string is masked the same way the Service Log masks it.
-const MONEY_IDENT = /\b(contract_value|po_amount|quote_amount|amount|project_financials|service_quotes)\b/i;
-const MONEY_COLUMNS = ['contract_value', 'po_amount', 'quote_amount', 'amount'];
+const MONEY_IDENT = /\b(contract_value|pricing_sales_price|pricing_change_quotes|pricing_total|po_amount|quote_amount|amount|project_financials|service_quotes)\b/i;
+const MONEY_COLUMNS = ['contract_value', 'pricing_sales_price', 'pricing_change_quotes', 'pricing_total', 'po_amount', 'quote_amount', 'amount'];
 function assertNoMoney(sql) {
   // No comments. A quote inside a comment is not a string to MySQL, so the
   // literal-stripping below would swallow real SQL between two of them and let
