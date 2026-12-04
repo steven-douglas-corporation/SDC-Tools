@@ -199,3 +199,35 @@ test("a diff that could not be read is said so, and nothing is asked", async () 
   );
   assert.equal(asked, false);
 });
+
+test("a card is judged against every pull request merged for it, or not at all", async () => {
+  const card: CardToCheck = { key: "X-1", title: "Two things", description: null, checklist: [] };
+  const pr: PullRequestToCheck = {
+    number: 361,
+    title: "The second thing",
+    body: "",
+    diff: "diff of 361",
+    merged: true,
+    earlier: [{ number: 355, title: "The first thing", body: "Its text", diff: "diff of 355" }],
+  };
+  const text = promptFor(card, pr);
+  assert.ok(text.indexOf("<earlier_pull_request>") < text.indexOf("<pull_request>"), "earlier ones come first");
+  assert.ok(text.includes("Number: 355") && text.includes("diff of 355") && text.includes("diff of 361"));
+  assert.ok(!promptFor(card, { ...pr, earlier: [] }).includes("earlier_pull_request"));
+
+  let asked = 0;
+  const ask: Ask = async () => {
+    asked++;
+    return null;
+  };
+  // Each fits by itself; together they do not. No verdict on part of the work.
+  const half = "x".repeat(Math.floor(MAX_DIFF_CHARS / 2) + 1);
+  const big = await checkCardAgainstPr(
+    card,
+    { ...pr, diff: half, earlier: [{ number: 355, title: "t", body: "", diff: half }] },
+    ask,
+  );
+  assert.equal(big.verdict, "cant_tell");
+  assert.match(big.summary, /the 2 pull requests merged for this card are together too large/);
+  assert.equal(asked, 0);
+});

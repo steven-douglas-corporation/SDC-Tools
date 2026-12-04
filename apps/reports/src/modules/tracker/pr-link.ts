@@ -224,10 +224,20 @@ export interface MergedPlan {
  * The plan for one card after a merge. `category` is the card's status category now.
  * A card that is already done or cancelled is left alone and not commented on again.
  */
-export function mergedPlan(prNumber: number, result: PrCheckResult, category: string): MergedPlan {
+export function mergedPlan(
+  prNumber: number,
+  result: PrCheckResult,
+  category: string,
+  /** The other pull requests merged for the card earlier, which it was judged together with. */
+  earlier: number[] = [],
+): MergedPlan {
   if (category === "done" || category === "cancelled") return { close: false, comment: null };
   const missing = result.requirements.filter((r) => r.met !== "yes");
-  const head = `Pull request ${prNumber} was merged and checked against this card.`;
+  const head = earlier.length
+    ? `Pull request ${prNumber} was merged. This card was checked against it together with the ${
+        earlier.length === 1 ? "pull request" : "pull requests"
+      } merged for it earlier (${earlier.join(", ")}).`
+    : `Pull request ${prNumber} was merged and checked against this card.`;
   if (result.verdict === "satisfied") {
     return { close: true, comment: `${head} Every requirement is met, so the card was closed. ${result.summary}` };
   }

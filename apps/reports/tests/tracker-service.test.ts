@@ -39,6 +39,7 @@ import {
   doneStatusOf,
   linkPullRequest,
   linksOfPullRequest,
+  mergedPullRequestsOfCard,
   listLinkableCards,
   listProjectsForNewCards,
   personIdByEmail,
@@ -2638,6 +2639,8 @@ test("pull request links: a card is linked once, brought up to date, and gives t
   await setPullRequestTopics(db, boss, [{ pullRequest: 900, topicId: null }]);
   assert.equal((await pullRequestTopics(db)).get(900), "Scheduler");
 
+  assert.deepEqual(await mergedPullRequestsOfCard(db, REPO, card.id), [900]);
+  assert.deepEqual(await mergedPullRequestsOfCard(db, REPO, other.id), [], "still open on that card");
   const done = await doneStatusOf(db, card.id);
   assert.equal(done, await statusId(p.id, "Done"));
   assert.equal(await personIdByEmail(db, "ANA@example.test"), ana.personId);
