@@ -1,0 +1,380 @@
+// Keeps pull requests and tracker cards together.
+//
+//   An OPEN pull request that names no card ("Tracker: KEY-1") is matched to an open card, or,
+//   when none asks for the work and the change is small, given a new card. The card's key is
+//   then written on the pull request.
+//
+//   A MERGED pull request is checked against each of its cards (Claude reads the card and the
+//   diff). A card whose every requirement is met is closed; any other is left open with a
+//   comment saying what is missing. The link is what gives the pull request its topic.
+//
+// A DRY RUN unless --write is given: it reads the tracker and GitHub, prints what it would do,
+// and changes nothing.
+//
+//   npx tsx -r ./scripts/shim-server-only.cjs scripts/tracker/link-pull-requests.ts [--recent 15] [--pr 364] [--write --as you@sdcautomation.com]
+//
+//   --recent  how many of the latest pull requests to look at (default 15)
+//   --pr      one pull request number; repeat for several. Replaces --recent.
+//   --write   act on what it finds: link, create cards, and comment. Needs --as. No card is moved.
+//   --close   with --write, also close a card whose every requirement is met. Left off until the
+//             verdicts have been read for a while and are trusted (cards TRACK-23, then TRACK-24).
+//   --as      the email of the tracker person the changes are made as. Must already exist.
+//
+// Needs the GitHub CLI (gh) signed in, and in .env: TRACKER_DATABASE_URL and TRACKER_AI_API_KEY.
+// To use another folder's .env, set DOTENV_CONFIG_PATH to its path.
+import "dotenv/config";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { closeTrackerPools, trackerDb } from "../../src/modules/tracker/db";
+import { TrackerError, type Actor } from "../../src/modules/tracker/service/database";
+import { getTaskDetail } from "../../src/modules/tracker/service/task-detail";
+import { addComment, changeStatus, createTask } from "../../src/modules/tracker/service/tasks";
+import {
+  doneStatusOf,
+  linkPullRequest,
+  linksOfPullRequest,
+  listLinkableCards,
+  listProjectsForNewCards,
+  personIdByEmail,
+  type PullRequestRef,
+} from "../../src/modules/tracker/service/pull-request-links";
+import { APP_REPOSITORY } from "../../src/modules/tracker/service/topics";
+import { cardKeysIn, checkCardAgainstPr } from "../../src/modules/tracker/pr-check";
+import { matchCard, mergedPlan, prLinkConfigured, trackerLine } from "../../src/modules/tracker/pr-link";
+
+const REPO = APP_REPOSITORY;
+// Reading only, so no tracker person is needed: this stands in for one who may see every project.
+const READER: Actor = { personId: 0, admin: true };
+/** Marks a comment this job wrote on a pull request, so it never says the same thing twice. */
+const MARK = "<!-- sdc-tracker-link -->";
+
+function args(name: string): string[] {
+  const out: string[] = [];
+  process.argv.forEach((a, i) => {
+    if (a === `--${name}` && process.argv[i + 1]) out.push(process.argv[i + 1]!);
+  });
+  return out;
+}
+
+function gh(...argv: string[]): string {
+  return execFileSync("gh", argv, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+}
+
+function git(...argv: string[]): string {
+  return execFileSync("git", argv, {
+    encoding: "utf8",
+    maxBuffer: 512 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+const firstLine = (e: unknown) =>
+  (e instanceof Error ? e.message : String(e)).split(/\r?\n/).find((l) => l.trim()) ?? "";
+
+interface GitHubPr {
+  number: number;
+  title: string;
+  body: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  mergedAt: string | null;
+  mergeCommit: { oid: string } | null;
+  author: { login: string; is_bot: boolean } | null;
+  additions: number;
+  deletions: number;
+  url: string;
+  labels: { name: string }[];
+  files: { path: string }[];
+  comments: { body: string }[];
+}
+
+const FIELDS = "number,title,body,state,mergedAt,mergeCommit,author,additions,deletions,url,labels,files,comments";
+
+function readPr(number: number): GitHubPr {
+  const pr = JSON.parse(gh("pr", "view", String(number), "--repo", REPO, "--json", FIELDS)) as GitHubPr;
+  return { ...pr, body: pr.body ?? "" };
+}
+
+function recentNumbers(count: number): number[] {
+  const rows = JSON.parse(
+    gh("pr", "list", "--repo", REPO, "--state", "all", "--limit", String(count), "--json", "number"),
+  ) as { number: number }[];
+  return rows.map((r) => r.number);
+}
+
+/** What a merged pull request changed: its merge commit against master as it was just before. */
+function mergedDiff(commit: string): string {
+  try {
+    git("cat-file", "-e", `${commit}^{commit}`);
+  } catch {
+    git("fetch", "--quiet", "origin");
+  }
+  return git("diff", `${commit}^1`, commit);
+}
+
+/** Text passed to gh through a file, never the command line, so nothing in it can be read as a flag. */
+function withTextFile<T>(text: string, work: (path: string) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), "sdc-link-"));
+  const file = join(dir, "text.md");
+  try {
+    writeFileSync(file, text, "utf8");
+    return work(file);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function refOf(pr: GitHubPr): PullRequestRef {
+  return {
+    repo: REPO,
+    number: pr.number,
+    url: pr.url,
+    title: pr.title,
+    author: pr.author?.login ?? null,
+    state: pr.state === "MERGED" ? "merged" : pr.state === "OPEN" ? "open" : "closed",
+    mergedAt: pr.mergedAt,
+  };
+}
+
+const splitKey = (key: string): [string, number] => [
+  key.slice(0, key.lastIndexOf("-")),
+  Number(key.slice(key.lastIndexOf("-") + 1)),
+];
+
+async function main() {
+  const write = process.argv.includes("--write");
+  const close = process.argv.includes("--close");
+  const numbers = args("pr").length ? args("pr").map(Number) : recentNumbers(Number(args("recent")[0] ?? 15));
+  if (numbers.some((n) => !Number.isInteger(n) || n < 1)) throw new Error("A pull request is given by its number.");
+
+  let actor = READER;
+  if (write) {
+    const email = args("as")[0];
+    if (!email) throw new Error("--write needs --as <email>: the tracker person the changes are made as.");
+    const personId = await personIdByEmail(trackerDb, email);
+    if (personId == null) throw new Error(`${email} is not a person in the tracker. Nothing was changed.`);
+    actor = { personId, admin: true };
+  }
+  if (!prLinkConfigured()) console.error("TRACKER_AI_API_KEY is not set, so nothing can be matched or checked.");
+  const say = (line: string) => console.log(line);
+  const would = write ? "" : "would ";
+  let changes = 0;
+
+  for (const number of numbers) {
+    let pr: GitHubPr;
+    try {
+      pr = readPr(number);
+    } catch (e) {
+      // One pull request that cannot be read does not stop the others.
+      console.error(`PR ${number} could not be read from GitHub: ${firstLine(e)}`);
+      continue;
+    }
+    say(`\nPR ${pr.number} (${pr.state.toLowerCase()}) ${pr.title}`);
+    if (pr.state === "CLOSED") {
+      say("  closed without merging: nothing to do.");
+      continue;
+    }
+    // The same two exemptions as the "Links a tracker card" check.
+    if (pr.author?.is_bot || pr.author?.login.endsWith("[bot]")) {
+      say("  opened by automation: no card is needed.");
+      continue;
+    }
+    if (pr.labels.some((l) => l.name.toLowerCase() === "no-tracker")) {
+      say("  carries the no-tracker label: no card is needed.");
+      continue;
+    }
+
+    const linked = await linksOfPullRequest(trackerDb, REPO, pr.number);
+    const merged = pr.state === "MERGED";
+    if (merged && linked.length > 0 && linked.every((l) => l.state === "merged" && l.lastSyncedAt)) {
+      say(`  already dealt with (${linked.map((l) => l.cardKey).join(", ")}).`);
+      continue;
+    }
+    const named = cardKeysIn(`${pr.title}\n${pr.body}`);
+    const keys = [...new Set([...named, ...linked.map((l) => l.cardKey)])];
+
+    // ── No card: find one, or make one ──────────────────────────────────────
+    if (keys.length === 0) {
+      const cards = await listLinkableCards(trackerDb);
+      const projects = await listProjectsForNewCards(trackerDb);
+      const match = await matchCard(
+        {
+          number: pr.number,
+          title: pr.title,
+          body: pr.body,
+          author: pr.author?.login ?? null,
+          lines: pr.additions + pr.deletions,
+          files: pr.files.map((f) => f.path),
+        },
+        cards,
+        projects,
+      );
+      const alreadyTold = pr.comments.some((c) => c.body.includes(MARK));
+      if (match.kind === "ask") {
+        say(`  names no card, and none was chosen: ${match.why}`);
+        if (alreadyTold) {
+          say("  the pull request has already been told.");
+        } else {
+          say(`  ${would}comment on the pull request asking for a card.`);
+          if (write) {
+            withTextFile(
+              `${MARK}\nThis pull request names no tracker card, and one could not be chosen for it automatically. ${match.why}\n\nAdd \`Tracker: KEY-1\` to the description, or the \`no-tracker\` label if it needs none.`,
+              (file) => gh("pr", "comment", String(pr.number), "--repo", REPO, "--body-file", file),
+            );
+            changes++;
+          }
+        }
+        continue;
+      }
+
+      let key: string;
+      if (match.kind === "existing") {
+        key = match.cardKey;
+        say(`  names no card. It matches ${key}: ${match.why}`);
+      } else {
+        say(`  names no card and no open card asks for it. ${would}create a card in ${match.projectKey}:`);
+        say(`    "${match.title}"`);
+        say(`    ${match.why}`);
+        if (!write) {
+          say("  (dry run: with no card made, the rest of this pull request is not worked through.)");
+          continue;
+        }
+        const project = projects.find((p) => p.key === match.projectKey)!;
+        const made = await createTask(trackerDb, actor, {
+          projectId: project.id,
+          title: match.title,
+          description: `${match.description}\n\nCreated from pull request ${pr.number}, which named no card: ${pr.url}`,
+          kind: "task",
+        });
+        key = made.key;
+        changes++;
+        say(`  created ${key}.`);
+      }
+      say(`  ${would}link ${key} and write "${trackerLine(key)}" on the pull request.`);
+      if (write) {
+        const [projectKey, taskNumber] = splitKey(key);
+        const card = await getTaskDetail(trackerDb, actor, projectKey, taskNumber);
+        await linkPullRequest(trackerDb, actor, card.id, refOf(pr), { source: "auto" });
+        withTextFile(`${pr.body.trimEnd()}\n\n${trackerLine(key)}\n`, (file) =>
+          gh("pr", "edit", String(pr.number), "--repo", REPO, "--body-file", file),
+        );
+        if (!alreadyTold) {
+          withTextFile(
+            `${MARK}\nLinked to tracker card **${key}**${match.kind === "new" ? ", which was created for this pull request" : ""}. ${match.why}\n\nIf that is the wrong card, change the \`Tracker:\` line in the description.`,
+            (file) => gh("pr", "comment", String(pr.number), "--repo", REPO, "--body-file", file),
+          );
+        }
+        changes++;
+      }
+      keys.push(key);
+    }
+
+    // ── Each card: link it, and once merged, check it and close it if it is done ─────────
+    let diff = "";
+    let diffProblem: string | undefined;
+    if (merged) {
+      try {
+        const commit = pr.mergeCommit?.oid;
+        diff =
+          commit && /^[0-9a-f]{40}$/.test(commit)
+            ? mergedDiff(commit)
+            : gh("pr", "diff", String(pr.number), "--repo", REPO);
+      } catch (e) {
+        diffProblem = firstLine(e);
+      }
+    }
+    for (const key of keys) {
+      const [projectKey, taskNumber] = splitKey(key);
+      let card;
+      try {
+        card = await getTaskDetail(trackerDb, READER, projectKey, taskNumber);
+      } catch (e) {
+        if (!(e instanceof TrackerError)) throw e;
+        say(`  ${key} is not a card in the tracker.`);
+        continue;
+      }
+      const source = named.includes(key) ? "manual" : "auto";
+      if (!merged) {
+        if (!linked.some((l) => l.cardKey === key)) {
+          say(`  ${would}record the link to ${key} (${card.statusName}).`);
+          if (write) {
+            await linkPullRequest(trackerDb, actor, card.id, refOf(pr), { source });
+            changes++;
+          }
+        } else say(`  linked to ${key} (${card.statusName}). Nothing to do until it is merged.`);
+        continue;
+      }
+
+      const result = await checkCardAgainstPr(
+        {
+          key,
+          title: card.title,
+          description: card.description,
+          checklist: card.checklist.map((item) => ({ body: item.body, done: item.done })),
+        },
+        { number: pr.number, title: pr.title, body: pr.body, diff, diffProblem, merged: true },
+      );
+      const verdict = mergedPlan(pr.number, result, card.statusCategory);
+      // Comment-only unless closing is switched on: the verdict is still written on the card.
+      const plan =
+        verdict.close && !close
+          ? {
+              close: false,
+              comment: `Pull request ${pr.number} was merged and checked against this card. Every requirement is met. The card was not closed, because closing automatically is not switched on yet. ${result.summary}`,
+            }
+          : verdict;
+      say(`  ${key} (${card.statusName}): ${result.verdict.toUpperCase()}. ${result.summary}`);
+      for (const r of result.requirements)
+        say(`      ${r.met === "yes" ? "met    " : r.met === "no" ? "NOT MET" : "unclear"}  ${r.requirement}`);
+      say(
+        plan.close
+          ? `  ${would}close ${key} and say why on the card.`
+          : plan.comment
+            ? `  ${would}leave ${key} open and comment on it.`
+            : `  ${key} is already closed: nothing to do.`,
+      );
+      if (!write) continue;
+
+      // A check that could not be made (no key, no answer) is not recorded as done, so the
+      // next run tries again instead of leaving the card unchecked for good.
+      const checked = !(
+        result.verdict === "cant_tell" &&
+        result.requirements.length === 0 &&
+        /^Not checked/.test(result.summary)
+      );
+      let comment = plan.comment;
+      if (plan.close) {
+        const done = await doneStatusOf(trackerDb, card.id);
+        const moved =
+          done == null
+            ? { moved: false, openUnder: [] }
+            : await changeStatus(trackerDb, actor, card.id, done, {
+                note: `Pull request ${pr.number} merged and met every requirement`,
+              });
+        if (!moved.moved) {
+          comment = `${comment}\n\nIt was NOT closed automatically: ${
+            done == null
+              ? "this project has no done status."
+              : `${moved.openUnder.length} card(s) under it are still open.`
+          }`;
+        }
+      }
+      if (comment && checked) await addComment(trackerDb, actor, card.id, comment);
+      await linkPullRequest(trackerDb, actor, card.id, refOf(pr), { source, synced: checked });
+      changes++;
+    }
+  }
+  say(
+    write
+      ? `\nDone: ${changes} change${changes === 1 ? "" : "s"} made.`
+      : "\nDry run: nothing was changed. Run again with --write --as <your email> to act on it.",
+  );
+}
+
+main()
+  .catch((e) => {
+    console.error(e instanceof Error ? e.message : e);
+    process.exitCode = 1;
+  })
+  .finally(() => closeTrackerPools());
