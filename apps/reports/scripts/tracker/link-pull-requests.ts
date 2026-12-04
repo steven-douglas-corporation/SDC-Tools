@@ -21,6 +21,8 @@
 //             verdicts have been read for a while and are trusted (cards TRACK-23, then TRACK-24).
 //   --as      the email of the tracker person the changes are made as. Must already exist.
 //             Left out, TRACKER_LINK_AS from .env is used.
+//   --topics-only  skip the cards and only give a topic to pull requests that have none.
+//             With --recent 500 this is the back-fill of older pull requests.
 //   --signin-test  sign in to GitHub, read the repository, and stop. Changes nothing.
 //   --checkin tell the alert service (sdc-notify) how the run went, so a run that fails or
 //             never happens is noticed. For the scheduled run; see run-link-job.ps1.
@@ -51,10 +53,16 @@ import {
   personIdByEmail,
   type PullRequestRef,
 } from "../../src/modules/tracker/service/pull-request-links";
-import { APP_REPOSITORY } from "../../src/modules/tracker/service/topics";
+import {
+  APP_REPOSITORY,
+  listTopics,
+  pullRequestTopics,
+  setPullRequestTopics,
+} from "../../src/modules/tracker/service/topics";
 import { cardKeysIn, checkCardAgainstPr } from "../../src/modules/tracker/pr-check";
 import { appSettings, installationToken } from "../../src/modules/tracker/github-app";
 import {
+  chooseTopic,
   chosenByJob,
   madeFor,
   matchCard,
@@ -265,11 +273,15 @@ async function main() {
    * pull request for the same card would get the same answer and write the same comment again.
    */
   const checkedThisRun = new Map<string, { through: number; checked: boolean }>();
+  /** The pull requests read in this run, so the topic step does not read them from GitHub again. */
+  const read = new Map<number, GitHubPr>();
+  const topicsOnly = process.argv.includes("--topics-only");
 
-  for (const number of numbers) {
+  for (const number of topicsOnly ? [] : numbers) {
     let pr: GitHubPr;
     try {
       pr = readPr(number);
+      read.set(number, pr);
     } catch (e) {
       // One pull request that cannot be read does not stop the others.
       console.error(`PR ${number} could not be read from GitHub: ${firstLine(e)}`);
@@ -530,6 +542,52 @@ async function main() {
       if (comment && checked) await addComment(trackerDb, actor, card.id, comment);
       await linkPullRequest(trackerDb, actor, card.id, refOf(pr), { source, synced: checked });
       changes++;
+    }
+  }
+
+  // ── A topic for every pull request that takes none from a card ──────────────────────────
+  // After the cards, because a card's project is where a topic should come from when it can:
+  // what is left has no card (the no-tracker label, automation) or a card in a project with
+  // no topic. Asked once: a pull request given a topic has one from then on.
+  const topicOf = await pullRequestTopics(trackerDb, REPO);
+  const without = numbers.filter((n) => !topicOf.has(n));
+  if (without.length > 0) {
+    const projects = await listProjectsForNewCards(trackerDb);
+    const offered = (await listTopics(trackerDb)).map((t) => ({
+      id: t.id,
+      name: t.name,
+      projects: projects.filter((p) => p.topicName === t.name).map((p) => p.name),
+    }));
+    say(`\nTopics: ${without.length} pull request${without.length === 1 ? " has" : "s have"} none.`);
+    for (const number of without) {
+      let pr = read.get(number);
+      try {
+        pr ??= readPr(number);
+      } catch (e) {
+        console.error(`PR ${number} could not be read from GitHub: ${firstLine(e)}`);
+        continue;
+      }
+      if (pr.state === "CLOSED") continue;
+      const choice = await chooseTopic(
+        {
+          number: pr.number,
+          title: pr.title,
+          body: pr.body,
+          author: pr.author?.login ?? null,
+          lines: pr.additions + pr.deletions,
+          files: pr.files.map((f) => f.path),
+        },
+        offered,
+      );
+      if (!choice) {
+        say(`  PR ${number}: no topic could be chosen this time. It will be tried again.`);
+        continue;
+      }
+      say(`  PR ${number} ${pr.title.slice(0, 70)}: ${would}give it "${choice.name}". ${choice.why}`);
+      if (write) {
+        await setPullRequestTopics(trackerDb, actor, [{ pullRequest: number, topicId: choice.topicId }]);
+        changes++;
+      }
     }
   }
   say(
