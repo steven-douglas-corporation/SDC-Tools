@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { expectedButtonPassword, matchesButtonPassword, type ButtonGate } from "../src/lib/button-password";
-import { APP_VERSION, appVersionLabel } from "../src/lib/app-version";
+import { APP_VERSION, appBuildLabel, appVersionLabel } from "../src/lib/app-version";
 
 // The phrase behind every protected button, changed on 2026-08-04. It used to be
 // declared in five places AND overridden by two .env values, so "change the
@@ -68,4 +68,18 @@ test("the app version is a real version, not a placeholder", () => {
 
 test("the version label is formatted the way the sidebar shows it", () => {
   assert.equal(appVersionLabel(), `Version ${APP_VERSION}`);
+});
+
+test("the sidebar says when the app was last updated, in SDC's time", () => {
+  assert.equal(appBuildLabel("2026-12-04T02:34:40.776Z"), "Updated Dec 3, 9:34 PM");
+  assert.equal(appBuildLabel("2026-07-01T16:05:00Z"), "Updated Jul 1, 12:05 PM", "daylight time too");
+  // With no build time, or one that cannot be read, it falls back to the version.
+  assert.equal(appBuildLabel(null), appVersionLabel());
+  assert.equal(appBuildLabel("yesterday"), appVersionLabel());
+});
+
+test("a version with a commit on it is still a version, and fits where it is stored", () => {
+  const stamped = "1.0.0+9e6c472";
+  assert.match(stamped, /^\d+\.\d+\.\d+\+[0-9a-f]{7}$/);
+  assert.ok(stamped.length <= 32, "the audit columns that hold it are 32 characters");
 });

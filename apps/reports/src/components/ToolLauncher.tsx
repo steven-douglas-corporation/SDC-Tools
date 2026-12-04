@@ -28,9 +28,15 @@ export function ToolLauncher({
   collapsed,
   railItemClass,
   adminHref,
+  home,
   scheduler,
 }: {
   tools: Tool[];
+  /**
+   * Whether the home page has anything to choose between. False for someone with one tool and
+   * no Admin: home only sends them straight back to that tool, so a link to it would do nothing.
+   */
+  home: boolean;
   /** The area the page on screen belongs to; null on the tools page. */
   current: AreaId | null;
   collapsed: boolean;
@@ -44,7 +50,7 @@ export function ToolLauncher({
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const panelId = useId();
-  const label = tools.find((t) => t.id === current)?.label ?? (current === "admin" ? "Admin" : "All tools");
+  const label = tools.find((t) => t.id === current)?.label ?? (current === "admin" ? "Admin" : "All applications");
 
   useEffect(() => {
     if (!open) return;
@@ -108,15 +114,19 @@ export function ToolLauncher({
             collapsed ? "left-full top-0 ml-2 w-60" : "inset-x-[14px] top-full -mt-[6px]"
           }`}
         >
-          {/* With a single tool the tools page only sends the person back to it. */}
-          {tools.length > 1 && (
+          {/* The way back to the page that lists everything. It used to show only with two or
+              more tools, which left someone with Reports and Admin no way home from this list. */}
+          {home && (
             <Link
               href="/"
               onClick={() => setOpen(false)}
               aria-current={current === null ? "page" : undefined}
               className={`${ROW} ${current === null ? "bg-[#0E3157] text-[#F3F6FA]" : ""}`}
             >
-              All tools
+              <span className="min-w-0">
+                <span className="block truncate font-semibold">All applications</span>
+                <span className="block truncate text-note text-[#7E93AC]">Home: everything you can open</span>
+              </span>
             </Link>
           )}
           {tools.map((t) => (

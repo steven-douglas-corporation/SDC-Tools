@@ -14,7 +14,7 @@ import { decideCrossAppNav, insideShell, reportCrossAppNavError } from "@/lib/sh
 import { useToast } from "@/components/ui/Toast";
 import { ToolLauncher } from "@/components/ToolLauncher";
 import { SettingsMenu } from "@/components/SettingsMenu";
-import { toolForPath, toolsFor, type AreaId } from "@/lib/tools";
+import { homeHasChoices, toolForPath, toolsFor, type AreaId } from "@/lib/tools";
 import {
   applyNavOrder,
   moveItem,
@@ -24,7 +24,7 @@ import {
   clearNavOrder,
   NO_NAV_ORDER,
 } from "@/lib/nav-order";
-import { appVersionLabel } from "@/lib/app-version";
+import { appBuildLabel, appVersionLabel } from "@/lib/app-version";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { isEtcDirty } from "@/lib/etc-dirty-tracker";
 import { AppZoom } from "@/components/AppZoom";
@@ -229,7 +229,10 @@ const REPORT_GROUPS: Omit<NavGroup, "tool">[] = [
         icon: (
           <Icon>
             <circle cx="8" cy="8" r="6.25" />
-            <path d="M8 4.5 V11.5 M5.75 6.25 C5.75 5.25 6.75 4.75 8 4.75 C9.25 4.75 10.25 5.4 10.25 6.35 C10.25 8.1 5.75 7.5 5.75 9.4 C5.75 10.4 6.75 11.05 8 11.05 C9.25 11.05 10.25 10.5 10.25 9.5" strokeLinecap="round" />
+            <path
+              d="M8 4.5 V11.5 M5.75 6.25 C5.75 5.25 6.75 4.75 8 4.75 C9.25 4.75 10.25 5.4 10.25 6.35 C10.25 8.1 5.75 7.5 5.75 9.4 C5.75 10.4 6.75 11.05 8 11.05 C9.25 11.05 10.25 10.5 10.25 9.5"
+              strokeLinecap="round"
+            />
           </Icon>
         ),
       },
@@ -453,7 +456,7 @@ export default function Sidebar({
   // pathname; in the workspace it is whichever tab is active, because the pathname
   // there is always "/w".
   const sidebarPath = splitNav.workspace
-    ? tabById(splitNav.workspace, splitNav.workspace.active)?.path ?? pathname
+    ? (tabById(splitNav.workspace, splitNav.workspace.active)?.path ?? pathname)
     : pathname;
   // ONE menu for both entry points — the visible ⋮ button and right-click. See
   // components/NavItemMenu.tsx for why right-click alone was not enough.
@@ -506,6 +509,9 @@ export default function Sidebar({
   const onHome = sidebarPath === "/";
   // Where the launcher's Admin entry leads: the first Admin page this person may open.
   const adminHref = ADMIN_GROUP.items.find((i) => visibleHrefs.includes(i.gate ?? i.href))?.href;
+  // Whether home has a choice to offer, by the rule the home page itself uses (app/(app)/page.tsx
+  // sends someone with one tool and no Admin tile straight to that tool).
+  const hasHome = homeHasChoices(visibleHrefs);
 
   // The SAME list, shared with the workspace's tab bar so its "+" and Split View
   // pickers offer exactly the pages this sidebar shows — a route offered there and
@@ -577,7 +583,10 @@ export default function Sidebar({
   // This is the sidebar's equivalent of that warning; every nav item runs it
   // before navigating.
   function handleNavClick(e: React.MouseEvent) {
-    if (isEtcDirty() && !window.confirm("You have unsaved New ETC changes that haven't been saved. Leave this page anyway?")) {
+    if (
+      isEtcDirty() &&
+      !window.confirm("You have unsaved New ETC changes that haven't been saved. Leave this page anyway?")
+    ) {
       e.preventDefault();
     }
   }
@@ -596,7 +605,8 @@ export default function Sidebar({
     setCanGoBack(window.history.length > 1);
   }, [pathname]);
   function handleBack() {
-    if (isEtcDirty() && !window.confirm("You have unsaved New ETC changes that haven't been saved. Go back anyway?")) return;
+    if (isEtcDirty() && !window.confirm("You have unsaved New ETC changes that haven't been saved. Go back anyway?"))
+      return;
     router.back();
   }
   // Both snapshots come from the cookies; both server snapshots come from what the
@@ -734,26 +744,28 @@ export default function Sidebar({
       {/* The header row: the way home, and the control that collapses the sidebar.
           Expanded they share a row; in the rail the toggle sits directly under the logo. */}
       <div className={collapsed ? `flex flex-col ${RAIL_PAD}` : "flex items-center pr-[12px]"}>
-      {/* The logo and the name are the way home: the tools page, which sends someone with a
+        {/* The logo and the name are the way home: the tools page, which sends someone with a
           single tool straight to it. */}
-      <Link
-        href="/"
-        title="All tools"
-        className={`flex min-w-0 items-center gap-[11px] pt-5 ${
-          collapsed ? "justify-center px-0 pb-2" : "flex-1 px-[18px] pb-[18px]"
-        }`}
-      >
-        {/* Slightly lifted tile so the white-on-navy SDC mark still reads as a
+        <Link
+          href="/"
+          title="All applications"
+          className={`flex min-w-0 items-center gap-[11px] pt-5 ${
+            collapsed ? "justify-center px-0 pb-2" : "flex-1 px-[18px] pb-[18px]"
+          }`}
+        >
+          {/* Slightly lifted tile so the white-on-navy SDC mark still reads as a
             distinct badge against the navy panel behind it. */}
-        <div className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg bg-[#0D2A49] shadow-[inset_0_0_0_1px_#1B4270]">
-          <Image src="/brand/sdc-logo-white.png" alt="SDC" width={26} height={14} unoptimized />
-        </div>
-        <div className={collapsed ? "sr-only" : "min-w-0"}>
-          <p className="truncate text-sm font-semibold leading-tight tracking-[-0.005em] text-[#F3F6FA]">SDC Projects Reports</p>
-          <p className="truncate text-note text-[#7E93AC]">Steven Douglas Corp.</p>
-        </div>
-      </Link>
-      {/* ── The collapse toggle, at the top (2026-11-20) ────────────────────────────
+          <div className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-lg bg-[#0D2A49] shadow-[inset_0_0_0_1px_#1B4270]">
+            <Image src="/brand/sdc-logo-white.png" alt="SDC" width={26} height={14} unoptimized />
+          </div>
+          <div className={collapsed ? "sr-only" : "min-w-0"}>
+            <p className="truncate text-sm font-semibold leading-tight tracking-[-0.005em] text-[#F3F6FA]">
+              SDC Projects Reports
+            </p>
+            <p className="truncate text-note text-[#7E93AC]">Steven Douglas Corp.</p>
+          </div>
+        </Link>
+        {/* ── The collapse toggle, at the top (2026-11-20) ────────────────────────────
           It was the last button of the footer (§46.4), in the same slot in both states.
           It is at the top now, where most applications keep it and beside the other
           controls that shape the sidebar (the way home, the tool launcher). The cost,
@@ -764,28 +776,28 @@ export default function Sidebar({
           button reports the state it controls rather than relying on the label
           swapping (§46.15). An icon alone in both states, so its name is always the
           hidden label, never only the tooltip. */}
-      <button
-        onClick={toggleCollapsed}
-        aria-expanded={!collapsed}
-        aria-controls={SIDEBAR_ID}
-        title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-        className={
-          collapsed
-            ? `${RAIL_ITEM} mb-1 text-[#A9BCD0] motion-interactive hover:bg-[#0E3157] hover:text-[#F3F6FA]`
-            : "flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-[#8FA6BE] motion-interactive hover:bg-[#0E3157] hover:text-[#F3F6FA]"
-        }
-      >
-        <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-          <Icon>
-            {collapsed ? (
-              <path d="M6 3 L11 8 L6 13" strokeLinecap="round" strokeLinejoin="round" />
-            ) : (
-              <path d="M10 3 L5 8 L10 13" strokeLinecap="round" strokeLinejoin="round" />
-            )}
-          </Icon>
-        </span>
-        <span className="sr-only">{collapsed ? "Expand sidebar" : "Collapse sidebar"}</span>
-      </button>
+        <button
+          onClick={toggleCollapsed}
+          aria-expanded={!collapsed}
+          aria-controls={SIDEBAR_ID}
+          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          className={
+            collapsed
+              ? `${RAIL_ITEM} mb-1 text-[#A9BCD0] motion-interactive hover:bg-[#0E3157] hover:text-[#F3F6FA]`
+              : "flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-[#8FA6BE] motion-interactive hover:bg-[#0E3157] hover:text-[#F3F6FA]"
+          }
+        >
+          <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+            <Icon>
+              {collapsed ? (
+                <path d="M6 3 L11 8 L6 13" strokeLinecap="round" strokeLinejoin="round" />
+              ) : (
+                <path d="M10 3 L5 8 L10 13" strokeLinecap="round" strokeLinejoin="round" />
+              )}
+            </Icon>
+          </span>
+          <span className="sr-only">{collapsed ? "Expand sidebar" : "Collapse sidebar"}</span>
+        </button>
       </div>
 
       {/* Shown to anyone with somewhere else to go: a second tool, Admin, or the Scheduler.
@@ -796,6 +808,7 @@ export default function Sidebar({
           tools={tools}
           current={currentTool}
           adminHref={adminHref}
+          home={hasHome}
           collapsed={collapsed}
           railItemClass={RAIL_ITEM}
           scheduler={
@@ -823,7 +836,9 @@ export default function Sidebar({
               aria-label="Filter navigation"
               className="min-w-0 flex-1 bg-transparent text-xs text-[#C3D1E0] placeholder:text-[#7189A3] focus:outline-none"
             />
-            {query === "" && <span className="ml-auto font-mono text-label tracking-[0.04em] text-[#6E86A0]">Ctrl K</span>}
+            {query === "" && (
+              <span className="ml-auto font-mono text-label tracking-[0.04em] text-[#6E86A0]">Ctrl K</span>
+            )}
           </div>
         </div>
       )}
@@ -912,144 +927,143 @@ export default function Sidebar({
                   //
                   // `group/nav` is a named group so the button can reveal itself on row
                   // hover without also reacting to the sidebar's other groups.
-                  <div
-                    key={item.href}
-                    className={`group/nav relative flex items-center ${collapsed ? "" : "gap-0.5"}`}
-                  >
-                  <Link
-                    // Not `item.href`: while split, this resolves to the /split URL
-                    // that swaps ONLY the active pane. `item.href` is still what the
-                    // context menu and the drag payload use, since those are about
-                    // the item itself rather than about where a click lands.
-                    href={splitNav.hrefFor(item.href)}
-                    onClick={(e) => {
-                      // ── One implementation, in useWorkspaceActions ────────
-                      //
-                      // This used to run openTab + applyWorkspace inline, which made it
-                      // the third place that knew what "open a tab" means — beside the
-                      // href builders the context menu used and the tab strip's own "+".
-                      // The ⋮ menu would have been a fourth. They are all one call now.
-                      //
-                      // Behaviour is unchanged and is what the request restated: resume
-                      // the most recently used open instance, or open a normal tab when
-                      // there is none. Inside the workspace that is a visibility toggle
-                      // — the pane is already mounted behind <Activity>.
-                      //
-                      // Modified clicks are left to the browser: ctrl/cmd/shift-click
-                      // means "open this href your way", and a real navigation is right.
-                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
-                        if (tabs.openExistingTab(item.href)) {
-                          e.preventDefault();
-                          return;
+                  <div key={item.href} className={`group/nav relative flex items-center ${collapsed ? "" : "gap-0.5"}`}>
+                    <Link
+                      // Not `item.href`: while split, this resolves to the /split URL
+                      // that swaps ONLY the active pane. `item.href` is still what the
+                      // context menu and the drag payload use, since those are about
+                      // the item itself rather than about where a click lands.
+                      href={splitNav.hrefFor(item.href)}
+                      onClick={(e) => {
+                        // ── One implementation, in useWorkspaceActions ────────
+                        //
+                        // This used to run openTab + applyWorkspace inline, which made it
+                        // the third place that knew what "open a tab" means — beside the
+                        // href builders the context menu used and the tab strip's own "+".
+                        // The ⋮ menu would have been a fourth. They are all one call now.
+                        //
+                        // Behaviour is unchanged and is what the request restated: resume
+                        // the most recently used open instance, or open a normal tab when
+                        // there is none. Inside the workspace that is a visibility toggle
+                        // — the pane is already mounted behind <Activity>.
+                        //
+                        // Modified clicks are left to the browser: ctrl/cmd/shift-click
+                        // means "open this href your way", and a real navigation is right.
+                        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
+                          if (tabs.openExistingTab(item.href)) {
+                            e.preventDefault();
+                            return;
+                          }
                         }
+                        handleNavClick(e);
+                      }}
+                      onAuxClick={(e) => {
+                        // Middle-click = another instance, the same gesture that opens a
+                        // new tab in a browser. A plain click resumes the one you already
+                        // have, which is what keeps duplicates from being accidental.
+                        if (e.button !== 1) return;
+                        e.preventDefault();
+                        tabs.openNewTab(item.href);
+                      }}
+                      onContextMenu={(e) => {
+                        // Kept as an OPTIONAL shortcut, by request — the ⋮ button beside
+                        // this link is now the discoverable route to the same menu. Only
+                        // where tabs are possible: Users & Roles and Role Permissions have
+                        // no pane view, and a
+                        // menu of disabled entries is worse than the browser's own.
+                        if (!hostable) return;
+                        e.preventDefault();
+                        setNavMenu({ href: item.href, label: item.label, x: e.clientX, y: e.clientY });
+                      }}
+                      title={
+                        collapsed
+                          ? item.label
+                          : `${item.label} — middle-click for another tab; drag to reorder (Alt+↑/↓)${hostable ? ", or onto a side of the screen to split" : ""}`
                       }
-                      handleNavClick(e);
-                    }}
-                    onAuxClick={(e) => {
-                      // Middle-click = another instance, the same gesture that opens a
-                      // new tab in a browser. A plain click resumes the one you already
-                      // have, which is what keeps duplicates from being accidental.
-                      if (e.button !== 1) return;
-                      e.preventDefault();
-                      tabs.openNewTab(item.href);
-                    }}
-                    onContextMenu={(e) => {
-                      // Kept as an OPTIONAL shortcut, by request — the ⋮ button beside
-                      // this link is now the discoverable route to the same menu. Only
-                      // where tabs are possible: Users & Roles and Role Permissions have
-                      // no pane view, and a
-                      // menu of disabled entries is worse than the browser's own.
-                      if (!hostable) return;
-                      e.preventDefault();
-                      setNavMenu({ href: item.href, label: item.label, x: e.clientX, y: e.clientY });
-                    }}
-                    title={
-                      collapsed
-                        ? item.label
-                        : `${item.label} — middle-click for another tab; drag to reorder (Alt+↑/↓)${hostable ? ", or onto a side of the screen to split" : ""}`
-                    }
-                    // Reorderable by drag, and by Alt+Arrow for anyone not using a
-                    // mouse. Only within this group: the headings above say what
-                    // these links are, so a link that moved out from under one
-                    // would make the heading wrong.
-                    // Also draggable for a page the workspace can host, even alone in its
-                    // group: the same gesture drops it on a side of the screen (see
-                    // SplitDropOverlay) or onto a pane of an open split.
-                    draggable={group.items.length > 1 || hostable}
-                    onDragStart={(e) => {
-                      dragRef.current = { group: group.label, index };
-                      setDrag({ group: group.label, index });
-                      if (hostable) beginDrag({ kind: "page", path: item.href });
-                      // Firefox ignores a drag with no payload; the href is also the
-                      // sensible thing to hand to anything else that accepts a drop.
-                      e.dataTransfer.setData("text/plain", item.href);
-                      e.dataTransfer.effectAllowed = "move";
-                    }}
-                    onDragOver={(e) => {
-                      const src = dragRef.current;
-                      if (!src || src.group !== group.label) return; // never across groups
-                      e.preventDefault(); // required, or the drop never fires
-                      e.dataTransfer.dropEffect = "move";
-                      setOver({ group: group.label, index });
-                    }}
-                    onDrop={(e) => {
-                      const src = dragRef.current;
-                      if (!src || src.group !== group.label) return;
-                      e.preventDefault();
-                      reorder(group.label, group.items, src.index, index);
-                      dragRef.current = null;
-                      setDrag(null);
-                      setOver(null);
-                    }}
-                    onDragEnd={() => {
-                      dragRef.current = null;
-                      setDrag(null);
-                      setOver(null);
-                      endDrag();
-                    }}
-                    onKeyDown={(e) => {
-                      if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
-                      e.preventDefault(); // don't scroll the nav while moving an item
-                      reorder(group.label, group.items, index, index + (e.key === "ArrowUp" ? -1 : 1));
-                    }}
-                    // ── The current page, announced and not only coloured (§46.7, §46.15)
-                    //
-                    // `aria-current="page"` was missing app-wide. The active state was a
-                    // background tint, an icon colour and an accent bar — three visual
-                    // cues and nothing a screen reader could report, and in the rail the
-                    // label is not visible either, so there was no non-visual way at all to
-                    // tell which page you were on. This is the fix for §46.7's "do not rely
-                    // on color alone" as much as for §46.15.
-                    aria-current={active ? "page" : undefined}
-                    // ── No justify-center toggle (§36.12: "icons and labels must not
-                    // jump") ────────────────────────────────────────────────────
-                    //
-                    // It used to add `justify-center` when collapsed, which is what made
-                    // collapsing lurch: the class applies on the frame of the click while
-                    // the aside is still 276px wide, so the icon leapt to the middle of a
-                    // wide panel and the panel then narrowed around it.
-                    //
-                    // The rail now centres its icons a different way — `justify-center` on
-                    // a FULL-WIDTH item (RAIL_ITEM), not on a 32px one — so the icon has
-                    // nowhere to leap to: the item is as wide as the box it is centred in
-                    // in both states. That also fixes the 1.5px offset the old note
-                    // measured and accepted, and makes the whole 54px row clickable
-                    // instead of only the icon (§46.6).
-                    // min-w-0 with flex-1: the label truncates inside the row rather
-                    // than pushing the ⋮ out of it.
-                    className={`relative text-sm motion-interactive ${
-                      collapsed ? RAIL_ITEM : "flex h-9 min-w-0 flex-1 items-center gap-[11px] rounded-[7px] px-[10px]"
-                    } ${
-                      active
-                        ? "bg-[#0E3159] font-medium text-[#FFFFFF] shadow-[inset_0_0_0_1px_#1B4270,0_1px_2px_rgba(0,0,0,0.45)]"
-                        : "text-[#C3D1E0] hover:bg-[#0E3157]"
-                    } ${isDragging ? "opacity-40" : ""} ${
-                      // Insertion line where the dragged item would land, drawn on
-                      // the target rather than moving anything until the drop.
-                      isOver ? "shadow-[inset_0_2px_0_0_#4C8DE8]" : ""
-                    }`}
-                  >
-                    {/* The active-page accent bar fades in rather than appearing (§36.12:
+                      // Reorderable by drag, and by Alt+Arrow for anyone not using a
+                      // mouse. Only within this group: the headings above say what
+                      // these links are, so a link that moved out from under one
+                      // would make the heading wrong.
+                      // Also draggable for a page the workspace can host, even alone in its
+                      // group: the same gesture drops it on a side of the screen (see
+                      // SplitDropOverlay) or onto a pane of an open split.
+                      draggable={group.items.length > 1 || hostable}
+                      onDragStart={(e) => {
+                        dragRef.current = { group: group.label, index };
+                        setDrag({ group: group.label, index });
+                        if (hostable) beginDrag({ kind: "page", path: item.href });
+                        // Firefox ignores a drag with no payload; the href is also the
+                        // sensible thing to hand to anything else that accepts a drop.
+                        e.dataTransfer.setData("text/plain", item.href);
+                        e.dataTransfer.effectAllowed = "move";
+                      }}
+                      onDragOver={(e) => {
+                        const src = dragRef.current;
+                        if (!src || src.group !== group.label) return; // never across groups
+                        e.preventDefault(); // required, or the drop never fires
+                        e.dataTransfer.dropEffect = "move";
+                        setOver({ group: group.label, index });
+                      }}
+                      onDrop={(e) => {
+                        const src = dragRef.current;
+                        if (!src || src.group !== group.label) return;
+                        e.preventDefault();
+                        reorder(group.label, group.items, src.index, index);
+                        dragRef.current = null;
+                        setDrag(null);
+                        setOver(null);
+                      }}
+                      onDragEnd={() => {
+                        dragRef.current = null;
+                        setDrag(null);
+                        setOver(null);
+                        endDrag();
+                      }}
+                      onKeyDown={(e) => {
+                        if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+                        e.preventDefault(); // don't scroll the nav while moving an item
+                        reorder(group.label, group.items, index, index + (e.key === "ArrowUp" ? -1 : 1));
+                      }}
+                      // ── The current page, announced and not only coloured (§46.7, §46.15)
+                      //
+                      // `aria-current="page"` was missing app-wide. The active state was a
+                      // background tint, an icon colour and an accent bar — three visual
+                      // cues and nothing a screen reader could report, and in the rail the
+                      // label is not visible either, so there was no non-visual way at all to
+                      // tell which page you were on. This is the fix for §46.7's "do not rely
+                      // on color alone" as much as for §46.15.
+                      aria-current={active ? "page" : undefined}
+                      // ── No justify-center toggle (§36.12: "icons and labels must not
+                      // jump") ────────────────────────────────────────────────────
+                      //
+                      // It used to add `justify-center` when collapsed, which is what made
+                      // collapsing lurch: the class applies on the frame of the click while
+                      // the aside is still 276px wide, so the icon leapt to the middle of a
+                      // wide panel and the panel then narrowed around it.
+                      //
+                      // The rail now centres its icons a different way — `justify-center` on
+                      // a FULL-WIDTH item (RAIL_ITEM), not on a 32px one — so the icon has
+                      // nowhere to leap to: the item is as wide as the box it is centred in
+                      // in both states. That also fixes the 1.5px offset the old note
+                      // measured and accepted, and makes the whole 54px row clickable
+                      // instead of only the icon (§46.6).
+                      // min-w-0 with flex-1: the label truncates inside the row rather
+                      // than pushing the ⋮ out of it.
+                      className={`relative text-sm motion-interactive ${
+                        collapsed
+                          ? RAIL_ITEM
+                          : "flex h-9 min-w-0 flex-1 items-center gap-[11px] rounded-[7px] px-[10px]"
+                      } ${
+                        active
+                          ? "bg-[#0E3159] font-medium text-[#FFFFFF] shadow-[inset_0_0_0_1px_#1B4270,0_1px_2px_rgba(0,0,0,0.45)]"
+                          : "text-[#C3D1E0] hover:bg-[#0E3157]"
+                      } ${isDragging ? "opacity-40" : ""} ${
+                        // Insertion line where the dragged item would land, drawn on
+                        // the target rather than moving anything until the drop.
+                        isOver ? "shadow-[inset_0_2px_0_0_#4C8DE8]" : ""
+                      }`}
+                    >
+                      {/* The active-page accent bar fades in rather than appearing (§36.12:
                         "the active-tab indicator must transition cleanly"). It is
                         absolutely positioned, so it has never affected the row's layout —
                         only its arrival was abrupt.
@@ -1058,39 +1072,41 @@ export default function Sidebar({
                         pointing at nothing. Collapsed, the tinted pill IS the indicator —
                         §46.7 asks for "one compact highlight around the active icon", and
                         one is what it now gets. */}
-                    {active && !collapsed && (
-                      <span className="motion-fade absolute top-[9px] bottom-[9px] left-0 w-[2px] rounded-r-[2px] bg-[#4C8DE8]" />
-                    )}
-                    <span className={`flex h-[15px] w-[15px] shrink-0 items-center justify-center ${active ? "text-[#4C8DE8]" : "text-[#8FA6BE]"}`}>
-                      {item.icon}
-                    </span>
-                    {/* The label is HIDDEN, not removed (§46.15). Unmounting it took the
+                      {active && !collapsed && (
+                        <span className="motion-fade absolute top-[9px] bottom-[9px] left-0 w-[2px] rounded-r-[2px] bg-[#4C8DE8]" />
+                      )}
+                      <span
+                        className={`flex h-[15px] w-[15px] shrink-0 items-center justify-center ${active ? "text-[#4C8DE8]" : "text-[#8FA6BE]"}`}
+                      >
+                        {item.icon}
+                      </span>
+                      {/* The label is HIDDEN, not removed (§46.15). Unmounting it took the
                         link's accessible name with it and left `title` as the only source,
                         which is exactly what that clause forbids. */}
-                    <span className={collapsed ? "sr-only" : "truncate"}>{item.label}</span>
-                    {!collapsed && <NavPendingHint />}
-                  </Link>
-                  {/* ── The visible affordance ──────────────────────────────────
+                      <span className={collapsed ? "sr-only" : "truncate"}>{item.label}</span>
+                      {!collapsed && <NavPendingHint />}
+                    </Link>
+                    {/* ── The visible affordance ──────────────────────────────────
                       Not drawn in the collapsed rail: the row is a 32px icon there with
                       no room beside it, and right-click still reaches the same menu.
                       Expanded, it is always present for a hostable page so that the
                       options are discoverable without knowing about right-click. */}
-                  {hostable && !collapsed && (
-                    <NavItemMenuButton
-                      label={item.label}
-                      open={navMenu?.href === item.href}
-                      onOpen={(rect) =>
-                        setNavMenu(
-                          navMenu?.href === item.href
-                            ? null
-                            : // Anchored under the button's left edge rather than at a
-                              // pointer position, so a keyboard activation lands the
-                              // menu somewhere sensible too.
-                              { href: item.href, label: item.label, x: rect.left, y: rect.bottom + 4 },
-                        )
-                      }
-                    />
-                  )}
+                    {hostable && !collapsed && (
+                      <NavItemMenuButton
+                        label={item.label}
+                        open={navMenu?.href === item.href}
+                        onOpen={(rect) =>
+                          setNavMenu(
+                            navMenu?.href === item.href
+                              ? null
+                              : // Anchored under the button's left edge rather than at a
+                                // pointer position, so a keyboard activation lands the
+                                // menu somewhere sensible too.
+                                { href: item.href, label: item.label, x: rect.left, y: rect.bottom + 4 },
+                          )
+                        }
+                      />
+                    )}
                   </div>
                 );
               })}
@@ -1134,7 +1150,9 @@ export default function Sidebar({
           Measured before the fix, in the running app: Refresh h=14, Expand h=14. That is
           the screenshot. The fix is structural, not cosmetic — the footer refuses to
           shrink, and `flex-1` is applied only in the state that wants it. */}
-      <div className={`flex shrink-0 flex-col border-t border-[#12314F] pt-2.5 pb-3 ${collapsed ? RAIL_PAD : "px-[14px]"}`}>
+      <div
+        className={`flex shrink-0 flex-col border-t border-[#12314F] pt-2.5 pb-3 ${collapsed ? RAIL_PAD : "px-[14px]"}`}
+      >
         {/* ── Exit Split View — the legacy /split route only (2026-10-08) ─────────
             A workspace split has no button any more: pages and tabs are dragged into
             place, and a split ends when one side runs out of tabs (or with Ctrl+\). The
@@ -1157,7 +1175,11 @@ export default function Sidebar({
                   tabs.exitSplitView();
                   return;
                 }
-                if (isEtcDirty() && !window.confirm("You have unsaved New ETC changes that haven't been saved. Leave this page anyway?")) return;
+                if (
+                  isEtcDirty() &&
+                  !window.confirm("You have unsaved New ETC changes that haven't been saved. Leave this page anyway?")
+                )
+                  return;
                 router.push(plan.href);
               }}
               title="Close split view (Ctrl+\) — the active pane fills the window"
@@ -1220,32 +1242,39 @@ export default function Sidebar({
           <div className={collapsed ? "contents" : "min-w-0 flex-1"}>
             <p className={collapsed ? "sr-only" : "truncate text-note text-[#C3D1E0]"}>{userEmail}</p>
             {signOutAction && (
-            <form action={signOutAction} className={collapsed ? "w-full" : undefined}>
-              <button
-                onClick={(e) => {
-                  if (isEtcDirty() && !window.confirm("You have unsaved New ETC changes that haven't been saved. Sign out anyway?")) {
-                    e.preventDefault();
+              <form action={signOutAction} className={collapsed ? "w-full" : undefined}>
+                <button
+                  onClick={(e) => {
+                    if (
+                      isEtcDirty() &&
+                      !window.confirm("You have unsaved New ETC changes that haven't been saved. Sign out anyway?")
+                    ) {
+                      e.preventDefault();
+                    }
+                  }}
+                  title={collapsed ? "Sign out" : undefined}
+                  className={
+                    collapsed
+                      ? "flex h-[26px] w-full items-center justify-center rounded-[7px] text-[#7189A3] motion-interactive hover:bg-[#0E3157] hover:text-[#C3D1E0]"
+                      : "text-note text-[#7189A3] hover:text-[#C3D1E0] hover:underline"
                   }
-                }}
-                title={collapsed ? "Sign out" : undefined}
-                className={
-                  collapsed
-                    ? "flex h-[26px] w-full items-center justify-center rounded-[7px] text-[#7189A3] motion-interactive hover:bg-[#0E3157] hover:text-[#C3D1E0]"
-                    : "text-note text-[#7189A3] hover:text-[#C3D1E0] hover:underline"
-                }
-              >
-                {collapsed && (
-                  <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center" aria-hidden>
-                    <Icon>
-                      <path d="M6.5 2.5 H3.5 A1 1 0 0 0 2.5 3.5 V12.5 A1 1 0 0 0 3.5 13.5 H6.5" strokeLinecap="round" strokeLinejoin="round" />
-                      <line x1="6.5" y1="8" x2="13.5" y2="8" strokeLinecap="round" />
-                      <path d="M11 5.5 L13.5 8 L11 10.5" strokeLinecap="round" strokeLinejoin="round" />
-                    </Icon>
-                  </span>
-                )}
-                <span className={collapsed ? "sr-only" : ""}>Sign out</span>
-              </button>
-            </form>
+                >
+                  {collapsed && (
+                    <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center" aria-hidden>
+                      <Icon>
+                        <path
+                          d="M6.5 2.5 H3.5 A1 1 0 0 0 2.5 3.5 V12.5 A1 1 0 0 0 3.5 13.5 H6.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <line x1="6.5" y1="8" x2="13.5" y2="8" strokeLinecap="round" />
+                        <path d="M11 5.5 L13.5 8 L11 10.5" strokeLinecap="round" strokeLinejoin="round" />
+                      </Icon>
+                    </span>
+                  )}
+                  <span className={collapsed ? "sr-only" : ""}>Sign out</span>
+                </button>
+              </form>
             )}
           </div>
           {/* Settings that are the person's own, behind a gear beside their name.
@@ -1264,20 +1293,24 @@ export default function Sidebar({
 
         {/* The running application version. In the sidebar, so it is on every tab
             without each page having to render it, and sourced from
-            lib/app-version.ts — which reads the ONE value in package.json — so no
-            component can ever report a different number.
+            lib/app-version.ts, so no component can ever report a different one.
+            It says when the app was last updated and leads to Version History, which
+            lists what each update carried; the version itself is in the tooltip.
             Collapsed it is `sr-only`: a version string does not fit in a 60px rail
             (§46.2 lists it among the things that must not appear clipped), but it is the
             first thing anyone is asked for in a bug report, so it stays reachable to a
             screen reader and in the tooltip rather than being unmounted. */}
-        <div
+        <Link
+          href="/admin/version-history"
           className={
-            collapsed ? "sr-only" : "border-t border-[#12314F] px-[10px] pt-2 text-label text-[#5A7391]"
+            collapsed
+              ? "sr-only"
+              : "block border-t border-[#12314F] px-[10px] pt-2 text-label text-[#5A7391] underline-offset-2 hover:text-white hover:underline"
           }
-          title={`SDC Projects Reports ${appVersionLabel()}`}
+          title={`SDC Projects Reports ${appVersionLabel()}. See what each update included.`}
         >
-          {appVersionLabel()}
-        </div>
+          {appBuildLabel()}
+        </Link>
       </div>
 
       {/* ── The nav item's context menu (2026-09-03) ────────────────────────────

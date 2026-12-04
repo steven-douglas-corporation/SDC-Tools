@@ -98,6 +98,16 @@ export function adminFor(permitted: readonly string[]): AdminArea | null {
   return { label: "Admin", description: "Accounts, permissions, feedback and the audit log", href };
 }
 
+/**
+ * True when the home page shows tiles to choose between. With one tool and no Admin tile it
+ * sends the person straight to that tool instead, so nothing should offer them a way "home".
+ * The home page and the launcher both ask here, so they cannot disagree.
+ */
+export function homeHasChoices(permitted: readonly string[]): boolean {
+  const tools = toolsFor(permitted);
+  return !(tools.length === 1 && !adminFor(permitted));
+}
+
 /** Which area a page belongs to. Null for the tools page itself, which belongs to none. */
 // Internal Projects pages (/tracker) are Reports pages now, so they show the Reports menu (where
 // their link lives, in the Planning group). isTrackerPath still exists for feedback tagging.
