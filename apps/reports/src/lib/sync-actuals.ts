@@ -13,7 +13,7 @@ import { createHash } from "crypto";
 import { prisma } from "@/lib/prisma";
 import { VALID_JOB_TYPES, etcActiveJobFilterForMonth } from "@/lib/job-filters";
 import { ETC_TRACKED_CODES, PARTS_COST_SECTION, JOB_DASHBOARD_HOURS_CODES, mapPunchToColumns } from "@/lib/sections";
-import { calcHoursLeft, round2, isMonthLocked, latestPriorEtcByKey, priorEtcForMonth, redrivenDraft, monthWindowUtc, startsInMonth } from "@/lib/etc";
+import { calcHoursLeft, round2, isMonthLocked, latestPriorEtcByKey, priorEtcForMonth, redrivenDraft, monthWindowUtc, startsInMonth, isConfirmedEntry } from "@/lib/etc";
 import { bookedNetFor, getPartsCostBookedByJob, getUnclassifiedFlaggedSpend } from "@/lib/sync-totaleto";
 import { isDerivedPartsDraft, showsPartsBreakout } from "@/lib/parts-breakout-scope";
 import {
@@ -761,7 +761,7 @@ export async function syncHoursWorked(
   // syncPartsCost. One query for the whole loop.
   const priorEntries = await prisma.etcEntry.findMany({
     where: { month: { lt: month }, jobId: { in: jobRows.map((j) => j.id) } },
-    select: { jobId: true, section: true, month: true, newEtc: true },
+    select: { jobId: true, section: true, month: true, newEtc: true, submittedAt: true, needsReview: true },
   });
   const priorByKey = latestPriorEtcByKey(priorEntries);
 
@@ -797,7 +797,7 @@ export async function syncHoursWorked(
       const startedByMonth =
         job.startDate == null ||
         job.startDate < monthWindowUtc(month).endExclusive ||
-        priorEntries.some((p) => p.jobId === job.id);
+        priorEntries.some((p) => p.jobId === job.id && isConfirmedEntry(p));
       const qualifies =
         job.status === "Active" &&
         job.completeDate === null &&

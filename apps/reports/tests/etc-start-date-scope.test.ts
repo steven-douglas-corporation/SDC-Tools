@@ -36,7 +36,7 @@ function evalFilter(filter: ReturnType<typeof startedByMonthFilter>, job: Job): 
     if ("etcEntries" in c) {
       const some = c.etcEntries.some;
       const m = some.month;
-      if (typeof m === "object") return entries.some((e) => e.month < m.lt);
+      if (typeof m === "object") return entries.some((e) => e.month < m.lt && e.confirmed);
       return entries.some((e) => e.month === m && e.confirmed);
     }
     throw new Error("unexpected clause " + JSON.stringify(c));
@@ -158,7 +158,7 @@ test("the hours sync only creates a row for a job that has started by the month 
   const block = src.slice(src.lastIndexOf("const startedByMonth", at), src.indexOf("if (!monthStartedAtStart", at));
   assert.match(block, /job\.startDate == null/);
   assert.match(block, /job\.startDate < monthWindowUtc\(month\)\.endExclusive/);
-  assert.match(block, /priorEntries\.some\(\(p\) => p\.jobId === job\.id\)/);
+  assert.match(block, /priorEntries\.some\(\(p\) => p\.jobId === job\.id && isConfirmedEntry\(p\)\)/);
   assert.match(block, /&&\s*startedByMonth/);
 });
 
@@ -175,4 +175,11 @@ test("prune, validation and the freeze still read the grid's universe, so they d
   assert.ok(start >= 0);
   assert.match(actions.slice(start, actions.indexOf("\n}\n", start)), /getEtcMonthJobIds\(month\)/);
   assert.match(code("lib", "monthly-report.ts"), /getEtcMonthJobIds\(month, tx\)/);
+});
+
+test("an unsubmitted stray row in an earlier month is not history (review on #363)", () => {
+  const stray = { name: "stray", startDate: utc(2027, 1, 15), entries: [{ month: "2026-11", confirmed: false }] };
+  assert.equal(startsByEndOf("2026-12", stray), false);
+  const real = { name: "real", startDate: utc(2027, 1, 15), entries: [{ month: "2026-11", confirmed: true }] };
+  assert.equal(startsByEndOf("2026-12", real), true);
 });

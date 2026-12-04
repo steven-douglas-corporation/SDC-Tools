@@ -113,7 +113,9 @@ export const etcActiveJobFilter = { ...etcEligibleJobFilter, status: "Active", c
 //     so it carries forward like any other);
 //   - its Start Date is before the 1st of the next month (it started this month or
 //     earlier, exactly as before);
-//   - it already has ETC entries in an EARLIER month (review, 2026-12-04). Real history
+//   - it already has CONFIRMED ETC entries in an EARLIER month (isConfirmedEntry:
+//     submittedAt stamped, or not needsReview; an unsubmitted stray row is not history —
+//     review on #363, 2026-12-04) (review, 2026-12-04). Real history
 //     outranks a Start Date that was typed or moved later — jobs 1159 and 1160 had rows
 //     before their July Start Date. Dropping such a job would prune its open-month rows
 //     and, in its Start Date month, reopen it at its QUOTE instead of its carried
@@ -132,7 +134,7 @@ export const etcActiveJobFilter = { ...etcEligibleJobFilter, status: "Active", c
 export type StartedByClause =
   | { startDate: null }
   | { startDate: { lt: Date } }
-  | { etcEntries: { some: { month: { lt: string } } } }
+  | { etcEntries: { some: { month: { lt: string }; OR: ({ submittedAt: { not: null } } | { needsReview: false })[] } } }
   | { etcEntries: { some: { month: string; OR: ({ submittedAt: { not: null } } | { needsReview: false })[] } } };
 
 export function startedByMonthFilter(month: string, opts: { keepConfirmedInMonth?: boolean } = {}) {
@@ -143,7 +145,7 @@ export function startedByMonthFilter(month: string, opts: { keepConfirmedInMonth
   const or: StartedByClause[] = [
     { startDate: null },
     { startDate: { lt: endExclusive } },
-    { etcEntries: { some: { month: { lt: month } } } },
+    { etcEntries: { some: { month: { lt: month }, OR: [{ submittedAt: { not: null } }, { needsReview: false }] } } },
   ];
   if (opts.keepConfirmedInMonth) {
     or.push({ etcEntries: { some: { month, OR: [{ submittedAt: { not: null } }, { needsReview: false }] } } });
