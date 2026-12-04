@@ -5,13 +5,21 @@ import { warehouseConfigured } from "@/lib/data-warehouse";
 import { readWarehouseModel } from "@/lib/warehouse-model";
 import { STATUS_LABEL, SUBJECT_AREA_LABEL, shortName, type ModelTable, type WarehouseModel } from "@/lib/warehouse-model-shape";
 import { WarehouseModelGraph } from "@/components/WarehouseModelGraph";
+import { BusinessFlow, BusinessLegend, ConceptualModel } from "@/components/BusinessModel";
 
 // ── Warehouse Model (2026-12-02) ─────────────────────────────────────────────
 //
 // The warehouse's dimensional model as a picture and as a bus matrix: every fact and
 // dimension in the design, built or not, and which fact uses which dimension.
 //
-// Nothing here is typed into the app. The design is a file in the repo
+// Above it (2026-12-04), the business the model describes: the job's flow from quote to
+// warranty with the systems and warehouse tables behind each stage, and the conceptual
+// model (domains, entities, how they relate). Those two ARE typed into the app, in
+// lib/business-model.ts, which says where they come from; only the tables' statuses are
+// looked up. The picture used to be headed "Logical model"; it is the dimensional design,
+// so it is headed that now.
+//
+// Nothing below that is typed into the app. The design is a file in the repo
 // (tools/data-warehouse/catalog/model.toml), loaded into the warehouse's catalog, and the
 // warehouse itself says which tables exist. So this page cannot drift from either: change
 // the file and reload the catalog and the page follows; build a table and its status turns
@@ -43,8 +51,8 @@ export default async function WarehouseModelPage() {
     <div className={PAGE_SHELL}>
       <PageTitle className="mb-1">Warehouse Model</PageTitle>
       <p className="mb-6 max-w-3xl text-sm text-sdc-gray-600">
-        Every fact and dimension in the DataWarehouse&apos;s design, and how they connect. The design comes from the
-        warehouse&apos;s catalog; whether a table is built is read from the warehouse itself.
+        How a job moves through SDC, the things the business keeps track of, and the facts and dimensions in the
+        DataWarehouse&apos;s design that hold them. Whether a table is built is read from the warehouse itself.
       </p>
 
       {problem && <p className="max-w-3xl rounded-md border border-sdc-border bg-sdc-yellow-bg px-4 py-3 text-sm text-sdc-yellow-text">{problem}</p>}
@@ -52,9 +60,29 @@ export default async function WarehouseModelPage() {
       {model && !problem && (
         <div className="flex max-w-[1100px] flex-col gap-10">
           <section className="flex min-w-0 flex-col gap-3">
-            <SectionTitle>Logical model</SectionTitle>
+            <SectionTitle>Business flow</SectionTitle>
             <p className="max-w-3xl text-sm text-sdc-gray-600">
-              Facts are on the outside, the dimensions they share are in the middle. Select a box to see what it connects to.
+              A job from quote to warranty, left to right. Select a stage to see who does it, the systems it runs in, the
+              dates that mark it and the warehouse tables that hold its data. The stages are the Job lifecycle from the SDC Pipelines map
+              (draft, 2026-11-18).
+            </p>
+            <BusinessLegend />
+            <BusinessFlow model={model} />
+          </section>
+
+          <section className="flex min-w-0 flex-col gap-3">
+            <SectionTitle>Conceptual model</SectionTitle>
+            <p className="max-w-3xl text-sm text-sdc-gray-600">
+              The business domains, the things in each and how they relate. Select a box to see what it is, the system
+              that owns it and where it lives in the warehouse. No columns. This is a draft and has not been reviewed by the business.
+            </p>
+            <ConceptualModel model={model} />
+          </section>
+
+          <section className="flex min-w-0 flex-col gap-3">
+            <SectionTitle>Dimensional model</SectionTitle>
+            <p className="max-w-3xl text-sm text-sdc-gray-600">
+              Facts are on the outside, the dimensions they share are in the middle. Select a box to see what it connects to; click off it to see everything.
             </p>
             <Legend />
             <WarehouseModelGraph model={model} />

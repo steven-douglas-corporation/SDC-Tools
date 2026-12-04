@@ -11,7 +11,8 @@ import {
 // The logical model as a picture: facts on the outside, the dimensions they share in
 // the middle, a line for every fact-to-dimension link. Cost and revenue facts sit on the
 // left, every other fact on the right, so the two subject areas read as two sides of one
-// set of dimensions. Selecting a box highlights what it connects to and describes it below.
+// set of dimensions. Selecting a box highlights what it connects to and describes it below;
+// clicking off it (the empty part of the picture, or the same box again) shows everything.
 //
 // Everything is laid out from the model the page was given: add a table to the design
 // file and it appears here with no change to this component.
@@ -60,6 +61,9 @@ export function WarehouseModelGraph({ model }: { model: WarehouseModel }) {
   const { placed, height } = layout(model);
   const first = model.facts.find((f) => f.status === "built") ?? model.facts[0] ?? model.dimensions[0];
   const [picked, setPicked] = useState<string | null>(first?.name ?? null);
+  // Picking the box that is already picked, clicking the empty part of the picture, or
+  // pressing Escape clears the selection, and the whole model shows at full strength.
+  const toggle = (name: string) => setPicked((now) => (now === name ? null : name));
 
   const linked = new Set<string>();
   if (picked) {
@@ -74,7 +78,14 @@ export function WarehouseModelGraph({ model }: { model: WarehouseModel }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="overflow-x-auto rounded-md border border-sdc-border bg-white">
-        <svg viewBox={`0 0 ${WIDTH} ${height}`} className="block h-auto w-full min-w-[900px]" role="group" aria-label="Facts linked to shared dimensions">
+        {/* A click that lands on no box (the boxes stop their own clicks) clears the selection. */}
+        <svg
+          viewBox={`0 0 ${WIDTH} ${height}`}
+          className="block h-auto w-full min-w-[900px]"
+          role="group"
+          aria-label="Facts linked to shared dimensions"
+          onClick={() => setPicked(null)}
+        >
           <text x={16} y={24} className="fill-sdc-muted text-note font-semibold uppercase tracking-wider">
             {SUBJECT_AREA_LABEL[LEFT_AREA]} facts
           </text>
@@ -119,11 +130,16 @@ export function WarehouseModelGraph({ model }: { model: WarehouseModel }) {
                 aria-pressed={picked === p.table.name}
                 className="cursor-pointer outline-none [&:focus-visible>rect]:stroke-[3]"
                 opacity={picked === null || linked.has(p.table.name) ? 1 : 0.3}
-                onClick={() => setPicked(p.table.name)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggle(p.table.name);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    setPicked(p.table.name);
+                    toggle(p.table.name);
+                  } else if (e.key === "Escape") {
+                    setPicked(null);
                   }
                 }}
               >
@@ -147,6 +163,11 @@ export function WarehouseModelGraph({ model }: { model: WarehouseModel }) {
         </svg>
       </div>
 
+      {!pickedTable && (
+        <p aria-live="polite" className="min-h-24 border-l-[3px] border-sdc-border py-1 pl-3.5 text-sm text-sdc-muted">
+          Showing the whole model. Select a table to see what it connects to.
+        </p>
+      )}
       {pickedTable && (
         <dl
           aria-live="polite"
