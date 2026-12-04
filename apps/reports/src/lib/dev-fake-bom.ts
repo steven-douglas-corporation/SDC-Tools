@@ -1,7 +1,7 @@
 import "server-only";
 import type { BomRow } from "@/lib/job-bom-rules";
 import type { JobBomRecordsets } from "@/lib/job-bom";
-import { fakePartsLines } from "@/lib/dev-fake-eto";
+import { fakePartsLines, isFakeReorder } from "@/lib/dev-fake-eto";
 
 // ── Fake Total ETO BOM, for LOCAL DEVELOPMENT ONLY (docs/DEV-TEST-DATA.md §3) ──
 //
@@ -41,8 +41,10 @@ export function fakeBomRecordsets(jobId: number): JobBomRecordsets {
   const lines = fakePartsLines(String(jobId)).filter((l) => l.poNumber && l.partNumber);
   const base = jobId * 10_000;
 
-  // One item id per part number, the same id on its BOM row and its PO lines.
+  // One item id per part number, the same id on its BOM row and its PO lines. The parts lines
+  // carry theirs already (fakePartsLines, same scheme); a BOM-only part gets the next one.
   const itemIds = new Map<string, number>();
+  for (const l of lines) if (l.itemId != null && !itemIds.has(l.partNumber!)) itemIds.set(l.partNumber!, l.itemId);
   const itemId = (pn: string) => {
     let id = itemIds.get(pn);
     if (id == null) itemIds.set(pn, (id = base + 100 + itemIds.size));
@@ -127,7 +129,9 @@ export function fakeBomRecordsets(jobId: number): JobBomRecordsets {
         ParentPN: sub.pn,
         ParentDesc: sub.desc,
         SpecID: sub.spec,
-        ItemQty: its.reduce((s, p) => s + (p.PurchaseQty ?? 0), 0) || 1,
+        // The need is what was ordered, less a deliberate re-order (dev-fake-eto.ts addReorderPo):
+        // the job already has that part, so ordering more doesn't raise what the BOM needs.
+        ItemQty: its.filter((p) => !isFakeReorder({ lineId: `pod:${p.PurchaseDetailID}` })).reduce((s, p) => s + (p.PurchaseQty ?? 0), 0) || 1,
         // When the build needs it: the PO's own required date moved by a few days either way,
         // so Open POs' timeline has parts that arrive before they're needed (green) and after
         // (red), on late POs and on-schedule ones alike. A PO's date and the BOM's are

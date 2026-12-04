@@ -1,0 +1,11 @@
+-- ── Build Readiness keeps each assembly's own parts, for Open POs' Split by assembly ─────
+--
+-- Open POs lists a job's POs under the assembly each part belongs to and heads each with its
+-- readiness now and once the POs shown arrive. That needs every part of the assembly, which
+-- only the Build Readiness pass reads (a full BOM walk per job). The pass now writes them here,
+-- as JSON (lib/build-readiness-assembly-parts.ts), in a column of their own so the Build
+-- Readiness page, which reads detailJson, does not carry them.
+--
+-- Nullable and additive: existing rows read NULL until the next refresh pass rewrites them,
+-- and Open POs says "not yet" for those jobs. Safe to deploy before or with the code.
+ALTER TABLE `BuildReadinessJobSnapshot` ADD COLUMN `assemblyPartsJson` LONGTEXT NULL;

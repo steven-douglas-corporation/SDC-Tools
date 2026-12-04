@@ -2,16 +2,33 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { CARD_SIZES, readCardSize, serverCardSize, subscribeCardSize, writeCardSize } from "@/lib/open-pos-card-size";
-import { OpenPoGroupDetail, STATE_CLS, STATE_LABEL, STATE_TIP } from "@/components/open-pos/OpenPoGroupDetail";
+import { readOpenPosPrefs, writeOpenPosPrefs } from "@/lib/open-pos-prefs";
+import { OpenPoGroupDetail } from "@/components/open-pos/OpenPoGroupDetail";
 import { SupplierAvatar } from "@/components/procurement/PoDetailPanel";
-import { ListCard, ListCardGrid, type ListCardColumn, type ListCardSort } from "@/components/ui/ListCard";
+import { ListCard, ListCardGrid, type ListCardColumn, type ListCardGroupBy, type ListCardSort } from "@/components/ui/ListCard";
 import { Segmented } from "@/components/ui/Segmented";
 import { StepSlider } from "@/components/ui/StepSlider";
 import { searchRows, type SortDir, type TableColumnLogic } from "@/lib/data-table";
-import { OpenPoDetail } from "@/components/open-pos/OpenPoDetail";
+import { OpenPoPanel } from "@/components/open-pos/OpenPoPanel";
+import { READY_NOW_BAR, READY_THEN_BAR } from "@/components/open-pos/ReadinessBar";
 import { TrackingCell } from "@/components/open-pos/TrackingCell";
 import { PoTimeline, useFillHeight, type DotsBy, type RequiredState, type TimelinePo, type TimelineRow } from "@/components/open-pos/PoTimeline";
-import { loadOpenPoReceivedDates, loadOpenPoRequiredDates, loadOpenPoTracking } from "@/lib/open-pos-actions";
+import { loadOpenPoAssemblies, loadOpenPoReceivedDates, loadOpenPoRequiredDates, loadOpenPoTracking } from "@/lib/open-pos-actions";
+import {
+  assemblyIndex,
+  assemblyKeysOf,
+  assemblyReadiness,
+  assemblyStatusOf,
+  incomingByItem,
+  isLooseKey,
+  NO_ASSEMBLY,
+  onlyLooseParts,
+  readinessOrder,
+  supplierDependence,
+  type SupplierDependence,
+  type CardReadiness,
+  type JobAssemblies,
+} from "@/lib/open-pos-assemblies";
 import { card, TOOLBAR_BTN_COMPACT, TOOLBAR_BTN_ACTIVE, TOOLBAR_BTN_NEUTRAL } from "@/components/ui/classnames";
 import { usd, usdExact } from "@/components/ui/format";
 import { fmtDate } from "@/lib/po-detail";
@@ -19,17 +36,12 @@ import { hasInvoiceBalance } from "@/lib/left-to-invoice";
 import {
   addCounts,
   earliestDay,
-  addDays,
-  isChargeLine,
   timelineGroupOrder,
   type TimelineGroupSort,
   lastReceived,
   lineCounts,
-  lineState,
-  mondayOf,
   poDates,
   vsRequired,
-  weekRange,
   type LineCounts,
   type PoDates,
   type OpenPoMoney,
@@ -45,11 +57,16 @@ import {
   advCounts,
   advMatch,
   arrivesAfterRequired,
+  clampSoonDays,
   datesArriveAfter,
-  matchesOption,
+  expectedWithin,
   NO_ADV_FILTERS,
+  readinessLines,
   shareMeetsPick,
-  weekOptions,
+  SOON_DAYS_DEFAULT,
+  SOON_DAYS_MAX,
+  soonRange,
+  expectedOptions,
   type AdvCategory,
   type AdvContext,
   type AdvFilters,
@@ -72,7 +89,7 @@ import type { PoTrackingNumbers } from "@/lib/tracking-numbers";
 
 /** The money measures a tile can be about (keys of OpenPoMoney). `received` is the Here list's. */
 type MetricId = "late" | "notReceived" | "invoicedNotReceived" | "receivedNotInvoiced" | "leftToInvoice" | "received";
-type TileId = "all" | "after" | "thisWeek" | "nextWeek" | "tracking" | MetricId;
+type TileId = "all" | "after" | "soon" | MetricId;
 // Four separate choices, each with its own control, so no button does two jobs:
 //   Show     WHAT the page is about: what is still open, or what is here (received).
 //   Filter   WHICH POs: the tiles (one at a time), Deliveries (coming / outstanding)
@@ -85,7 +102,7 @@ type Mode = "open" | "here";
 type FilterMode = "basic" | "advanced";
 type View = OpenPosView;
 type GroupBy = "projects" | "suppliers";
-type CardSort = "next" | "amount" | "name";
+type CardSort = "next" | "amount" | "name" | "gain" | "least" | "needed" | "depends";
 
 /** What the Timeline lands on: the group by either grouping, and a PO in it. See OpenPosClient. */
 type Focus = { job?: string; supplier?: string; po?: string; seq: number };
@@ -116,12 +133,25 @@ const TILES: { id: TileId; metric: MetricId; label: string; short: string; hint:
   { id: "notReceived", metric: "notReceived", label: "Not yet received", short: "Not yet received", hint: "Ordered quantity not yet received, at PO price" },
   // The Timeline's own (TIMELINE_PICKS); its amount is the value still to arrive.
   { id: "after", metric: "notReceived", label: "Arrives after it's required", short: "Not yet received", hint: "The next part to arrive is expected after the BOM's required date for it" },
-  // Basic's quick picks for what is about to arrive (2026-12-02, by request), the same tests as
-  // Advanced's Expected week (this week / next week) and Tracking boxes. Amount: value still to arrive.
-  { id: "thisWeek", metric: "notReceived", label: "Expected this week", short: "Not yet received", hint: "The next part to arrive is expected this week, Monday to Sunday" },
-  { id: "nextWeek", metric: "notReceived", label: "Expected next week", short: "Not yet received", hint: "The next part to arrive is expected next week, Monday to Sunday" },
-  { id: "tracking", metric: "notReceived", label: "Has tracking", short: "Not yet received", hint: "A tracking number is typed on the PO in Total ETO, or in the Scheduler's Vendor POs" },
+  // Basic's pick for what is about to arrive (2026-12-03, by request: one "Expected in n days",
+  // n typed beside it, in place of Expected this week / next week). Its label and hint carry n:
+  // see soonTile. Amount: value still to arrive. (Has tracking left the list the same day: it
+  // is a box that narrows any pick, BASIC_TRACKING_TIP.)
+  { id: "soon", metric: "notReceived", label: "Expected soon", short: "Not yet received", hint: "The next part to arrive is expected soon" },
 ];
+
+/** A tile with "Expected in n days" worded for the n picked, from `today`. Other tiles as they are. */
+function soonTile<T extends { id: TileId; label: string; hint: string }>(t: T, days: number, today: string): T {
+  if (t.id !== "soon") return t;
+  return {
+    ...t,
+    label: `Expected in ${days} ${days === 1 ? "day" : "days"}`,
+    hint: `The next part to arrive is expected from today through ${days} ${days === 1 ? "day" : "days"} from now (${soonRange(today, days)}). Late and not dated yet aren't in it`,
+  };
+}
+
+const BASIC_TRACKING_TIP =
+  "Only POs with a tracking number, on top of the pick below: typed on the PO in Total ETO, or in the Scheduler's Vendor POs when Total ETO has none";
 
 /** Show: Here. Not a tile: it stands in for one, so the cards and the status line read the same way. */
 const HERE_TILE = { id: "received" as TileId, metric: "received" as MetricId, label: "Here", short: "Received", hint: "POs with parts that have arrived, open or closed" };
@@ -134,27 +164,25 @@ const DEFAULT_TILE: TileId = "notReceived";
 // expected meets required, so it opens on the POs that arrive too late.
 const TIMELINE_PICKS: TileId[] = ["after", "late", "notReceived"];
 const DEFAULT_TIMELINE_TILE: TileId = "after";
+// Basic's Exclude loose parts starts ticked (2026-12-03, by request), on both lists.
+const EXCLUDE_LOOSE_DEFAULT = true;
 
-// `ctx`: Advanced's context (today, the BOM's required dates, which POs have tracking).
-const inTile = (r: OpenPoRow, id: TileId, ctx: AdvContext) =>
+// `ctx`: Advanced's context (today, the BOM's required dates). `soonDays`: the n of Expected in n days.
+const inTile = (r: OpenPoRow, id: TileId, ctx: AdvContext, soonDays: number) =>
   id === "all"
     ? true
     : id === "after"
       ? arrivesAfterRequired(r, ctx.requiredByLine)
-      : id === "thisWeek"
-        ? matchesOption(r, "week", mondayOf(ctx.today), ctx)
-        : id === "nextWeek"
-          ? matchesOption(r, "week", addDays(mondayOf(ctx.today), 7), ctx)
-          : id === "tracking"
-            ? matchesOption(r, "tracking", "has", ctx)
-            : id === "leftToInvoice"
-              ? hasInvoiceBalance(r.leftToInvoice)
-              : r.money[id] > 0;
+      : id === "soon"
+        ? expectedWithin(r, ctx.today, soonDays)
+        : id === "leftToInvoice"
+          ? hasInvoiceBalance(r.leftToInvoice)
+          : r.money[id] > 0;
 // The jobs a PO is listed under on Project cards: under a Basic pick, only those whose own
 // lines meet it (shareMeetsPick), so a job whose share has all arrived isn't pulled in by
 // another job's late lines. `pick` null (Here, Advanced): every job the PO charges.
-const jobsFor = (r: OpenPoRow, pick: TileId | null, today: string, requiredByLine: ReadonlyMap<string, string>) =>
-  pick == null ? r.jobIds : r.jobIds.filter((j) => shareMeetsPick(r, j, pick, today, requiredByLine));
+const jobsFor = (r: OpenPoRow, pick: TileId | null, today: string, requiredByLine: ReadonlyMap<string, string>, soonDays: number) =>
+  pick == null ? r.jobIds : r.jobIds.filter((j) => shareMeetsPick(r, j, pick, today, requiredByLine, soonDays));
 // The pick a job's share must meet (jobsFor): the Basic pick while showing what's open.
 const sharePickOf = (mode: Mode, filterMode: FilterMode, basicTile: TileId | "here"): TileId | null =>
   mode === "open" && filterMode === "basic" && basicTile !== "here" ? basicTile : null;
@@ -412,60 +440,25 @@ const listColumns = (
  * One PO on a card. `dates`: its next line to arrive, expected and required (poDates), cut to
  * the card's job on a project card.
  */
-type CardPo = { row: OpenPoRow; money: OpenPoMoney; counts: LineCounts; dates: PoDates; jobId?: string };
+type CardPo = {
+  row: OpenPoRow;
+  money: OpenPoMoney;
+  counts: LineCounts;
+  dates: PoDates;
+  jobId?: string;
+  /** Split by assembly: the assembly this listing of the PO is under (a PO feeding several is listed under each). */
+  assembly?: string;
+};
 
-// A PO's parts, opened under its row on a card: one line each, most urgent first. Only the
-// card's job's lines on a project card. Description on hover, to keep each part to one line.
-const STATE_RANK: Record<string, number> = { outstanding: 0, coming: 1, here: 2 };
-function PoParts({ po, today, requiredByLine }: { po: CardPo; today: string; requiredByLine: ReadonlyMap<string, string> }) {
-  const lines = po.row.items
-    .filter((l) => po.jobId == null || l.jobId === po.jobId)
-    .map((l) => ({ l, s: lineState(l, today) }))
-    .sort((a, b) => (STATE_RANK[a.s ?? ""] ?? 3) - (STATE_RANK[b.s ?? ""] ?? 3) || (a.l.expected ?? "9").localeCompare(b.l.expected ?? "9"));
-  if (!lines.length) return <p className="text-label text-sdc-gray-400">No lines on this PO for this job.</p>;
-  return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto_auto_auto_auto] items-center gap-x-2.5 gap-y-1 pl-4 text-label">
-      {lines.map(({ l, s }) => {
-        const required = s && s !== "here" ? (requiredByLine.get(l.lineId) ?? null) : null;
-        const repromised = !!s && s !== "here" && !!l.original && !!l.expected && l.original !== l.expected;
-        return (
-          <Fragment key={l.lineId}>
-            <span className="truncate font-mono font-semibold text-sdc-navy" title={`${l.partNumber ?? "No part number"}${l.description ? `: ${l.description}` : ""}`}>
-              {l.partNumber ?? "–"}
-            </span>
-            <span className="text-right font-mono tabular-nums text-sdc-gray-600" title={l.receivedQty == null ? "No receiving data" : `${Math.min(l.receivedQty, l.quantity)} of ${l.quantity} received`}>
-              {l.quantity <= 0 ? "Credit" : isChargeLine(l) ? "Charge" : `${l.receivedQty == null ? "?" : Math.min(l.receivedQty, l.quantity)}/${l.quantity}`}
-            </span>
-            <span
-              className={`whitespace-nowrap font-mono ${
-                s === "outstanding"
-                  ? "font-semibold text-sdc-red-text"
-                  : s === "coming" && vsRequired(l.expected, required)?.onTime
-                    ? "text-sdc-green-text"
-                    : "text-sdc-gray-600"
-              }`}
-              title={repromised ? TIP.revised(l.original as string) : s === "outstanding" ? "Past its expected date and not all here" : undefined}
-            >
-              {!s ? "–" : s === "here" ? "Here" : l.expected ? fmtDate(l.expected) : "No date"}
-              {repromised && <span className="text-sdc-blue"> ↻</span>}
-            </span>
-            {/* When the BOM needs it; how Expected compares is on hover. */}
-            {s && s !== "here" ? <RequiredCell expected={l.expected} required={required} /> : <span className="text-sdc-gray-400">–</span>}
-            {s ? (
-              <span title={STATE_TIP[s]} className={`rounded-full px-1.5 text-micro font-bold ${STATE_CLS[s]}`}>
-                {STATE_LABEL[s]}
-              </span>
-            ) : (
-              <span className="text-sdc-gray-400" title="A credit, a shipping / fee / tariff charge, or no receiving data">
-                –
-              </span>
-            )}
-          </Fragment>
-        );
-      })}
-    </div>
-  );
-}
+/** A supplier card's Split by project: each project heading's words and hover text, by job number. */
+type ProjectHeads = { label: (jobId: string, rows: CardPo[]) => ReactNode; title: (jobId: string, rows: CardPo[]) => string };
+
+/** A card's Split by assembly: which assemblies a PO is listed under, and each heading's words and hover text. */
+type AssemblyHeads = {
+  keysOf: (c: CardPo) => string[];
+  label: (key: string, rows: CardPo[]) => ReactNode;
+  title: (key: string, rows: CardPo[]) => string;
+};
 
 // "Order cards by" (Cards) / "Order projects by" (Timeline) orders the cards or groups; the POs
 // inside the cards have their own order ("Order POs by", or a click on a column header).
@@ -474,11 +467,16 @@ function PoParts({ po, today, requiredByLine }: { po: CardPo; today: string; req
 // the first whenever a card had a late line, and "Soonest expected" was that minus late lines).
 // Labels and hover text depend on what the cards are and the Money pick: sortLabel / sortTip.
 // "name" (Job number / Supplier A–Z) is first and the default (2026-11-18, by request).
-const SORTS: { id: CardSort }[] = [{ id: "name" }, { id: "next" }, { id: "amount" }];
+// Project cards (2026-12-03, by request): build readiness instead of Biggest amount first,
+// Biggest readiness gain, Least ready first and Needed soonest (the Timeline's). Supplier cards
+// keep the amount: readiness is a job's, not a supplier's.
+const PROJECT_SORTS: CardSort[] = ["name", "gain", "least", "needed", "next"];
+const SUPPLIER_SORTS: CardSort[] = ["name", "depends", "next", "amount"];
 // The Timeline's own (2026-11-30): Needed soonest first and its default, then the cards' three.
 const TIMELINE_SORTS: TimelineGroupSort[] = ["needed", "name", "next", "amount"];
-type CardOrderable = { totals: Record<MetricId, number>; next: string | null };
+type CardOrderable = { totals: Record<MetricId, number>; next: string | null; needed: string | null; ready?: CardReadiness; dep?: number | null };
 const byDay = (a: string | null, b: string | null) => (a ?? "9999").localeCompare(b ?? "9999");
+const NO_READINESS: CardReadiness = { now: null, after: null };
 
 function cardOrder(sort: CardSort, metric: MetricId, a: CardOrderable, b: CardOrderable, byName: () => number): number {
   const amount = b.totals[metric] - a.totals[metric];
@@ -486,6 +484,11 @@ function cardOrder(sort: CardSort, metric: MetricId, a: CardOrderable, b: CardOr
   // The earliest date still to arrive: an overdue line's date is in the past, so the longest
   // overdue lead, then the soonest still to come; cards with everything here go last.
   if (sort === "next") return byDay(a.next, b.next) || amount;
+  // The earliest BOM required date among the card's POs still to arrive; none last.
+  if (sort === "needed") return byDay(a.needed, b.needed) || byName();
+  if (sort === "gain" || sort === "least") return readinessOrder(sort, a.ready ?? NO_READINESS, b.ready ?? NO_READINESS) || byName();
+  // Supplier cards: the most depended on first (the biggest share of missing); none last.
+  if (sort === "depends") return (b.dep ?? -1) - (a.dep ?? -1) || amount || byName();
   return amount;
 }
 
@@ -496,6 +499,8 @@ function groupCard(pos: CardPo[], metric: MetricId) {
   const next = pos.map((p) => p.dates.expected).filter((d): d is string => !!d);
   return {
     next: next.length ? next.reduce((a, b) => (a <= b ? a : b)) : null,
+    // Needed soonest: as the Timeline's, among the POs still to arrive.
+    needed: earliestDay(pos.filter((p) => p.dates.outstanding).map((p) => p.dates.required)),
     pos: [...pos].sort((a, b) => b.money[metric] - a.money[metric]),
     ordered: ms.reduce((s, m) => s + m.ordered, 0),
     received: ms.reduce((s, m) => s + m.received, 0),
@@ -591,19 +596,20 @@ function OpenPoCard({
   poSort,
   onPoSort,
   bySupplier,
+  byAssembly,
+  byProject,
   supplierColumn,
   amountInHeader,
   listHeight,
-  today,
+  readiness,
+  dependence,
+  foldDefault,
   requiredState,
-  requiredByLine,
   tracking,
   onOpenCard,
 }: {
   /** Tracking numbers by PO number, from Total ETO, for the Tracking column. */
   tracking: { state: RequiredState; byPo: ReadonlyMap<string, PoTrackingNumbers> };
-  /** BOM required dates by line, for the parts shown when a PO row is opened. */
-  requiredByLine: ReadonlyMap<string, string>;
   title: ReactNode;
   titleTip: string;
   /** What comes before "x/y items received", e.g. "8 POs" or "3 POs · 2 jobs". */
@@ -611,7 +617,6 @@ function OpenPoCard({
   avatar?: ReactNode;
   /** The selected tile; its `metric` is the money the subtitle shows. */
   metric: (typeof TILES)[number] | typeof HERE_TILE;
-  today: string;
   requiredState: RequiredState;
   /** A click anywhere on the card (not a row): the card's details, every PO line by line. */
   onOpenCard: () => void;
@@ -623,16 +628,48 @@ function OpenPoCard({
   poSort: ListCardSort | null;
   onPoSort: (id: string) => void;
   bySupplier?: boolean;
+  /** Project cards: POs under their assembly (each row's `assembly`), and under supplier inside it when `bySupplier`. */
+  byAssembly?: AssemblyHeads;
+  /** Supplier cards: POs under the project they charge (each row's `jobId`, one row per job), assemblies inside when `byAssembly`. */
+  byProject?: ProjectHeads;
   /** Project cards, ungrouped: a Supplier column. Supplier cards are the supplier already. */
   supplierColumn?: boolean;
   /** The cards are ordered by amount: the amount moves from the subtitle to the header's right, in bold. */
   amountInHeader?: boolean;
   /** The PO list's height in CSS px, from the Card size slider. */
   listHeight: number;
+  /**
+   * Project cards: the bar is the job's readiness now → once the card's POs arrive (percent,
+   * null when there is none to show), with its hover text. Without it, lines received.
+   */
+  readiness?: { now: number | null; after: number | null; title: string };
+  /** Supplier cards: how much their POs' jobs depend on them (percent of missing; null: nothing to show), with hover text. */
+  dependence?: { pct: number | null; title: string };
+  /** Project cards: how their headings start, from the page's Collapse all / Expand all (ListCard's foldDefault). */
+  foldDefault?: { collapsed: boolean; reset: number };
 }) {
   const p = pct(counts.received, counts.lines);
   const valuePct = pct(money.received, money.ordered);
   const supplierOf = ({ row }: CardPo) => row.suppliers.join(", ") || "No supplier";
+  // A heading per supplier: the card's split, or inside each assembly's when split by assembly too.
+  const supplierGroups: ListCardGroupBy<CardPo> = {
+    key: supplierOf,
+    label: (name, rows) => {
+      const c = rows.reduce((acc, r) => addCounts(acc, r.counts), NO_COUNTS);
+      return (
+        <>
+          {name}
+          <span className="font-normal text-sdc-gray-400">
+            {" "}
+            · {rows.length} {rows.length === 1 ? "PO" : "POs"} · {c.received}/{c.lines} lines
+          </span>
+        </>
+      );
+    },
+    title: (name, rows) => `${name}: ${rows.length} ${rows.length === 1 ? "PO" : "POs"}${byAssembly ? " under this assembly" : " on this job"}. Click to show or hide them`,
+  };
+  // Split by assembly: each PO once per assembly its lines are for (byAssembly.keysOf).
+  const listed = byAssembly ? pos.flatMap((c) => byAssembly.keysOf(c).map((assembly) => ({ ...c, assembly }))) : pos;
   const columns: ListCardColumn<CardPo>[] = [
     {
       id: "po",
@@ -643,19 +680,12 @@ function OpenPoCard({
       // instead of all of it opening a gap after the PO number.
       width: "auto",
       sortValue: ({ row }) => row.poNumber,
-      // The PO number opens the PO panel; the rest of the row opens its parts in place.
+      // The whole row opens the PO panel (2026-12-03, by request: no more parts unfolding in
+      // the card; the panel shows the PO's lines and what they do for the build).
       render: ({ row }) => (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenPo(row);
-          }}
-          className="block max-w-full truncate font-mono text-note font-semibold text-sdc-blue underline decoration-dotted underline-offset-2 hover:text-sdc-navy"
-          title={`${poTip(row)}. Click to open the PO`}
-        >
+        <span className="block max-w-full truncate font-mono text-note font-semibold text-sdc-blue" title={poTip(row)}>
           {row.poNumber}
-        </button>
+        </span>
       ),
     },
     ...(supplierColumn
@@ -786,42 +816,72 @@ function OpenPoCard({
       figure={amountInHeader ? { value: usd(money[metric.metric]), label: METRIC_PHRASE[metric.metric], title: `${amountTip}. The cards are ordered by this, biggest first` } : undefined}
       avatar={avatar}
       badge={{ text: chip.text, className: chip.cls, title: chip.tip }}
-      progress={{
-        pct: p,
-        barClassName: linesBar(p),
-        label: `${p}%`,
-        labelClassName: `w-9 ${linesText(p)}`,
-        title: `${p}% received: ${countsText(counts)}. By value, ${valuePct}% has arrived (${usdExact(money.received)} of ${usdExact(money.ordered)})`,
-      }}
+      progress={
+        dependence
+          ? // Supplier cards (2026-12-03, by request): the share of what their jobs still miss
+            // that this supplier's POs bring. One colour, as the readiness bar.
+            {
+              pct: dependence.pct ?? 0,
+              barClassName: READY_NOW_BAR,
+              label:
+                dependence.pct == null ? (
+                  "–"
+                ) : (
+                  <>
+                    {dependence.pct}% <span className="font-normal text-sdc-gray-400">of missing</span>
+                  </>
+                ),
+              labelClassName: `whitespace-nowrap ${dependence.pct == null ? "text-sdc-gray-400" : "text-sdc-navy"}`,
+              title: dependence.title,
+            }
+          : readiness
+          ? // Project cards (2026-12-03, by request): job readiness in one colour, and a lighter
+            // segment on from it for what the POs on the card add once they arrive.
+            {
+              pct: readiness.now ?? 0,
+              barClassName: READY_NOW_BAR,
+              then: readiness.after != null ? { pct: readiness.after, barClassName: READY_THEN_BAR } : undefined,
+              label:
+                readiness.now == null ? (
+                  "–"
+                ) : readiness.after != null && readiness.after > readiness.now ? (
+                  <>
+                    {readiness.now}% <span className="font-normal text-sdc-gray-400">→</span> {readiness.after}%
+                  </>
+                ) : (
+                  `${readiness.now}%`
+                ),
+              labelClassName: `whitespace-nowrap ${readiness.now == null ? "text-sdc-gray-400" : "text-sdc-navy"}`,
+              title: readiness.title,
+            }
+          : {
+              pct: p,
+              barClassName: linesBar(p),
+              label: `${p}%`,
+              labelClassName: `w-9 ${linesText(p)}`,
+              title: `${p}% received: ${countsText(counts)}. By value, ${valuePct}% has arrived (${usdExact(money.received)} of ${usdExact(money.ordered)})`,
+            }
+      }
       columns={columns}
-      rows={pos}
-      rowKey={({ row }) => row.poNumber}
-      expand={{
-        render: (po) => <PoParts po={po} today={today} requiredByLine={requiredByLine} />,
-        title: (_, open) => (open ? "Click to hide the parts" : "Click to show this PO's parts. The PO number opens the full PO"),
-      }}
+      rows={listed}
+      // A PO under two assemblies is two rows: keyed by both, so each opens on its own.
+      rowKey={({ row, assembly, jobId }) => (assembly == null && !byProject ? row.poNumber : `${row.poNumber}\u0000${byProject ? (jobId ?? "") : ""}\u0000${assembly ?? ""}`)}
+      onRowClick={(po) => onOpenPo(po.row)}
+      rowTitle={({ row }) => `Open PO ${row.poNumber}: its lines, and what they do for the build`}
       sort={poSort}
       onSort={onPoSort}
       groupBy={
-        bySupplier
-          ? {
-              key: supplierOf,
-              label: (name, rows) => {
-                const c = rows.reduce((acc, r) => addCounts(acc, r.counts), NO_COUNTS);
-                return (
-                  <>
-                    {name}
-                    <span className="font-normal text-sdc-gray-400">
-                      {" "}
-                      · {rows.length} {rows.length === 1 ? "PO" : "POs"} · {c.received}/{c.lines} lines
-                    </span>
-                  </>
-                );
-              },
-              title: (name, rows) => `${name}: ${rows.length} ${rows.length === 1 ? "PO" : "POs"} on this job. Click to show or hide them`,
-            }
-          : undefined
+        // Supplier cards split by project (2026-12-03, by request): project headings, with the
+        // assemblies inside each when split by assembly too (an assembly is one job's).
+        byProject
+          ? { key: (c) => c.jobId ?? "", label: byProject.label, title: byProject.title, sub: byAssembly ? { key: (c) => c.assembly ?? "", label: byAssembly.label, title: byAssembly.title } : undefined }
+          : byAssembly
+            ? { key: (c) => c.assembly ?? "", label: byAssembly.label, title: byAssembly.title, sub: bySupplier ? supplierGroups : undefined }
+            : bySupplier
+              ? supplierGroups
+              : undefined
       }
+      foldDefault={foldDefault}
     />
   );
 }
@@ -849,12 +909,36 @@ function OptionList<T extends string>({
   label: string;
   value: T;
   onChange: (v: T) => void;
-  options: { value: T; label: ReactNode; detail?: ReactNode; tone?: "danger"; title?: string }[];
+  options: { value: T; label: ReactNode; detail?: ReactNode; tone?: "danger"; title?: string; days?: DaysInput }[];
 }) {
   return (
     <div role="group" aria-label={label} className="flex flex-col gap-0.5">
       {options.map((o) => {
         const on = o.value === value;
+        const cls = `flex items-baseline justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs motion-interactive ${
+          on ? "border-sdc-navy bg-sdc-blue-light/50 font-semibold text-sdc-navy" : "border-transparent text-sdc-gray-600 hover:border-sdc-border hover:bg-white"
+        }`;
+        // A pick with a number typed in it (Expected in [n] days): a button can't hold an input,
+        // so the row is a box and the button stretches over it (after:inset-0) with the input
+        // above. Typing in the box picks it too.
+        if (o.days)
+          return (
+            <div key={o.value} title={o.title} className={`relative ${cls}`}>
+              <span className="flex min-w-0 items-baseline gap-1">
+                <button
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => onChange(o.value)}
+                  className="shrink-0 text-left after:absolute after:inset-0 after:rounded-md after:content-['']"
+                >
+                  {o.days.before}
+                </button>
+                <DaysField days={o.days} onFocus={() => onChange(o.value)} />
+                <span className="shrink-0">{o.days.after}</span>
+              </span>
+              {o.detail != null && <span className="shrink-0 tabular-nums">{o.detail}</span>}
+            </div>
+          );
         return (
           <button
             key={o.value}
@@ -862,9 +946,7 @@ function OptionList<T extends string>({
             aria-pressed={on}
             onClick={() => onChange(o.value)}
             title={o.title}
-            className={`flex items-baseline justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs motion-interactive ${
-              on ? "border-sdc-navy bg-sdc-blue-light/50 font-semibold text-sdc-navy" : "border-transparent text-sdc-gray-600 hover:border-sdc-border hover:bg-white"
-            }`}
+            className={cls}
           >
             <span className="min-w-0 truncate">{o.label}</span>
             {o.detail != null && <span className={`shrink-0 tabular-nums ${o.tone === "danger" ? "font-semibold text-red-700" : ""}`}>{o.detail}</span>}
@@ -875,38 +957,75 @@ function OptionList<T extends string>({
   );
 }
 
+/** The number typed in an OptionList pick: "Expected in [7] days". */
+type DaysInput = { before: string; after: string; value: number; onChange: (n: number) => void; max: number; label: string };
+
+// The typed n. What's typed shows as typed; a whole number from 1 to `max` applies at once,
+// anything else goes back to the last good one on leaving the box. The arrow keys step it.
+function DaysField({ days, onFocus }: { days: DaysInput; onFocus?: () => void }) {
+  const [draft, setDraft] = useState(String(days.value));
+  // n changed from outside (restored from this browser, or typed in the other box: Basic and
+  // Advanced share it): show it. A valid number typed here is the same n, so nothing jumps.
+  const [shown, setShown] = useState(days.value);
+  if (days.value !== shown) {
+    setShown(days.value);
+    setDraft(String(days.value));
+  }
+  return (
+    <input
+      type="number"
+      inputMode="numeric"
+      min={1}
+      max={days.max}
+      step={1}
+      aria-label={days.label}
+      value={draft}
+      onFocus={onFocus}
+      onChange={(e) => {
+        setDraft(e.target.value);
+        const n = Number(e.target.value);
+        if (e.target.value.trim() !== "" && Number.isInteger(n) && n >= 1 && n <= days.max) days.onChange(n);
+      }}
+      onBlur={() => setDraft(String(days.value))}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+      }}
+      className="relative z-10 w-9 rounded border border-sdc-border bg-white px-1 py-0 text-center text-xs font-semibold tabular-nums text-sdc-navy [appearance:textfield] focus:border-sdc-navy focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+    />
+  );
+}
+
 // Advanced's checkboxes: any number ticked, each with the POs it would leave and hover text.
+// (Basic's Has tracking box too, where a count is "with the pick below": `countOf`.)
 function CheckList({
   label,
   options,
   selected,
   onToggle,
+  countOf = "with the other ticks",
 }: {
   label: string;
   options: { id: string; label: string; count: number | undefined; tip: string }[];
   selected: ReadonlySet<string>;
   onToggle: (id: string) => void;
+  countOf?: string;
 }) {
   return (
     <div role="group" aria-label={label} className="flex flex-col gap-0.5">
       {options.map((o) => {
         const on = selected.has(o.id);
+        const title = `${o.tip}. ${o.count ?? 0} ${o.count === 1 ? "PO" : "POs"} ${countOf}. Click to ${on ? "untick" : "tick"}`;
+        const cls = `flex items-baseline gap-2 rounded-md border px-2 py-1 text-left text-xs motion-interactive ${
+          on ? "border-sdc-navy bg-sdc-blue-light/50 font-semibold text-sdc-navy" : "border-transparent text-sdc-gray-600 hover:border-sdc-border hover:bg-white"
+        }`;
+        const count = <span className={`shrink-0 tabular-nums ${o.count ? "" : "text-sdc-gray-400"}`}>{o.count ?? 0}</span>;
         return (
-          <button
-            key={o.id}
-            type="button"
-            aria-pressed={on}
-            onClick={() => onToggle(o.id)}
-            title={`${o.tip}. ${o.count ?? 0} ${o.count === 1 ? "PO" : "POs"} with the other ticks. Click to ${on ? "untick" : "tick"}`}
-            className={`flex items-baseline gap-2 rounded-md border px-2 py-1 text-left text-xs motion-interactive ${
-              on ? "border-sdc-navy bg-sdc-blue-light/50 font-semibold text-sdc-navy" : "border-transparent text-sdc-gray-600 hover:border-sdc-border hover:bg-white"
-            }`}
-          >
+          <button key={o.id} type="button" aria-pressed={on} onClick={() => onToggle(o.id)} title={title} className={cls}>
             <span aria-hidden className="w-3 shrink-0">
               {on ? "☑" : "☐"}
             </span>
             <span className="min-w-0 flex-1 truncate">{o.label}</span>
-            <span className={`shrink-0 tabular-nums ${o.count ? "" : "text-sdc-gray-400"}`}>{o.count ?? 0}</span>
+            {count}
           </button>
         );
       })}
@@ -931,8 +1050,15 @@ export function OpenPosClient({
   const [tile, setTile] = useState<TileId | "here">(DEFAULT_TILE);
   // The Timeline's own Basic pick (TIMELINE_PICKS).
   const [timelineTile, setTimelineTile] = useState<TileId>(DEFAULT_TIMELINE_TILE);
+  // Basic's n of "Expected in n days" (kept by Clear filters: it's how far ahead, not a filter
+  // on its own), and its Has tracking box, on top of either list's pick (2026-12-03).
+  const [soonDays, setSoonDays] = useState(SOON_DAYS_DEFAULT);
+  const [trackedOnly, setTrackedOnly] = useState(false);
   const [filterMode, setFilterMode] = useState<FilterMode>("basic");
-  const [adv, setAdv] = useState<AdvFilters>(NO_ADV_FILTERS);
+  const [advState, setAdv] = useState<AdvFilters>(NO_ADV_FILTERS);
+  // Every group present: state kept from before a group was added (a page open across an
+  // update) has none for it, which is nothing ticked.
+  const adv = useMemo(() => ({ ...NO_ADV_FILTERS, ...advState }), [advState]);
   const [view, setViewState] = useState<View>(initial?.view ?? "cards");
   // The view goes into the URL as it changes (no navigation), so a reload or a shared link
   // comes back to it. Writing only `view` drops a landing's job / supplier / po: they were a
@@ -995,8 +1121,12 @@ export function OpenPosClient({
   const supplierColumn = groupBy === "projects" && !bySupplier;
   const dropSupplierSort = () => setPoSort((s) => (s?.id === "supplier" ? null : s));
   const chooseGroupBy = (g: GroupBy) => {
+    setLandingKeep(null);
     setGroupBy(g);
     if (g === "suppliers") dropSupplierSort();
+    // A card order the other grouping doesn't have (readiness is a job's, amount stays with
+    // suppliers) goes back to the default.
+    if (!(g === "projects" ? PROJECT_SORTS : SUPPLIER_SORTS).includes(sort)) setSort("name");
   };
   const toggleBySupplier = () => {
     setBySupplier((v) => !v);
@@ -1057,6 +1187,68 @@ export function OpenPosClient({
     };
   }, [data.rows]);
 
+  // Split by assembly (2026-12-03, by request): each job's assemblies with a part on its open PO
+  // lines, from the Build Readiness snapshot (open-pos-assemblies.ts). Read once the page is up,
+  // with each job's ItemIDs; a job missing from `byJob` has no snapshot with assemblies yet.
+  const [byAssembly, setByAssembly] = useState(false);
+  // Supplier cards' Split by project (2026-12-03, by request).
+  const [byProject, setByProject] = useState(false);
+  // Collapse all / Expand all: how every project card's headings start; `reset` clears the
+  // headings opened or shut by hand (ListCard foldDefault).
+  const [foldAll, setFoldAll] = useState({ collapsed: false, reset: 0 });
+  const [assemblies, setAssemblies] = useState<{ state: RequiredState; byJob: ReadonlyMap<string, JobAssemblies> }>({ state: "loading", byJob: new Map() });
+  useEffect(() => {
+    let live = true;
+    // Here's POs too (closed ones included): Here can be split by assembly, and a part only on a
+    // closed PO, or a job whose POs are all closed, would otherwise read as loose or as no data.
+    const byJob = new Map<string, Set<number>>();
+    for (const r of [...data.rows, ...data.here]) for (const l of r.items) if (l.itemId != null) byJob.set(l.jobId, (byJob.get(l.jobId) ?? new Set()).add(l.itemId));
+    const items = Object.fromEntries([...byJob].map(([j, ids]) => [j, [...ids]]));
+    loadOpenPoAssemblies(items)
+      .then((res) => live && setAssemblies(res.ok ? { state: "ok", byJob: new Map(Object.entries(res.byJob)) } : { state: "failed", byJob: new Map() }))
+      .catch(() => live && setAssemblies({ state: "failed", byJob: new Map() }));
+    return () => {
+      live = false;
+    };
+  }, [data.rows, data.here]);
+  // Each job's ItemID → assemblies lookup, and each open PO's place against them ("in",
+  // "loose", "nodata") for the Assembly filters. Empty until the assemblies are read.
+  const assemblyIndexByJob = useMemo(() => new Map([...assemblies.byJob].map(([j, a]) => [j, assemblyIndex(a.units)])), [assemblies.byJob]);
+  const assemblyOf = useMemo(
+    () => (assemblies.state === "ok" ? new Map(data.rows.map((r) => [r.poNumber, assemblyStatusOf(r, assemblyIndexByJob)])) : new Map<string, Set<string>>()),
+    [assemblies.state, data.rows, assemblyIndexByJob],
+  );
+  // Basic's "Exclude loose parts" (2026-12-03, by request), on top of either list's pick.
+  // Ticked to start, and Clear filters ticks it again (by request: opening a PO to find it is
+  // only loose parts is the thing to avoid), so it isn't counted as a filter being on.
+  const [excludeLoose, setExcludeLoose] = useState(EXCLUDE_LOOSE_DEFAULT);
+  // Advanced's ticks as they apply: a group whose source is still loading or couldn't be read
+  // shows a note in place of its boxes, so its ticks (kept from an earlier visit, say) are left
+  // out rather than emptying the page with nothing on screen to untick. They come back with it.
+  const advApplied = useMemo(
+    () => ({
+      ...adv,
+      required: required.state === "ok" ? adv.required : NO_ADV_FILTERS.required,
+      tracking: tracking.state === "ok" ? adv.tracking : NO_ADV_FILTERS.tracking,
+      assembly: assemblies.state === "ok" ? adv.assembly : NO_ADV_FILTERS.assembly,
+    }),
+    [adv, required.state, tracking.state, assemblies.state],
+  );
+  // Which lines' deliveries "readiness once these arrive" counts (2026-12-03, by request): under a
+  // pick about when parts arrive (Expected in n days, Late, Advanced's Expected and Timing), only
+  // the lines in it; otherwise every line still to come. Here: every line.
+  const countsLine = useMemo(
+    () =>
+      mode !== "open"
+        ? undefined
+        : readinessLines(
+            filterMode === "basic" ? { basic: true, tile: basicTile } : { basic: false, expected: advApplied.expected, timing: advApplied.timing },
+            data.asOf,
+            soonDays,
+          ),
+    [mode, filterMode, basicTile, advApplied.expected, advApplied.timing, data.asOf, soonDays],
+  );
+
   // Here has no timeline (nothing to place on it), but the Timeline has its own Basic list
   // without Here (2026-11-20), so every view can always be picked.
   const shownView: View = view;
@@ -1071,7 +1263,7 @@ export function OpenPosClient({
   const sideHeight = useFillHeight(sideRef, shownView === "timeline", true);
   const sideCap = shownView !== "timeline" ? "calc(var(--app-vh) - 2rem)" : sideHeight ? `${sideHeight}px` : "none";
   // Advanced has no Money pick: the cards show All open's amount (left to invoice).
-  const cur = mode === "here" ? HERE_TILE : filterMode === "advanced" ? TILES[0] : (TILES.find((t) => t.id === basicTile) ?? TILES[0]);
+  const cur = mode === "here" ? HERE_TILE : filterMode === "advanced" ? TILES[0] : soonTile(TILES.find((t) => t.id === basicTile) ?? TILES[0], soonDays, data.asOf);
   const metric = cur.metric;
   // Every loaded job, not only those with open POs: a closed PO can be on a job with nothing open.
   const jobName = useMemo(() => new Map(data.allJobs.map((j) => [j.jobId, j.jobName])), [data.allJobs]);
@@ -1093,50 +1285,131 @@ export function OpenPosClient({
   // date), Outstanding while any is past its expected date. A PO can be both.
   // What the Advanced tests need beyond the PO: today, the BOM's required dates, job statuses.
   const advCtx = useMemo(
-    () => ({ today: data.asOf, requiredByLine: required.byLine, jobStatus: new Map(data.allJobs.map((j) => [j.jobId, j.status])), trackedPos }),
-    [data.asOf, required.byLine, data.allJobs, trackedPos],
+    () => ({ today: data.asOf, requiredByLine: required.byLine, jobStatus: new Map(data.allJobs.map((j) => [j.jobId, j.status])), trackedPos, assemblyOf, soonDays }),
+    [data.asOf, required.byLine, data.allJobs, trackedPos, assemblyOf, soonDays],
   );
-  // Advanced's Expected week choices: before this week, this week and the next ones, later, no date.
-  const weekOpts = useMemo(() => weekOptions(data.asOf), [data.asOf]);
+  // Advanced's Expected choices: before today, in n days (Basic's n), later, no date.
+  const expectedOpts = useMemo(() => expectedOptions(data.asOf, soonDays), [data.asOf, soonDays]);
   // Advanced's job-status choices: every status of a loaded job.
   const statusOptions = useMemo(() => [...new Set(data.allJobs.map((j) => j.status))].sort(), [data.allJobs]);
+
+  // ── Filters and layout kept per browser (open-pos-prefs.ts, 2026-12-03, by request) ──────
+  // Restored once, after the first render: localStorage isn't there on the server, so reading it
+  // in useState would make the hydration render disagree. Saved on every change after that,
+  // never before (`restored`), so the defaults of the first render can't overwrite what's kept.
+  // A landing on a job or supplier (the URL) keeps its own grouping.
+  const [restored, setRestored] = useState(false);
+  // Arrived on a job or supplier by link: the grouping and card order kept from before, saved in
+  // place of the landing's until the user picks a grouping or an order themselves.
+  const [landingKeep, setLandingKeep] = useState<{ groupBy?: string; sort?: string } | null>(null);
+  useEffect(() => {
+    const p = readOpenPosPrefs(
+      {
+        tile: ["soon", "notReceived", "late", "here", "all"],
+        timelineTile: TIMELINE_PICKS,
+        filterMode: ["basic", "advanced"],
+        groupBy: ["projects", "suppliers"],
+        sort: (g) => (g === "projects" ? PROJECT_SORTS : SUPPLIER_SORTS),
+        timelineSort: TIMELINE_SORTS,
+        dotsBy: ["status", "required"],
+        adv: {
+          received: ADV_OPTIONS.received.map((o) => o.id),
+          timing: ADV_OPTIONS.timing.map((o) => o.id),
+          invoiced: ADV_OPTIONS.invoiced.map((o) => o.id),
+          required: ADV_OPTIONS.required.map((o) => o.id),
+          expected: expectedOptions(data.asOf, SOON_DAYS_DEFAULT).map((o) => o.id),
+          tracking: ADV_OPTIONS.tracking.map((o) => o.id),
+          assembly: ADV_OPTIONS.assembly.map((o) => o.id),
+          jobStatus: statusOptions,
+        },
+      },
+      initial?.focus ? groupBy : "projects",
+    );
+    /* eslint-disable react-hooks/set-state-in-effect -- a one-time restore after hydration, as ProjectViewsMenu.tsx does */
+    if (p.tile) setTile(p.tile as TileId | "here");
+    if (p.timelineTile) setTimelineTile(p.timelineTile as TileId);
+    if (p.soonDays != null) setSoonDays(p.soonDays);
+    if (p.trackedOnly != null) setTrackedOnly(p.trackedOnly);
+    if (p.excludeLoose != null) setExcludeLoose(p.excludeLoose);
+    if (p.filterMode) setFilterMode(p.filterMode as FilterMode);
+    if (p.adv) setAdv({ ...NO_ADV_FILTERS, ...Object.fromEntries(Object.entries(p.adv).map(([k, ids]) => [k, new Set(ids)])) });
+    if (p.groupBy && !initial?.focus) setGroupBy(p.groupBy as GroupBy);
+    if (p.sort && (!initial?.focus || (groupBy === "projects" ? PROJECT_SORTS : SUPPLIER_SORTS).includes(p.sort as CardSort))) setSort(p.sort as CardSort);
+    if (p.timelineSort) setTimelineSort(p.timelineSort as TimelineGroupSort);
+    if (p.bySupplier != null) setBySupplier(p.bySupplier);
+    if (p.byAssembly != null) setByAssembly(p.byAssembly);
+    if (p.byProject != null) setByProject(p.byProject);
+    if (p.dotsBy) setDotsBy(p.dotsBy as DotsBy);
+    // A landing's grouping is for this visit: what was kept stays kept (see `landingKeep`).
+    if (initial?.focus) setLandingKeep({ groupBy: p.groupBy, sort: p.sort });
+    setRestored(true);
+    /* eslint-enable react-hooks/set-state-in-effect */
+    // Once, on arrival: later changes are the user's own and are saved below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // How many POs each box would leave, on top of the search and the other groups' ticks.
   const advCount = useMemo(
     () =>
-      advCounts(searchRows(data.rows, searchIn, query), adv, advCtx, {
+      advCounts(searchRows(data.rows, searchIn, query), advApplied, advCtx, {
         received: ADV_OPTIONS.received.map((o) => o.id),
         timing: ADV_OPTIONS.timing.map((o) => o.id),
         invoiced: ADV_OPTIONS.invoiced.map((o) => o.id),
         required: ADV_OPTIONS.required.map((o) => o.id),
-        week: weekOpts.map((o) => o.id),
+        expected: expectedOpts.map((o) => o.id),
         tracking: ADV_OPTIONS.tracking.map((o) => o.id),
+        assembly: ADV_OPTIONS.assembly.map((o) => o.id),
         jobStatus: statusOptions,
       }),
-    [data.rows, searchIn, query, adv, advCtx, weekOpts, statusOptions],
+    [data.rows, searchIn, query, advApplied, advCtx, expectedOpts, statusOptions],
   );
 
+  // Basic's Has tracking box narrows the open POs under either list's pick. Here isn't read for
+  // tracking (open POs only), so it doesn't apply there.
+  // Only once tracking is read: until then (or if it can't be) the box is a note, nothing to untick.
+  const trackFilter = filterMode === "basic" && mode === "open" && trackedOnly && tracking.state === "ok";
+  // Basic's Exclude loose parts: only once the assemblies are read (until then no part is known
+  // to be loose). Open POs only, like Has tracking.
+  const assemblyFilter = filterMode === "basic" && mode === "open" && excludeLoose && assemblies.state === "ok";
   const shown = useMemo(
     () =>
       searchRows(
         mode === "here"
           ? data.here
           : filterMode === "basic"
-            ? data.rows.filter((r) => inTile(r, basicTile as TileId, advCtx))
-            : data.rows.filter((r) => advMatch(r, adv, advCtx)),
+            ? data.rows.filter(
+                (r) =>
+                  inTile(r, basicTile as TileId, advCtx, soonDays) &&
+                  (!trackFilter || trackedPos.has(r.poNumber)) &&
+                  (!assemblyFilter || !onlyLooseParts(assemblyOf.get(r.poNumber))),
+              )
+            : data.rows.filter((r) => advMatch(r, advApplied, advCtx)),
         searchIn,
         query,
       ),
-    [mode, data.rows, data.here, filterMode, basicTile, adv, advCtx, searchIn, query],
+    [mode, data.rows, data.here, filterMode, basicTile, advApplied, advCtx, soonDays, trackFilter, trackedPos, assemblyFilter, assemblyOf, searchIn, query],
   );
 
+  // Each pick's POs, value and jobs, with Basic's two boxes applied when ticked, so a count is
+  // what picking it lists. For the boxes: `tracked`, how many of the pick's POs have tracking
+  // (with the loose-parts box applied); `loose`, how many are loose parts only (with tracking applied).
   const tiles = useMemo(
     () =>
       TILES.map((t) => {
-        const rows = data.rows.filter((r) => inTile(r, t.id, advCtx));
-        const jobs = new Set(rows.flatMap((r) => jobsFor(r, t.id, data.asOf, required.byLine))).size;
-        return { ...t, value: sumMoney(rows.map((r) => r.money), t.metric), pos: rows.length, jobs };
+        const all = data.rows.filter((r) => inTile(r, t.id, advCtx, soonDays));
+        const keepAssembly = (r: OpenPoRow) => !(excludeLoose && assemblies.state === "ok") || !onlyLooseParts(assemblyOf.get(r.poNumber));
+        const keepTracking = (r: OpenPoRow) => !trackedOnly || tracking.state !== "ok" || trackedPos.has(r.poNumber);
+        const rows = all.filter((r) => keepAssembly(r) && keepTracking(r));
+        const jobs = new Set(rows.flatMap((r) => jobsFor(r, t.id, data.asOf, required.byLine, soonDays))).size;
+        return {
+          ...soonTile(t, soonDays, data.asOf),
+          value: sumMoney(rows.map((r) => r.money), t.metric),
+          pos: rows.length,
+          jobs,
+          tracked: all.filter((r) => keepAssembly(r) && trackedPos.has(r.poNumber)).length,
+          loose: all.filter((r) => keepTracking(r) && onlyLooseParts(assemblyOf.get(r.poNumber))).length,
+        };
       }),
-    [data.rows, data.asOf, required.byLine, advCtx],
+    [data.rows, data.asOf, required.byLine, advCtx, soonDays, trackedOnly, tracking.state, trackedPos, excludeLoose, assemblies.state, assemblyOf],
   );
   // The timeline drawing only the rows that arrive after they're required (its Basic pick):
   // on a project row a split PO is dated by that job's lines, so not every row of a listed PO is.
@@ -1145,8 +1418,8 @@ export function OpenPosClient({
   // The jobs each shown PO goes under on the project cards (jobsFor), and how many there are.
   const sharePick = sharePickOf(mode, filterMode, basicTile);
   const shownShares = useMemo(
-    () => shown.map((row) => ({ row, jobs: new Set(jobsFor(row, sharePick, data.asOf, required.byLine)) })),
-    [shown, sharePick, data.asOf, required.byLine],
+    () => shown.map((row) => ({ row, jobs: new Set(jobsFor(row, sharePick, data.asOf, required.byLine, soonDays)) })),
+    [shown, sharePick, data.asOf, required.byLine, soonDays],
   );
   const shownJobs = new Set(shownShares.flatMap((x) => [...x.jobs])).size;
 
@@ -1168,10 +1441,15 @@ export function OpenPosClient({
             },
           ]);
     return [...by]
-      .map(([jobId, pos]) => ({ jobId, name: jobName.get(jobId) ?? "", ...groupCard(pos, metric) }))
+      .map(([jobId, pos]) => {
+        // The card's readiness now and once its POs arrive (its bar), for the readiness orders.
+        const job = assemblies.state === "ok" ? assemblies.byJob.get(jobId)?.job : null;
+        const r = job ? assemblyReadiness(job, incomingByItem(pos.map((c) => c.row), jobId, countsLine)) : NO_READINESS;
+        return { jobId, name: jobName.get(jobId) ?? "", ...groupCard(pos, metric), ready: { now: r.now, after: r.after } };
+      })
       .sort((a, b) => cardOrder(sort, metric, a, b, () => a.jobId.localeCompare(b.jobId, undefined, { numeric: true })));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- data.asOf: without it the React Compiler cannot keep this memo and skips the component (tried 2026-11-16)
-  }, [shownShares, metric, sort, jobName, data.asOf, required.byLine]);
+  }, [shownShares, metric, sort, jobName, data.asOf, required.byLine, assemblies.state, assemblies.byJob, countsLine]);
 
   // One card per vendor, whole-PO amounts (a vendor's PO is the vendor's, whichever jobs it charges).
   const suppliers = useMemo(() => {
@@ -1184,10 +1462,14 @@ export function OpenPosClient({
       ]);
     }
     return [...by]
-      .map(([name, pos]) => ({ name, jobs: new Set(pos.flatMap((p) => p.row.jobIds)).size, ...groupCard(pos, metric) }))
+      .map(([name, pos]) => {
+        // How much the jobs these POs charge depend on this supplier (open-pos-assemblies.ts).
+        const dependence = assemblies.state === "ok" ? supplierDependence(pos.map((p) => p.row), assemblies.byJob, countsLine) : null;
+        return { name, jobs: new Set(pos.flatMap((p) => p.row.jobIds)).size, ...groupCard(pos, metric), dependence, dep: dependence?.pct ?? null };
+      })
       .sort((a, b) => cardOrder(sort, metric, a, b, () => a.name.localeCompare(b.name)));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- data.asOf: as for projects above
-  }, [shown, metric, sort, data.asOf, required.byLine]);
+  }, [shown, metric, sort, data.asOf, required.byLine, assemblies.state, assemblies.byJob, countsLine]);
 
   const tableColumns = useMemo(() => listColumns((r) => poDates(r.items, undefined, required.byLine), required.state, tracking), [required, tracking]);
 
@@ -1269,8 +1551,32 @@ export function OpenPosClient({
     : focusMissing && widened?.seq === focus.seq
       ? `${focusName} has nothing still to arrive among the POs shown.`
       : widened?.seq === focus.seq && widened.from !== "notReceived" && filterMode === "basic" && timelineTile === "notReceived"
-        ? `${focusName} has no POs that ${widened.from === "late" ? "are late" : "arrive after they're required"}, so this shows every PO still to arrive.`
+        ? `${focusName} has no POs${trackFilter ? " with tracking" : ""} that ${widened.from === "late" ? "are late" : "arrive after they're required"}, so this shows every PO still to arrive${trackFilter ? " with tracking" : ""}.`
         : undefined;
+  // Save the filters and layout picks on every change once restored (see `restored` above).
+  // Not the one-visit changes: a landing's grouping (`landingKeep`), and the Timeline pick a
+  // landing widened to Not yet received (`widened`), which saves as the pick it widened from.
+  useEffect(() => {
+    if (!restored) return;
+    const widenedPick = widened && focus && widened.seq === focus.seq && timelineTile === "notReceived" ? widened.from : timelineTile;
+    writeOpenPosPrefs({
+      tile,
+      timelineTile: widenedPick,
+      soonDays,
+      trackedOnly,
+      excludeLoose,
+      filterMode,
+      adv: Object.fromEntries(Object.entries(adv).map(([k, ids]) => [k, [...ids]])),
+      groupBy: landingKeep ? landingKeep.groupBy : groupBy,
+      sort: landingKeep ? landingKeep.sort : sort,
+      timelineSort,
+      bySupplier,
+      byAssembly,
+      byProject,
+      dotsBy,
+    });
+  }, [restored, tile, timelineTile, widened, focus, soonDays, trackedOnly, excludeLoose, filterMode, adv, landingKeep, groupBy, sort, timelineSort, bySupplier, byAssembly, byProject, dotsBy]);
+
   // "See on timeline" (a card's drawer, a PO's panel): close it, switch, and land there.
   const seeOnTimeline = (f: Omit<Focus, "seq">) => {
     focusOn(f);
@@ -1286,11 +1592,13 @@ export function OpenPosClient({
 
   const searching = query.trim() !== "";
   const basicDefault = view === "timeline" ? DEFAULT_TIMELINE_TILE : DEFAULT_TILE;
-  const filtered = searching || (filterMode === "basic" ? basicTile !== basicDefault : advActive(adv));
+  const filtered = searching || (filterMode === "basic" ? basicTile !== basicDefault || trackFilter || excludeLoose !== EXCLUDE_LOOSE_DEFAULT : advActive(adv));
   const total = mode === "here" ? data.here.length : data.rows.length;
   const clearFilters = () => {
     setTile(DEFAULT_TILE);
     setTimelineTile(DEFAULT_TIMELINE_TILE);
+    setTrackedOnly(false);
+    setExcludeLoose(EXCLUDE_LOOSE_DEFAULT);
     setAdv(NO_ADV_FILTERS);
     setQuery("");
   };
@@ -1306,24 +1614,88 @@ export function OpenPosClient({
   })();
   const cardCount = groupBy === "projects" ? projects.length : suppliers.length;
   // ── The orders' words: what each choice is called and what it does, on hover ─────────
+  // Basic's Has tracking box, above either list: narrows the pick below to POs with a tracking
+  // number. Its count is how many of that pick's POs have one. Here: not read, so not offered.
+  const pickTile = mode === "open" ? tiles.find((t) => t.id === basicTile) : undefined;
+  const trackingBox =
+    tracking.state !== "ok" ? (
+      <span className="text-note text-sdc-gray-400" title={BASIC_TRACKING_TIP}>
+        {tracking.state === "loading" ? "Loading tracking from Total ETO…" : "Tracking couldn't be read from Total ETO"}
+      </span>
+    ) : !pickTile ? (
+      <span className="text-note text-sdc-gray-400" title="Tracking is read for open POs only, so Here isn't narrowed by it">
+        Has tracking: open POs only
+      </span>
+    ) : (
+      <CheckList
+        label="Has tracking"
+        options={[
+          {
+            id: "has",
+            label: "Has tracking",
+            count: pickTile.tracked,
+            tip: `${BASIC_TRACKING_TIP}${tracking.schedulerOk ? "" : ". The Scheduler couldn't be read, so this is Total ETO only"}`,
+          },
+        ]}
+        selected={trackedOnly ? new Set(["has"]) : new Set<string>()}
+        onToggle={() => setTrackedOnly((v) => !v)}
+        countOf={`of ${pickTile.label}`}
+      />
+    );
+  // Basic's Exclude loose parts, under Has tracking. Its count is how many of the pick's POs
+  // it hides. Nothing on Here (the tracking box already says open POs only).
+  const assemblyBox = !pickTile ? null : assemblies.state !== "ok" ? (
+    <span className="text-note text-sdc-gray-400" title="Assemblies come from Build Readiness's last walk of each job's BOM">
+      {assemblies.state === "loading" ? "Loading assemblies from Build Readiness…" : "Assemblies couldn't be read from Build Readiness"}
+    </span>
+  ) : (
+    <CheckList
+      label="Exclude loose parts"
+      options={[
+        {
+          id: "exclude",
+          label: "Exclude loose parts",
+          count: pickTile.loose,
+          tip: "Hide POs whose parts are all loose: in no assembly on their job's BOM (a section's own loose parts, or not on the BOM at all), as Build Readiness last read it. A PO with some parts in an assembly stays, listed under those assemblies only. Charges such as shipping don't count, and a job with no assembly data yet is never hidden",
+        },
+      ]}
+      selected={excludeLoose ? new Set(["exclude"]) : new Set<string>()}
+      onToggle={() => setExcludeLoose((v) => !v)}
+      countOf={`of only loose parts, of ${pickTile.label}`}
+    />
+  );
   const things = shownView === "timeline" ? "groups" : "cards";
   // The amount the "Biggest amount first" choices sort by: the Money pick (Open), or the value
   // that has arrived (Here).
   const amountName = mode === "here" ? "value here (received, at PO price)" : `${cur.short.toLowerCase()}, the amount picked under Money`;
-  const sortLabel = (id: TimelineGroupSort) =>
+  const sortLabel = (id: TimelineGroupSort | CardSort) =>
     id === "needed"
       ? "Needed soonest"
-      : id === "next"
-        ? "Most overdue first"
-        : id === "amount"
-          ? "Biggest amount first"
-          : groupBy === "projects"
-            ? "Job number"
-            : "Supplier A–Z";
-  const sortTip = (id: TimelineGroupSort) =>
+      : id === "gain"
+        ? "Biggest readiness gain"
+        : id === "least"
+          ? "Least ready first"
+          : id === "depends"
+            ? "Most depended on"
+          : id === "next"
+            ? "Most overdue first"
+            : id === "amount"
+              ? "Biggest amount first"
+              : groupBy === "projects"
+                ? "Job number"
+                : "Supplier A–Z";
+  const sortTip = (id: TimelineGroupSort | CardSort) =>
     id === "needed"
-      ? "The groups whose earliest BOM required date, among their POs still to arrive, comes soonest go first: what the build needs next. Inside each, the PO needed soonest first. Groups with no required date go last"
-      : id === "next"
+      ? shownView === "timeline"
+        ? "The groups whose earliest BOM required date, among their POs still to arrive, comes soonest go first: what the build needs next. Inside each, the PO needed soonest first. Groups with no required date go last"
+        : "The jobs whose earliest BOM required date, among the POs on their card still to arrive, comes soonest go first: what the build needs next. Cards with no required date go last"
+      : id === "gain"
+        ? "The jobs whose readiness would rise the most once the POs on their card arrive go first: the light part of the bar, in percentage points of the whole job (so a small job going 40% → 90% comes before a big one going 60% → 65%). It follows the filters: with Expected in n days, the biggest gain by that date. Ties go to the less ready job; jobs with no readiness data go last"
+        : id === "least"
+          ? "The jobs with the lowest readiness now go first: the solid part of the bar, the same figure as Build Readiness. It doesn't change with the filters. Ties go to the bigger gain; jobs with no readiness data go last"
+          : id === "depends"
+            ? "The suppliers the build waits on most go first: the biggest share of what their POs' jobs still miss that their POs bring (the bar). It follows the filters. Suppliers with no readiness data go last"
+            : id === "next"
       ? `The ${things} whose oldest undelivered line was due longest ago come first, then those with the soonest delivery still to come. Those with everything here go last`
       : id === "amount"
         ? `Largest ${amountName} first`
@@ -1343,6 +1715,224 @@ export function OpenPosClient({
     poSort == null ? "amount" : (PO_SORTS.find((s) => s.id === poSort.id && PO_SORT_FIRST[s.id] === poSort.dir)?.id ?? "");
   const choosePoSort = (id: string) => setPoSort({ id, dir: PO_SORT_FIRST[id] ?? "asc" });
   const cardDims = CARD_SIZES[cardSize];
+  // Split by assembly / project: Cards view only (Timeline and Table don't split by them). On
+  // project cards, assembly then supplier; on supplier cards (2026-12-03, by request), project
+  // then assembly: an assembly is one job's, so it always sits inside its project there.
+  const splitByAssembly = byAssembly && shownView === "cards";
+  const splitByProject = groupBy === "suppliers" && shownView === "cards" && (byProject || byAssembly);
+  // A project card's assembly headings: each assembly's readiness now, and once the POs listed
+  // under it arrive (the card's POs are the ones shown: the filters apply). Keys other than an
+  // assembly's: NO_ASSEMBLY, and two that stand in while there are no assemblies to show.
+  const ASSEMBLY_WAIT = "\u0001wait";
+  const ASSEMBLY_NO_DATA = "\u0001none";
+  // With loose parts excluded (Basic's box, or Advanced's Assembly ticks without Loose parts),
+  // a PO that is partly in assemblies is listed under those only, not under its loose-parts
+  // headings as well.
+  const dropLoose = filterMode === "basic" ? assemblyFilter : advApplied.assembly.size > 0 && !advApplied.assembly.has("loose");
+  /** When Build Readiness last read a job's BOM, for hover text: "Dec 3, 2:34 PM". */
+  const asOfText = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const assemblyHeadsFor = (jobId: string, pos: CardPo[]): AssemblyHeads => {
+    const job = assemblies.byJob.get(jobId);
+    const index = assemblyIndexByJob.get(jobId) ?? new Map<number, string[]>();
+    const keysOf = (row: OpenPoRow) => {
+      const keys = assemblyKeysOf(row, jobId, index);
+      const inOne = keys.filter((k) => !isLooseKey(k));
+      return dropLoose && inOne.length ? inOne : keys;
+    };
+    const units = new Map(job?.units.map((u) => [u.key, u]) ?? []);
+    const incoming = incomingByItem(pos.map((c) => c.row), jobId, countsLine);
+    const asOf = job ? asOfText(job.computedAt) : "";
+    const qty = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 1 });
+    const poCount = (rows: CardPo[]) => `${rows.length} ${rows.length === 1 ? "PO" : "POs"}`;
+    return {
+      keysOf: (c) => (assemblies.state !== "ok" ? [ASSEMBLY_WAIT] : !job ? [ASSEMBLY_NO_DATA] : keysOf(c.row)),
+      label: (key, rows) => {
+        const unit = units.get(key);
+        const name =
+          key === ASSEMBLY_WAIT
+            ? assemblies.state === "loading"
+              ? "Loading assemblies from Build Readiness…"
+              : "Assemblies couldn't be read from Build Readiness"
+            : key === ASSEMBLY_NO_DATA
+              ? "No assemblies for this job in Build Readiness yet"
+              : key === NO_ASSEMBLY || !unit
+                ? "Loose parts · not on the BOM"
+                : unit.label;
+        const r = unit ? assemblyReadiness(unit, incoming) : null;
+        return (
+          <>
+            {name}
+            <span className="font-normal text-sdc-gray-400"> · {poCount(rows)}</span>
+            {r?.now != null && (
+              <span className="font-normal text-sdc-gray-400">
+                {" "}
+                · Ready <span className={`font-semibold ${linesText(r.now)}`}>{r.now}%</span>
+                {r.after != null && r.after !== r.now && (
+                  <>
+                    {" → "}
+                    <span className={`font-semibold ${linesText(r.after)}`}>{r.after}%</span>
+                  </>
+                )}
+              </span>
+            )}
+          </>
+        );
+      },
+      title: (key, rows) => {
+        const unit = units.get(key);
+        if (key === ASSEMBLY_WAIT || key === ASSEMBLY_NO_DATA)
+          return `Assemblies come from Build Readiness's last walk of each job's BOM. ${
+            key === ASSEMBLY_NO_DATA ? "This job has none there yet: it shows after Build Readiness's next refresh. " : ""
+          }Click to show or hide these POs`;
+        if (!unit)
+          return `${poCount(rows)} with parts that aren't on this job's BOM at all, as Build Readiness last read it (or of charges such as shipping). Often a part-number or BOM data error worth checking with the buyer. Click to show or hide them`;
+        const r = assemblyReadiness(unit, incoming);
+        return `${unit.label}. Readiness by quantity, from Build Readiness's BOM as of ${asOf}: ${r.now}% of what this assembly needs is in hand now (${qty(r.coveredQty)} of ${qty(
+          r.requiredQty,
+        )}); ${r.after}% once the ${poCount(rows)} listed here arrive (${qty(r.coveredAfter)}). Only this assembly's own parts count: a sub-assembly has its own heading. A PO for several assemblies is listed under each. Click to show or hide them`;
+      },
+    };
+  };
+  // A project card's bar (2026-12-03, by request): the job's readiness now, Build Readiness's
+  // own figure, and once the POs on the card arrive. The top layer means the same for every
+  // pick, what these POs add; the hover says which POs those are.
+  const jobReadinessFor =(jobId: string, pos: CardPo[]): { now: number | null; after: number | null; title: string } => {
+    if (assemblies.state !== "ok")
+      return {
+        now: null,
+        after: null,
+        title: assemblies.state === "loading" ? "Loading job readiness from Build Readiness…" : "Job readiness couldn't be read from Build Readiness",
+      };
+    const job = assemblies.byJob.get(jobId);
+    if (!job?.job)
+      return {
+        now: null,
+        after: null,
+        title:
+          "No job readiness yet: it fills in with Build Readiness's next refresh of this job, unless nothing on its BOM is released. Build Readiness covers Active jobs; HeadStart jobs aren't in it",
+      };
+    const r = assemblyReadiness(job.job, incomingByItem(pos.map((c) => c.row), jobId, countsLine));
+    const n = `${pos.length} ${pos.length === 1 ? "PO" : "POs"} on this card`;
+    // Says which lines count when the pick narrows them (countsLine).
+    const which = !countsLine
+      ? `the ${n}`
+      : filterMode === "basic" && basicTile === "soon"
+        ? `the lines of the ${n} expected ${soonRange(data.asOf, soonDays)}`
+        : filterMode === "basic" && basicTile === "late"
+          ? `the late lines of the ${n}`
+          : `the lines of the ${n} that match the Expected and Timing ticks`;
+    const qty = (x: number) => x.toLocaleString(undefined, { maximumFractionDigits: 1 });
+    return {
+      now: r.now,
+      after: r.after,
+      title: `Job readiness by quantity, from Build Readiness's BOM as of ${asOfText(job.computedAt)}: ${r.now}% of what this job needs is in hand now (${qty(r.coveredQty)} of ${qty(
+        r.requiredQty,
+      )}), the same figure as on Build Readiness. ${
+        r.after != null && r.now != null && r.after > r.now
+          ? `${r.after}% once ${which}${trackFilter ? " (POs with tracking)" : ""} arrive, the lighter part of the bar.`
+          : countsLine
+            ? `Nothing it needs comes on ${which}.`
+            : "The POs on this card add nothing to it."
+      } What's left is on no PO shown here: not ordered, or filtered out`,
+    };
+  };
+  // A supplier card's bar (2026-12-03, by request): how much the jobs its POs charge depend on
+  // it, with each job's readiness now → once this supplier's POs arrive on hover.
+  const supplierDependenceText = (name: string, d: SupplierDependence | null): { pct: number | null; title: string } => {
+    if (assemblies.state !== "ok" || !d)
+      return {
+        pct: null,
+        title: assemblies.state === "failed" ? "Readiness couldn't be read from Build Readiness" : "Loading readiness from Build Readiness…",
+      };
+    if (!d.jobs.length)
+      return { pct: null, title: "None of the jobs these POs charge has readiness in Build Readiness yet (it covers Active jobs, not HeadStart)" };
+    const per = d.jobs
+      .map((j) => {
+        const gain = (j.after ?? 0) - (j.now ?? 0);
+        return `${j.jobId}${jobName.get(j.jobId) ? ` · ${jobName.get(j.jobId)}` : ""}: ${j.now}% → ${j.after}%${gain > 0 ? ` (+${gain})` : ""}`;
+      })
+      .join("; ");
+    const qty = (x: number) => x.toLocaleString(undefined, { maximumFractionDigits: 1 });
+    const n = `${d.jobs.length} ${d.jobs.length === 1 ? "job" : "jobs"}`;
+    return {
+      pct: d.pct,
+      title: `${
+        d.pct == null
+          ? `Nothing is missing on the ${n} these POs charge`
+          : `${d.pct}% of missing: of everything still missing on the ${n} these POs charge (${qty(d.missingQty)}, by quantity, from Build Readiness's BOM), ${name}'s POs here bring ${qty(d.bringsQty)} once they arrive`
+      }. Job readiness now → once they arrive: ${per}${
+        d.noData.length ? `. No readiness data for ${d.noData.join(", ")}, left out` : ""
+      }. It follows the filters, like the light part of the project cards' bar`,
+    };
+  };
+  // Supplier cards split by project (2026-12-03, by request): each PO once per job it charges,
+  // with that job's share, the same jobs the project cards list it under (jobsFor).
+  const splitPerJob = (pos: CardPo[]): CardPo[] =>
+    pos.flatMap((c) =>
+      jobsFor(c.row, sharePick, data.asOf, required.byLine, soonDays).map((jobId) => ({
+        row: c.row,
+        jobId,
+        money: c.row.shares.find((s) => s.jobId === jobId)?.money ?? c.money,
+        counts: lineCounts(c.row.items, jobId),
+        dates: poDates(c.row.items, jobId, required.byLine),
+      })),
+    );
+  // Rows under a heading, each PO once (split by assembly too lists a PO once per assembly).
+  const uniquePos = (rows: CardPo[]) => [...new Map(rows.map((c) => [c.row.poNumber, c])).values()];
+  // A supplier card's project headings: the job, its POs from this supplier, and its readiness
+  // now → once those POs arrive (as the bar's hover, one job at a time).
+  const projectHeads: ProjectHeads = {
+    label: (jobId, rows) => {
+      const pos = uniquePos(rows);
+      const job = assemblies.state === "ok" ? assemblies.byJob.get(jobId)?.job : null;
+      const r = job ? assemblyReadiness(job, incomingByItem(pos.map((c) => c.row), jobId, countsLine)) : null;
+      return (
+        <>
+          {jobId}
+          {jobName.get(jobId) && <span className="font-normal"> · {jobName.get(jobId)}</span>}
+          <span className="font-normal text-sdc-gray-400">
+            {" "}
+            · {pos.length} {pos.length === 1 ? "PO" : "POs"}
+          </span>
+          {r?.now != null && (
+            <span className="font-normal text-sdc-gray-400">
+              {" "}
+              · Ready <span className="font-semibold text-sdc-navy">{r.now}%</span>
+              {r.after != null && r.after > r.now && (
+                <>
+                  {" → "}
+                  <span className="font-semibold text-sdc-navy">{r.after}%</span>
+                </>
+              )}
+            </span>
+          )}
+        </>
+      );
+    },
+    title: (jobId, rows) => {
+      const pos = uniquePos(rows);
+      const job = assemblies.state === "ok" ? assemblies.byJob.get(jobId)?.job : null;
+      const r = job ? assemblyReadiness(job, incomingByItem(pos.map((c) => c.row), jobId, countsLine)) : null;
+      const name = `${jobId}${jobName.get(jobId) ? ` · ${jobName.get(jobId)}` : ""}`;
+      return `${name}: ${pos.length} ${pos.length === 1 ? "PO" : "POs"} from this supplier, its share of each. ${
+        r?.now != null
+          ? `Job readiness ${r.now}% now${r.after != null && r.after > r.now ? `, ${r.after}% once these POs arrive` : "; these POs add nothing to it"}, by quantity as on the project cards. `
+          : "No readiness for this job in Build Readiness. "
+      }Click to show or hide them`;
+    },
+  };
+  // A supplier card's assembly headings, inside its project headings: each job's own (assemblyHeadsFor).
+  const assemblyHeadsAcross = (pos: CardPo[]): AssemblyHeads => {
+    const rowsByJob = new Map<string, CardPo[]>();
+    for (const c of pos) rowsByJob.set(c.jobId ?? "", [...(rowsByJob.get(c.jobId ?? "") ?? []), c]);
+    const heads = new Map([...rowsByJob].map(([j, rows]) => [j, assemblyHeadsFor(j, rows)]));
+    const of = (jobId: string | undefined) => heads.get(jobId ?? "") ?? assemblyHeadsFor(jobId ?? "", []);
+    return {
+      keysOf: (c) => of(c.jobId).keysOf(c),
+      label: (key, rows) => of(rows[0]?.jobId).label(key, rows),
+      title: (key, rows) => of(rows[0]?.jobId).title(key, rows),
+    };
+  };
   // The cards, one per project or supplier.
   const cardEls =
     groupBy === "projects"
@@ -1363,20 +1953,24 @@ export function OpenPosClient({
             oldestLate={p.oldestLate}
             pos={p.pos}
             bySupplier={bySupplier}
+            byAssembly={splitByAssembly ? assemblyHeadsFor(p.jobId, p.pos) : undefined}
+            readiness={jobReadinessFor(p.jobId, p.pos)}
+            foldDefault={foldAll}
             supplierColumn={supplierColumn}
             amountInHeader={sort === "amount"}
             listHeight={cardDims.list}
             onOpenPo={(r) => openRow(r, p.jobId)}
             poSort={poSort}
             onPoSort={onPoSort}
-            today={data.asOf}
             requiredState={required.state}
-            requiredByLine={required.byLine}
             tracking={tracking}
             onOpenCard={() => setOpenCard({ kind: "projects", key: p.jobId })}
           />
         ))
-      : suppliers.map((s) => (
+      : suppliers.map((s) => {
+          // Split by project (or assembly): one row per job the PO charges, under its project.
+          const rows = splitByProject ? splitPerJob(s.pos) : s.pos;
+          return (
           <OpenPoCard
             key={s.name}
             title={s.name}
@@ -1387,19 +1981,22 @@ export function OpenPosClient({
             money={{ ...s.totals, ordered: s.ordered, received: s.received }}
             counts={s.counts}
             oldestLate={s.oldestLate}
-            pos={s.pos}
+            pos={rows}
+            byProject={splitByProject ? projectHeads : undefined}
+            byAssembly={splitByProject && splitByAssembly ? assemblyHeadsAcross(rows) : undefined}
+            foldDefault={foldAll}
             amountInHeader={sort === "amount"}
             listHeight={cardDims.list}
+            dependence={supplierDependenceText(s.name, s.dependence)}
             onOpenPo={openRow}
             poSort={poSort}
             onPoSort={onPoSort}
-            today={data.asOf}
             requiredState={required.state}
-            requiredByLine={required.byLine}
             tracking={tracking}
             onOpenCard={() => setOpenCard({ kind: "suppliers", key: s.name })}
           />
-        ));
+          );
+        });
   const timeline = (
     <PoTimeline
       rows={timelineRows}
@@ -1550,7 +2147,7 @@ export function OpenPosClient({
                 <button
                   type="button"
                   onClick={clearFilters}
-                  title={`Back to the starting view: Basic's ${view === "timeline" ? "Arrives after it's required on the Timeline" : "Not yet received"}, no Advanced checkboxes, the search emptied`}
+                  title={`Back to the starting view: Basic's ${view === "timeline" ? "Arrives after it's required on the Timeline" : "Not yet received"} with loose parts excluded, no Advanced checkboxes, the search emptied`}
                   className="text-note font-semibold text-sdc-blue hover:underline">
                   Clear filters
                 </button>
@@ -1569,6 +2166,19 @@ export function OpenPosClient({
                   { value: "suppliers", label: "Supplier", title: "One per vendor, with whole POs" },
                 ]}
               />
+              {groupBy === "projects" && shownView === "cards" && (
+                <button
+                  type="button"
+                  aria-pressed={byAssembly}
+                  onClick={() => setByAssembly((v) => !v)}
+                  title={`Inside each project, list its POs under the assembly their parts are for, each headed by its readiness now → once the POs listed under it arrive (the filters apply). From Build Readiness${
+                    assemblies.state === "loading" ? ", loading" : assemblies.state === "failed" ? ", which couldn't be read" : ""
+                  }. With Split by supplier on too, by supplier inside each assembly`}
+                  className={`${TOOLBAR_BTN_COMPACT} ${byAssembly ? TOOLBAR_BTN_ACTIVE : TOOLBAR_BTN_NEUTRAL} justify-start`}
+                >
+                  {byAssembly ? "☑" : "☐"} Split by assembly
+                </button>
+              )}
               {groupBy === "projects" && (
                 <button
                   type="button"
@@ -1579,6 +2189,59 @@ export function OpenPosClient({
                 >
                   {bySupplier ? "☑" : "☐"} Split by supplier
                 </button>
+              )}
+              {/* Supplier cards (2026-12-03, by request): project, then assembly inside it (an
+                  assembly is one job's, so assembly alone still puts the project above it). */}
+              {groupBy === "suppliers" && shownView === "cards" && (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={byProject || byAssembly}
+                    onClick={() => {
+                      // Off takes Split by assembly with it: assemblies only sit inside a project here.
+                      if (byProject || byAssembly) {
+                        setByProject(false);
+                        setByAssembly(false);
+                      } else setByProject(true);
+                    }}
+                    title="Inside each supplier, list its POs under the project they charge, each headed by the job's readiness now → once this supplier's POs there arrive. A PO for several jobs is listed under each, with that job's share"
+                    className={`${TOOLBAR_BTN_COMPACT} ${byProject || byAssembly ? TOOLBAR_BTN_ACTIVE : TOOLBAR_BTN_NEUTRAL} justify-start`}
+                  >
+                    {byProject || byAssembly ? "☑" : "☐"} Split by project
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={byAssembly}
+                    onClick={() => setByAssembly((v) => !v)}
+                    title="Inside each project, list the supplier's POs under the assembly their parts are for, each headed by its readiness now → once the POs listed under it arrive. Also turns on Split by project, since each assembly belongs to one job"
+                    className={`${TOOLBAR_BTN_COMPACT} ${byAssembly ? TOOLBAR_BTN_ACTIVE : TOOLBAR_BTN_NEUTRAL} justify-start`}
+                  >
+                    {byAssembly ? "☑" : "☐"} Split by assembly
+                  </button>
+                </>
+              )}
+              {/* Every card's headings at once (2026-12-03, by request). Only while a split gives
+                  the cards headings to fold. */}
+              {shownView === "cards" && (groupBy === "projects" ? bySupplier || byAssembly : byProject || byAssembly) && (
+                <div className="flex gap-1.5">
+                  {(
+                    [
+                      [true, "Collapse all", "Fold every card's headings, so each card lists its assemblies, suppliers or projects with their figures and no PO rows. Cards that show up later start folded too"],
+                      [false, "Expand all", "Open every heading on every card, both levels"],
+                    ] as const
+                  ).map(([collapsed, label, tip]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      aria-pressed={foldAll.collapsed === collapsed}
+                      onClick={() => setFoldAll((f) => ({ collapsed, reset: f.reset + 1 }))}
+                      title={`${tip}. A heading opened or shut by hand afterwards keeps that until you press this again`}
+                      className={`${TOOLBAR_BTN_COMPACT} ${foldAll.collapsed === collapsed ? TOOLBAR_BTN_ACTIVE : TOOLBAR_BTN_NEUTRAL} flex-1 justify-center`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               )}
             </SideGroup>
           )}
@@ -1599,8 +2262,11 @@ export function OpenPosClient({
                 <OptionList
                   label="Order cards"
                   value={sort}
-                  onChange={setSort}
-                  options={SORTS.map((s) => ({ value: s.id, label: sortLabel(s.id), title: sortTip(s.id) }))}
+                  onChange={(s) => {
+                    setLandingKeep(null);
+                    setSort(s);
+                  }}
+                  options={(groupBy === "projects" ? PROJECT_SORTS : SUPPLIER_SORTS).map((id) => ({ value: id, label: sortLabel(id), title: sortTip(id) }))}
                 />
               )}
             </SideGroup>
@@ -1624,7 +2290,7 @@ export function OpenPosClient({
 
           <div aria-hidden className="h-px shrink-0 bg-sdc-border" />
 
-          <SideGroup title="Filters" tip="Basic: one pick, by deliveries still owed, or Here. Advanced: any mix of received, still to come, invoiced, required date, expected week, tracking and job checkboxes, over open POs">
+          <SideGroup title="Filters" tip="Basic: one pick, by deliveries still owed, or Here. Advanced: any mix of received, still to come, invoiced, required date, expected, tracking, assembly and job checkboxes, over open POs">
             <Segmented
               label="Filters"
               value={filterMode}
@@ -1639,8 +2305,10 @@ export function OpenPosClient({
           {filterMode === "basic" && view === "timeline" && (
             <SideGroup
               title="Show"
-              tip="The Timeline's own list, one at a time, starting on Arrives after it's required: the POs whose next part is expected after the BOM's required date, drawn red. Late is POs past their expected date and still not here; Not yet received is every PO still to arrive. Cards and Table keep their own pick"
+              tip="The Timeline's own list, one at a time, starting on Arrives after it's required: the POs whose next part is expected after the BOM's required date, drawn red. Late is POs past their expected date and still not here; Not yet received is every PO still to arrive. Has tracking, above, narrows any of them to POs with a tracking number, and Exclude loose parts hides POs whose parts are all loose. Cards and Table keep their own pick"
             >
+              {trackingBox}
+              {assemblyBox}
               <OptionList
                 label="Show"
                 value={timelineTile}
@@ -1659,7 +2327,7 @@ export function OpenPosClient({
                     tone: !waiting && (id === "late" || id === "after") ? ("danger" as const) : undefined,
                     title: waiting
                       ? `${t.hint}. ${required.state === "loading" ? "Loading required dates from the BOM" : "Required dates couldn't be read from the BOM"}`
-                      : `${t.hint}. ${usdExact(t.value)} still to arrive on ${t.pos} POs, ${t.jobs} jobs`,
+                      : `${t.hint}. ${usdExact(t.value)} still to arrive on ${t.pos} POs, ${t.jobs} jobs${trackedOnly ? ", with tracking" : ""}`,
                   };
                 })}
               />
@@ -1669,8 +2337,10 @@ export function OpenPosClient({
           {filterMode === "basic" && view !== "timeline" && (
             <SideGroup
               title="Show"
-              tip="One at a time, starting on Not yet received. All open is every PO still owing a delivery or an invoice; Late and Not yet received narrow that to deliveries still owed. Each shows how many POs it lists; hover for the value, which is also what the cards show and Biggest amount first sorts by. Here is POs with parts that have arrived, closed ones included. Expected this week and next week go by the next part to arrive (the Expected column); Has tracking is POs with a tracking number in Total ETO or the Scheduler's Vendor POs. To filter by invoice, use Advanced. The Timeline has its own list"
+              tip="One at a time, starting on Not yet received. All open is every PO still owing a delivery or an invoice; Late and Not yet received narrow that to deliveries still owed. Each shows how many POs it lists; hover for the value, which is also what the cards show. Here is POs with parts that have arrived, closed ones included. Expected in n days goes by the next part to arrive (the Expected column): type the number of days in its box. Has tracking, above, narrows any open pick to POs with a tracking number in Total ETO or the Scheduler's Vendor POs, and Exclude loose parts hides POs whose parts are all loose. To filter by invoice, use Advanced. The Timeline has its own list"
             >
+              {trackingBox}
+              {assemblyBox}
               <OptionList
                 label="Show"
                 value={tile}
@@ -1678,21 +2348,17 @@ export function OpenPosClient({
                 options={(() => {
                   // A count of POs on every pick (2026-11-18, by request: "late POs, # of POs, not
                   // dollar amount"). The dollars stay in the hover text.
-                  // Has tracking waits for Total ETO's answer, read once the page is up.
-                  const waiting = (t: (typeof tiles)[number]) => t.id === "tracking" && tracking.state !== "ok";
-                  // The week a pick means, on hover: "Nov 30–Dec 6".
-                  const week = (t: (typeof tiles)[number]) =>
-                    t.id === "thisWeek" ? ` (${weekRange(mondayOf(data.asOf))})` : t.id === "nextWeek" ? ` (${weekRange(addDays(mondayOf(data.asOf), 7))})` : "";
                   const tileOption = (t: (typeof tiles)[number]) => ({
                     value: t.id as TileId | "here",
                     label: t.label,
-                    detail: waiting(t) ? (tracking.state === "loading" ? "Loading…" : "Unavailable") : `${t.pos} ${t.pos === 1 ? "PO" : "POs"}`,
+                    detail: `${t.pos} ${t.pos === 1 ? "PO" : "POs"}`,
                     tone: t.id === "late" ? ("danger" as const) : undefined,
-                    title: waiting(t)
-                      ? `${t.hint}. ${tracking.state === "loading" ? "Loading tracking from Total ETO" : "Tracking couldn't be read from Total ETO"}`
-                      : `${t.hint}${week(t)}. ${t.id === "all" ? `${t.pos} POs` : `${usdExact(t.value)} on ${t.pos} POs`}, ${t.jobs} jobs${
-                          t.id === "tracking" && !tracking.schedulerOk ? ". The Scheduler couldn't be read, so this is Total ETO only" : ""
-                        }`,
+                    title: `${t.hint}. ${t.id === "all" ? `${t.pos} POs` : `${usdExact(t.value)} on ${t.pos} POs`}, ${t.jobs} jobs${trackedOnly ? ", with tracking" : ""}`,
+                    // Expected in [n] days: the n typed in the pick itself.
+                    days:
+                      t.id === "soon"
+                        ? { before: "Expected in", after: soonDays === 1 ? "day" : "days", value: soonDays, onChange: (n: number) => setSoonDays(clampSoonDays(n)), max: SOON_DAYS_MAX, label: "Days ahead" }
+                        : undefined,
                   });
                   const here = {
                     value: "here" as const,
@@ -1701,10 +2367,11 @@ export function OpenPosClient({
                     title: `POs with parts that have arrived, open or closed (received and invoiced). ${data.here.length} POs. Cards and the table only: there is nothing to place on the timeline`,
                   };
                   // Most used first (2026-11-18, by request): Not yet received | Late | Here | All open,
-                  // then the quick picks (2026-12-02): this week, next week, has tracking.
+                  // with Expected in n days (2026-12-03, in place of this week / next week) on top
+                  // (by request, the same day). Not yet received is still the starting pick.
                   // Only the list's order: TILES keeps All open first, as Advanced's amount reads TILES[0].
                   const byId = (id: TileId) => tileOption(tiles.find((t) => t.id === id)!);
-                  return [byId("notReceived"), byId("late"), here, byId("all"), byId("thisWeek"), byId("nextWeek"), byId("tracking")];
+                  return [byId("soon"), byId("notReceived"), byId("late"), here, byId("all")];
                 })()}
               />
             </SideGroup>
@@ -1753,13 +2420,43 @@ export function OpenPosClient({
                   </span>
                 )}
               </SideGroup>
-              <SideGroup title="Expected week" tip="The calendar week (Monday to Sunday) the PO's next part to arrive is expected: the date in the Expected column">
-                <CheckList
-                  label="Expected week"
-                  options={weekOpts.map((o) => ({ ...o, count: advCount.week[o.id] }))}
-                  selected={adv.week}
-                  onToggle={(id) => toggleAdv("week", id)}
-                />
+              <SideGroup
+                title="Expected"
+                tip="When the PO's next part to arrive is expected (the date in the Expected column): before today, within or after the next number of days typed (the same number as Basic's Expected in n days), or not dated yet"
+              >
+                {(() => {
+                  // Within and After belong together (2026-12-03, by request): one heading with n
+                  // and the dates, the two boxes indented under it, between Before today and Not
+                  // dated yet.
+                  const box = (ids: string[]) => (
+                    <CheckList
+                      label="Expected"
+                      options={expectedOpts.filter((o) => ids.includes(o.id)).map((o) => ({ ...o, count: advCount.expected[o.id] }))}
+                      selected={adv.expected}
+                      onToggle={(id) => toggleAdv("expected", id)}
+                    />
+                  );
+                  return (
+                    <>
+                      {box(["before"])}
+                      <div className="flex flex-col gap-0.5">
+                        <div
+                          className="flex items-baseline gap-1 px-2 pt-1 text-xs text-sdc-gray-600"
+                          title="Within and After split the parts still to come at this many days from today. The same number as Basic's Expected in n days: change it in either"
+                        >
+                          <span className="shrink-0">Next</span>
+                          <DaysField
+                            days={{ before: "Next", after: "days", value: soonDays, onChange: (n: number) => setSoonDays(clampSoonDays(n)), max: SOON_DAYS_MAX, label: "Days ahead" }}
+                          />
+                          <span className="shrink-0">{soonDays === 1 ? "day" : "days"}</span>
+                          <span className="min-w-0 truncate text-sdc-gray-400">· {soonRange(data.asOf, soonDays)}</span>
+                        </div>
+                        <div className="ml-3 border-l border-sdc-border pl-1">{box(["soon", "later"])}</div>
+                      </div>
+                      {box(["none"])}
+                    </>
+                  );
+                })()}
               </SideGroup>
               <SideGroup title="Tracking" tip="Tracking numbers buyers type on the PO in Total ETO, or in the Scheduler's Vendor POs when Total ETO has none. The Tracking column shows them">
                 {tracking.state === "ok" ? (
@@ -1775,6 +2472,23 @@ export function OpenPosClient({
                 ) : (
                   <span className="text-note text-sdc-gray-400">
                     {tracking.state === "loading" ? "Loading tracking from Total ETO…" : "Tracking couldn't be read from Total ETO"}
+                  </span>
+                )}
+              </SideGroup>
+              <SideGroup
+                title="Assembly"
+                tip="Whether the PO's parts are in an assembly on its job's BOM, as Build Readiness last read it. Loose parts are parts in no assembly: a section's own loose parts, or parts not on the BOM at all. A PO with parts both in assemblies and loose is in both. Nothing ticked shows them all. Tick Loose parts alone to see only POs with loose parts, e.g. to check with the buyer for data errors; tick In an assembly (and No assembly data yet to keep those jobs) to turn them off. With Split by assembly on and Loose parts left out, a PO partly in assemblies shows under those only"
+              >
+                {assemblies.state === "ok" ? (
+                  <CheckList
+                    label="Assembly"
+                    options={ADV_OPTIONS.assembly.map((o) => ({ ...o, count: advCount.assembly[o.id] }))}
+                    selected={adv.assembly}
+                    onToggle={(id) => toggleAdv("assembly", id)}
+                  />
+                ) : (
+                  <span className="text-note text-sdc-gray-400">
+                    {assemblies.state === "loading" ? "Loading assemblies from Build Readiness…" : "Assemblies couldn't be read from Build Readiness"}
                   </span>
                 )}
               </SideGroup>
@@ -1830,7 +2544,10 @@ export function OpenPosClient({
       </div>
 
       {openPo && (
-        <OpenPoDetail
+        // Open POs' own PO panel (2026-12-03, by request): the PO's own lines, and what they do
+        // for the job's and its assemblies' readiness. Job Details' panel (the job's view of
+        // the parts) is a click away on its Job Details button.
+        <OpenPoPanel
           key={`${openPo.row.poNumber}::${openPo.jobId}`}
           row={openPo.row}
           jobId={openPo.jobId}
@@ -1839,6 +2556,8 @@ export function OpenPosClient({
             return { label: c.text, cls: c.cls };
           })()}
           jobName={(j) => jobName.get(j) ?? ""}
+          readiness={assemblies}
+          required={required}
           schedulerVendorPosUrl={schedulerVendorPosUrl}
           onSeeOnTimeline={
             view === "timeline"
