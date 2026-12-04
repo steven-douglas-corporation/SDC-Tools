@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { shapeWarehouseModel, shortName, type ModelLinkRow, type ModelStatusRow } from "../src/lib/warehouse-model-shape";
 import { permissionForPath } from "../src/lib/route-permissions";
-import { DOMAINS, JOB_FLOW, RELATIONSHIPS, SYSTEMS, builtCount, coverageOf, entityCoverage, entityNames } from "../src/lib/business-model";
+import { DOMAINS, FLOW_COLUMNS, JOB_FLOW, RELATIONSHIPS, SYSTEMS, builtCount, coverageOf, entityCoverage, entityNames } from "../src/lib/business-model";
 
 const row = (tableName: string, kind: string, status: string, subjectArea: string | null = null): ModelStatusRow => ({
   tableName, kind, subjectArea, status, grain: null, description: null, source: null,
@@ -101,5 +101,15 @@ test("every relationship says how many at both ends", () => {
   for (const r of RELATIONSHIPS) {
     assert.ok(["one", "many"].includes(r.fromCard) && ["one", "many"].includes(r.toCard), `${r.from} to ${r.to}`);
     assert.doesNotMatch(r.verb, / an?$/, `the verb should not end in an article now the count is spelled out: ${r.verb}`);
+  }
+});
+
+test("stages on the same row of the flow picture never overlap, and all fit the grid", () => {
+  for (const s of JOB_FLOW) {
+    assert.ok(s.lane.from >= 1 && s.lane.to <= FLOW_COLUMNS && s.lane.from <= s.lane.to, s.name);
+    for (const o of JOB_FLOW) {
+      if (o === s || o.lane.row !== s.lane.row) continue;
+      assert.ok(s.lane.to < o.lane.from || o.lane.to < s.lane.from, `${s.name} overlaps ${o.name}`);
+    }
   }
 });

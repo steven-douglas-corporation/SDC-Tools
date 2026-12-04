@@ -63,8 +63,8 @@ export default async function WarehouseModelPage() {
             <SectionTitle>Business flow</SectionTitle>
             <p className="max-w-3xl text-sm text-sdc-gray-600">
               A job from quote to warranty, left to right. Select a stage to see who does it, the systems it runs in, the
-              dates that mark it and the warehouse tables that hold its data. The stages are the Job lifecycle from the SDC Pipelines map
-              (draft, 2026-11-18).
+              dates that mark it, the warehouse tables that hold its data and what the systems&apos; own records show. The stages are a
+              draft, checked against Total ETO, hours and the Scheduler; nobody in the business has reviewed them yet.
             </p>
             <BusinessLegend />
             <BusinessFlow model={model} />

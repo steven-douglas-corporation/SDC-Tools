@@ -5,7 +5,10 @@ import {
   COVERAGE_LABEL,
   DOMAINS,
   FEED_LABEL,
+  EVIDENCE_AS_OF,
+  FLOW_COLUMNS,
   GLOSSARY,
+  SECTIONS,
   JOB_FLOW,
   RELATIONSHIPS,
   SYSTEMS,
@@ -136,13 +139,26 @@ export function BusinessLegend() {
           </span>
         ))}
       </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <span className="font-semibold" title="The section hours are booked to: the first half of the Section-Function code, and the spec number in Total ETO">
+          Sections
+        </span>
+        {SECTIONS.map((sec) => (
+          <span key={sec.number} title={sec.note}>
+            <span className="font-mono font-semibold text-sdc-gray-600">{sec.number}</span> {sec.name}
+          </span>
+        ))}
+      </div>
     </div>
   );
 }
 
 // ── Business flow ────────────────────────────────────────────────────────────
 
-/** The job's stages as one strip, left to right. Select a stage for its teams, systems, dates and tables. */
+/**
+ * The job's stages on a time grid: left to right is time, and stages stacked above each
+ * other run at the same time. Select a stage for its teams, systems, dates and tables.
+ */
 export function BusinessFlow({ model }: { model: WarehouseModel }) {
   const [picked, setPicked] = useState<number | null>(0);
   const stage = picked === null ? null : JOB_FLOW[picked];
@@ -150,12 +166,19 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="overflow-x-auto rounded-md border border-sdc-border bg-white p-3" onClick={() => setPicked(null)}>
-        <ol className="flex min-w-[1000px] items-stretch">
+        <ol
+          className="grid min-w-[1100px] gap-x-2 gap-y-2"
+          style={{ gridTemplateColumns: `repeat(${FLOW_COLUMNS}, minmax(0, 1fr))` }}
+        >
           {JOB_FLOW.map((s, i) => {
             const built = builtCount(model, s.tables);
             const on = picked === i;
             return (
-              <li key={s.name} className="flex min-w-0 flex-1 items-stretch">
+              <li
+                key={s.name}
+                className="flex min-w-0 items-stretch"
+                style={{ gridColumn: `${s.lane.from} / ${s.lane.to + 1}`, gridRow: s.lane.row }}
+              >
                 <button
                   type="button"
                   aria-pressed={on}
@@ -174,9 +197,9 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
                     <span className="flex h-5 w-5 flex-none items-center justify-center rounded-full bg-sdc-navy text-note font-semibold text-white">
                       {i + 1}
                     </span>
-                    {s.code && (
-                      <span className="text-note text-sdc-muted" title="The hours phase code people punch to in this stage">
-                        Phase <span className="font-mono">{s.code}</span>
+                    {s.section && (
+                      <span className="text-note text-sdc-muted" title="The section hours are booked to in this stage">
+                        Section <span className="font-mono">{s.section}</span>
                       </span>
                     )}
                   </span>
@@ -190,15 +213,14 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
                     </span>
                   </span>
                 </button>
-                {i < JOB_FLOW.length - 1 && (
-                  <span className="flex w-5 flex-none items-center justify-center text-sdc-muted" aria-hidden="true">
-                    →
-                  </span>
-                )}
               </li>
             );
           })}
         </ol>
+        <p className="mt-2 text-note text-sdc-muted">
+          Left to right is time. Stages stacked above each other run at the same time: purchasing and build start before design
+          finishes, and invoicing follows the payment milestones from receipt of PO to site acceptance.
+        </p>
       </div>
 
       {!stage && (
@@ -272,6 +294,16 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
                 </div>
               )}
             </div>
+          </div>
+          <div className="mt-4 flex flex-col gap-1 border-t border-sdc-border pt-3">
+            <div className={LABEL}>What the systems show (read {EVIDENCE_AS_OF})</div>
+            <ul className="flex max-w-4xl list-disc flex-col gap-1 pl-5 text-sm text-sdc-gray-600">
+              {stage.evidence.map((e) => (
+                <li key={e}>
+                  <Terms text={e} />
+                </li>
+              ))}
+            </ul>
           </div>
         </div>
       )}
