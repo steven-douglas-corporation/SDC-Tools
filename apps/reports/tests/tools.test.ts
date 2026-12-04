@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { adminFor, isTrackerPath, toolForPath, toolsFor } from "../src/lib/tools";
+import { adminFor, homeHasChoices, isTrackerPath, toolForPath, toolsFor } from "../src/lib/tools";
 import { ROUTE_PERMISSIONS, permissionForPath, safeFallbackPath } from "../src/lib/route-permissions";
 import { ROLES } from "../src/lib/permissions";
 
@@ -60,4 +60,11 @@ test("the tools page needs no permission, the Dashboard keeps its own, and neith
   assert.equal(permissionForPath("/dashboard"), "dashboard:view");
   assert.notEqual(ROUTE_PERMISSIONS[0]!.path, "/dashboard", "the first row is the fallback every role must hold");
   for (const role of ROLES) assert.notEqual(safeFallbackPath(role), "/");
+});
+
+test("home is offered only when it has something to choose between", () => {
+  assert.equal(homeHasChoices(["/job-hours", "/feedback"]), false, "one tool, no Admin: home sends them straight back");
+  assert.equal(homeHasChoices(["/job-hours", "/admin/users"]), true, "Reports and Admin: two tiles");
+  assert.equal(homeHasChoices(["/audit-log"]), true, "Admin alone still has its tile");
+  assert.equal(homeHasChoices([]), true, "nothing at all: home is where that is explained");
 });

@@ -1,14 +1,24 @@
+import { createRequire } from "node:module";
+import path from "node:path";
 import type { NextConfig } from "next";
-import { version as packageVersion } from "./package.json";
+
+// The app's one version number, "3.0.57+9e6c472": the VERSION file at the top of the
+// repository, how many changes have reached master since it was last edited, and the commit
+// this build is made from. Worked out by scripts/app-version.js there, which says why. Loaded
+// with require because that file is plain CommonJS shared with the server's own scripts.
+const { readVersion } = createRequire(__filename)("../../scripts/app-version.js") as {
+  readVersion: (repoDir: string) => string;
+};
+const appVersion = readVersion(path.resolve(__dirname, "..", ".."));
 
 const nextConfig: NextConfig = {
   /* config options here */
-  // The app version, from package.json, baked in at build time and read back
-  // through lib/app-version.ts. Injected here rather than imported by the sidebar
-  // so the browser bundle carries the version string and not the whole
-  // package.json (dependency list included). See lib/app-version.ts.
+  // What this build is, baked in at build time and read back through lib/app-version.ts.
+  // Injected here rather than read by the sidebar so the browser bundle carries two strings
+  // and nothing else. Nobody raises a number by hand: see scripts/app-version.js.
   env: {
-    NEXT_PUBLIC_APP_VERSION: packageVersion,
+    NEXT_PUBLIC_APP_VERSION: appVersion,
+    NEXT_PUBLIC_APP_BUILT_AT: new Date().toISOString(),
   },
   // Overridable so a second dev server (e.g. a preview) can run alongside
   // the main one — Next refuses two dev servers sharing one dist dir.

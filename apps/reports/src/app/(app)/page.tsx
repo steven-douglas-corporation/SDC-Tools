@@ -7,7 +7,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { permittedRoutePaths } from "@/lib/pane-permissions";
 import { getSchedulerBaseUrlForRequest } from "@/lib/scheduler-link";
 import { withSchedulerSso } from "@/lib/scheduler-sso";
-import { adminFor, toolsFor, type ToolId } from "@/lib/tools";
+import { adminFor, homeHasChoices, toolsFor, type ToolId } from "@/lib/tools";
 
 // The tools page: the site's bare address. One tile per tool the person has.
 //
@@ -91,7 +91,7 @@ export default async function ToolsPage({
   const admin = adminFor(permitted);
   // One place to go and nothing to choose — skip the grid. An admin always has a choice (the
   // Admin tile beside their tool), so they keep the grid.
-  if (tools.length === 1 && !admin) redirect(tools[0]!.href);
+  if (!homeHasChoices(permitted)) redirect(tools[0]!.href);
 
   const schedulerUrl = withSchedulerSso(
     `${await getSchedulerBaseUrlForRequest()}/?view=projects`,
@@ -100,7 +100,7 @@ export default async function ToolsPage({
 
   return (
     <div className={PAGE_SHELL}>
-      <PageTitle className="mb-1">Your tools</PageTitle>
+      <PageTitle className="mb-1">All applications</PageTitle>
       <p className="mb-5 text-sm text-sdc-gray-600">Pick one to open it. Its menu appears in the sidebar.</p>
       {tools.length === 0 && !admin ? (
         <EmptyState
