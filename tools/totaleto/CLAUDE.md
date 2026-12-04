@@ -32,8 +32,7 @@ Version 1 of the extension connected to SQL Server directly, with a shared login
 password was entered on each PC, and before that (to 2026-09-22) with a password
 hardcoded in `index.js`. Anyone who had it could read every figure in Total ETO
 whatever their role. Version 2 (2026-11-30) replaced that with the sign-in and the
-service above. If a copy of version 1 turns up on a machine, remove it and tell whoever
-owns the `TETO_ReadOnly` login that its password should be changed.
+service above. If a copy of version 1 turns up on a machine, remove it.
 
 ## Not to be confused with
 

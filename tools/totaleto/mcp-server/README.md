@@ -64,8 +64,7 @@ team can install it in one click, or a person installs it from the file. The thr
 settings arrive pre-filled.
 
 **Remove the old version first.** Version 1 asked for a SQL login and password and kept
-them on the PC. After everyone has moved to version 2, the password of the SQL login
-that version 1 used should be changed, since copies of it remain on those PCs.
+them on the PC.
 
 ## Test
 
