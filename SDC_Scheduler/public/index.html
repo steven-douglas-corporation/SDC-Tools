@@ -995,6 +995,9 @@
        Loaded here as the global PortalCalc, before app.js, which calls it from
        thin wrapper functions instead of keeping a second hand-written copy. -->
   <script src="portalCalc.js?v=20261002-14283"></script>
+  <!-- Which carrier a tracking number belongs to, from its check digit. Loaded as
+       the global TrackingCarrier, before app.js (Vendor PO Track tracking links). -->
+  <script src="tracking-carrier.js?v=20261204-1"></script>
   <!-- The Portal tab's CONTENT rendering (due dates, progress, payment
        milestones, risk plan, team, event status) — the SAME file the
        customer-facing portal loads, so both sides render identically.
