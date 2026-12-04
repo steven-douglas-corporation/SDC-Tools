@@ -1,0 +1,90 @@
+name: Teams ready for review
+
+# Tells the team in Microsoft Teams when a pull request into master is ready for review:
+# one post, with the title, who opened it, its size, and a button that opens it.
+#
+# When it posts: a pull request is opened not as a draft, or a draft is marked ready.
+# It does not post for drafts, for bot pull requests, or again on later pushes.
+#
+# Setting it up, once:
+#   1. In the Teams channel: ... > Workflows > "Send webhook alerts to a channel".
+#      Teams gives back a web address.
+#   2. Save that address as the repository secret TEAMS_PR_WEBHOOK_URL
+#      (gh secret set TEAMS_PR_WEBHOOK_URL --repo <owner>/<repo>, then paste it).
+#      The address lets anyone holding it post to the channel, so it lives only there.
+#
+# Until the secret exists this job does nothing and passes. It never fails a pull request:
+# a post that could not be sent is a warning on the run, not a red check.
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  tell-teams:
+    name: Tell Teams it is ready for review
+    if: ${{ !github.event.pull_request.draft && !endsWith(github.event.pull_request.user.login, '[bot]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post to the channel
+        # Values come in as env vars and are put into the message with jq, never
+        # interpolated into the script, so a title cannot inject shell or JSON.
+        env:
+          WEBHOOK_URL: ${{ secrets.TEAMS_PR_WEBHOOK_URL }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_ADDED: ${{ github.event.pull_request.additions }}
+          PR_REMOVED: ${{ github.event.pull_request.deletions }}
+          PR_FILES: ${{ github.event.pull_request.changed_files }}
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          if [ -z "${WEBHOOK_URL:-}" ]; then
+            echo "::notice::TEAMS_PR_WEBHOOK_URL is not set, so nothing was posted to Teams."
+            exit 0
+          fi
+
+          files="$PR_FILES files"
+          [ "$PR_FILES" = "1" ] && files="1 file"
+
+          payload=$(jq -n \
+            --arg heading "Ready for review: pull request $PR_NUMBER" \
+            --arg title "$PR_TITLE" \
+            --arg detail "Opened by $PR_AUTHOR · +$PR_ADDED −$PR_REMOVED lines · $files" \
+            --arg url "$PR_URL" \
+            '{
+              type: "message",
+              attachments: [{
+                contentType: "application/vnd.microsoft.card.adaptive",
+                contentUrl: null,
+                content: {
+                  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                  type: "AdaptiveCard",
+                  version: "1.4",
+                  body: [
+                    { type: "TextBlock", text: $heading, weight: "Bolder", size: "Medium", wrap: true },
+                    { type: "TextBlock", text: $title, wrap: true },
+                    { type: "TextBlock", text: $detail, isSubtle: true, spacing: "Small", wrap: true }
+                  ],
+                  actions: [
+                    { type: "Action.OpenUrl", title: "Open pull request", url: $url }
+                  ]
+                }
+              }]
+            }')
+
+          # The address is a secret: curl is kept quiet so it is never echoed into the log.
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 \
+            -H 'Content-Type: application/json' --data "$payload" "$WEBHOOK_URL" 2>/dev/null) || code="000"
+
+          case "$code" in
+            2*) echo "Posted to Teams ($code)." ;;
+            *)  echo "::warning::Teams did not take the post (HTTP $code). The pull request is not affected." ;;
+          esac
+          exit 0
