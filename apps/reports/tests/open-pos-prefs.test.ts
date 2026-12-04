@@ -10,7 +10,7 @@ const CHOICES: OpenPosPrefChoices = {
   timelineTile: ["after", "late", "notReceived"],
   filterMode: ["basic", "advanced"],
   groupBy: ["projects", "suppliers"],
-  sort: (g) => (g === "projects" ? ["name", "gain", "least", "needed", "next"] : ["name", "depends", "next", "amount"]),
+  sort: (g) => (g === "projects" ? ["name", "soonest", "least", "needed", "next"] : ["name", "depends", "next", "amount"]),
   timelineSort: ["needed", "name", "next", "amount"],
   dotsBy: ["status", "required"],
   adv: {
@@ -21,6 +21,7 @@ const CHOICES: OpenPosPrefChoices = {
     expected: ["before", "soon", "later", "none"],
     tracking: ["has"],
     assembly: ["in", "loose", "nodata"],
+    looseParts: ["exclude"],
     jobStatus: ["Active", "HeadStart"],
   },
 };
@@ -32,7 +33,6 @@ test("every kept pick round-trips", () => {
     timelineTile: "late",
     soonDays: 14,
     trackedOnly: true,
-    excludeLoose: false,
     filterMode: "advanced",
     adv: { expected: ["soon"], assembly: ["loose"], jobStatus: ["Active"] },
     groupBy: "suppliers",
@@ -66,8 +66,8 @@ test("Advanced keeps only ticks that still exist, and a job status no loaded job
 test("the card order must belong to the grouping it is restored with", () => {
   assert.equal(parse({ groupBy: "projects", sort: "depends" }).sort, undefined, "Depends is a supplier order");
   assert.equal(parse({ groupBy: "suppliers", sort: "depends" }).sort, "depends");
-  assert.equal(parse({ sort: "gain" }, "projects").sort, "gain", "no grouping saved: checked against the page's own");
-  assert.equal(parse({ sort: "gain" }, "suppliers").sort, undefined);
+  assert.equal(parse({ sort: "soonest" }, "projects").sort, "soonest", "no grouping saved: checked against the page's own");
+  assert.equal(parse({ sort: "soonest" }, "suppliers").sort, undefined);
 });
 
 test("n days is brought into 1 to 365 and made whole", () => {

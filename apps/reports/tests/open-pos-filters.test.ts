@@ -181,7 +181,7 @@ test("a split PO goes on a job's project card only when that job's own lines mee
 
 test("a count is what ticking that box would leave, on top of the other groups", () => {
   const f = pick({ jobStatus: ["HeadStart"] });
-  const c = advCounts(r.rows, f, ctx, { received: [], timing: ["late", "coming"], invoiced: [], required: [], expected: [], tracking: [], assembly: [], jobStatus: ["Active", "HeadStart"] });
+  const c = advCounts(r.rows, f, ctx, { received: [], timing: ["late", "coming"], invoiced: [], required: [], expected: [], tracking: [], assembly: [], looseParts: [], jobStatus: ["Active", "HeadStart"] });
   // Timing counts are within HeadStart jobs; job-status counts ignore their own ticks.
   assert.deepEqual(c.timing, { late: 0, coming: 1 });
   assert.deepEqual(c.jobStatus, { Active: 3, HeadStart: 1 });
@@ -267,6 +267,27 @@ test("assembly: any tick within the group, so 'In an assembly' alone turns off P
   assert.deepEqual(list(pick({ assembly: ["loose"] })), ["PAID", "SOON"]);
   // Not read yet: no PO is anywhere.
   assert.deepEqual(shown(pick({ assembly: ["in"] })), []);
+});
+
+test("Exclude loose parts (Advanced, 2026-12-04): hides only POs whose parts are all loose", () => {
+  const withAssemblies: AdvContext = {
+    ...ctx,
+    assemblyOf: new Map([
+      ["LATE", new Set(["in"])],
+      ["SOON", new Set(["in", "loose"])],
+      ["PAID", new Set(["loose"])],
+      ["HALF", new Set(["nodata"])],
+    ]),
+  };
+  const list = (f: AdvFilters) => r.rows.filter((x) => advMatch(x, f, withAssemblies)).map((x) => x.poNumber).sort();
+  const all = list(NO_ADV_FILTERS);
+  assert.ok(all.includes("PAID"));
+  // A PO partly in an assembly stays, as does a job with no assembly data and a PO with no part lines.
+  assert.deepEqual(list(pick({ looseParts: ["exclude"] })), all.filter((p) => p !== "PAID"));
+  // On top of the other groups, like any group.
+  assert.deepEqual(list(pick({ looseParts: ["exclude"], assembly: ["loose"] })), ["SOON"]);
+  // Assemblies not read yet: nothing is known to be loose, so nothing is hidden.
+  assert.deepEqual(shown(pick({ looseParts: ["exclude"] })), shown(NO_ADV_FILTERS));
 });
 
 test("expected in n days: next part expected from today through today + n; late and undated are not", () => {
