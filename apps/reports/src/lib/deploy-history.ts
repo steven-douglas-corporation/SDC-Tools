@@ -1,7 +1,13 @@
 import "server-only";
 
 import { warehouseSnapshot } from "@/lib/data-warehouse";
-import { shapeDeploys, type Deploy, type DeployPullRequestRow, type DeployRow } from "@/lib/deploy-history-shape";
+import {
+  shapeDeploys,
+  type Deploy,
+  type DeployPullRequestRow,
+  type DeployRow,
+  type PullRequestSize,
+} from "@/lib/deploy-history-shape";
 import type { PullRequestRow } from "@/lib/developer-activity-shape";
 
 // Reads the deploy history from the DataWarehouse: what the server updater deployed and when
@@ -64,6 +70,35 @@ export async function readDeployHistory(limit: number, only?: number[]): Promise
     );
     return { deploys: shapeDeploys(rows, pullRequests), total };
   });
+}
+
+/**
+ * How large each of these pull requests was, by its number (integration.pull_request). One the
+ * table does not have is simply not in the answer. Null when the table is not in the warehouse
+ * yet, so the page can leave sizes out without failing.
+ */
+export async function readPullRequestSizes(numbers: number[]): Promise<Map<number, PullRequestSize> | null> {
+  if (numbers.length === 0) return new Map();
+  try {
+    const rows = await warehouseSnapshot((q) =>
+      q<{ number: number; added: number; deleted: number; files: number }>(
+        `SELECT pull_request_number AS number, lines_added AS added, lines_deleted AS deleted,
+                files_changed AS files
+           FROM integration.pull_request
+          WHERE pull_request_number = ANY($1::int[])`,
+        [numbers],
+      ),
+    );
+    return new Map(
+      rows.map((r) => [
+        Number(r.number),
+        { added: Number(r.added), deleted: Number(r.deleted), files: Number(r.files) },
+      ]),
+    );
+  } catch (err) {
+    if (deployTablesMissing(err)) return null;
+    throw err;
+  }
 }
 
 /**

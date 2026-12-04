@@ -5,7 +5,13 @@ import { PAGE_SHELL, card } from "@/components/ui/classnames";
 import { auth } from "@/lib/auth";
 import { warehouseConfigured } from "@/lib/data-warehouse";
 import { DeveloperActivity } from "@/components/DeveloperActivity";
-import { deployTablesMissing, readDeployHistory, readPullRequests, type DeployHistory } from "@/lib/deploy-history";
+import {
+  deployTablesMissing,
+  readDeployHistory,
+  readPullRequestSizes,
+  readPullRequests,
+  type DeployHistory,
+} from "@/lib/deploy-history";
 import {
   MEASURES,
   PERIODS,
@@ -23,8 +29,10 @@ import {
   formatDuration,
   groupByDay,
   outcomeLabel,
+  sizeLabel,
   type Deploy,
   type DeployOutcome,
+  type PullRequestSize,
 } from "@/lib/deploy-history-shape";
 import { hasPermission } from "@/lib/permissions";
 import { trackerConfigured, trackerDb } from "@/modules/tracker/db";
@@ -44,6 +52,11 @@ import { pullRequestTopics } from "@/modules/tracker/service/topics";
 // request titles and who wrote them, which every developer already sees on GitHub, and no
 // company data. The one thing held back is the raw text of a failure (a command line and the
 // first line of its error), shown only to those who may read the Audit Log.
+//
+// Each pull request in the log carries its topic (Internal Projects keeps these; one topic to a
+// pull request), shown to everyone. Its size (lines added and removed, files) is a number
+// beside a person's name, so like the summary by developer it is shown only to those who may
+// read the Audit Log.
 
 /** Enough to cover several months at SDC's pace; the page says so when there are more. */
 const LOAD_LIMIT = 200;
@@ -73,25 +86,28 @@ export default async function VersionHistoryPage({
   let activity: ActivityGrid | null = null;
   /** Each pull request's topic. Null when Internal Projects cannot say, and the grid is by developer only. */
   let topics: TopicOf | null = null;
+  /** Each listed pull request's size. Null when it is not shown to this reader, or cannot be read. */
+  let sizes: Map<number, PullRequestSize> | null = null;
   let rows = pick(params.rows, ROWS);
   if (!warehouseConfigured()) {
     problem = "This copy of the app is not connected to the DataWarehouse (DATAWAREHOUSE_URL is not set).";
   } else {
     try {
+      // The topics are kept by Internal Projects, in its own database login. Without them (not
+      // set up here, or its topics table not created yet) the log shows none and the grid is by
+      // developer. Its own try: a problem with topics must not take the history down with it.
+      if (trackerConfigured()) {
+        try {
+          topics = await pullRequestTopics(trackerDb);
+        } catch (err) {
+          console.error("[version-history] topics could not be read:", err instanceof Error ? err.message : err);
+        }
+      }
+      if (!topics) rows = "developer";
       if (showActivity) {
         // Its own try: a problem with the summary must not take the history down with it.
         try {
           const merged = await readPullRequests();
-          // The topics are kept by Internal Projects, in its own database login. Without them
-          // (not set up here, or its topics table not created yet) the grid is by developer.
-          if (merged && trackerConfigured()) {
-            try {
-              topics = await pullRequestTopics(trackerDb);
-            } catch (err) {
-              console.error("[version-history] topics could not be read:", err instanceof Error ? err.message : err);
-            }
-          }
-          if (!topics) rows = "developer";
           if (merged) {
             const topicOf = rows === "topic" ? topics : null;
             activity = activityGrid(merged, period, new Date(), topicOf);
@@ -102,6 +118,15 @@ export default async function VersionHistoryPage({
         }
       }
       history = await readDeployHistory(LOAD_LIMIT, only ?? undefined);
+      if (showActivity) {
+        try {
+          sizes = await readPullRequestSizes([
+            ...new Set(history.deploys.flatMap((d) => d.pullRequests.map((pr) => pr.number))),
+          ]);
+        } catch (err) {
+          console.error("[version-history] sizes could not be read:", err instanceof Error ? err.message : err);
+        }
+      }
     } catch (err) {
       problem = deployTablesMissing(err)
         ? "Deploy history is not set up in the DataWarehouse yet. An administrator sets it up once: see docs/RUNBOOK.md, “Deploy history”."
@@ -114,6 +139,12 @@ export default async function VersionHistoryPage({
   const filtered = filter !== null && only !== null;
   const onlySet = filtered ? new Set(only) : null;
   const view = `/admin/version-history?by=${period}&count=${measure}${rows === "topic" ? "&rows=topic" : ""}`;
+  // A topic in the log filters the log to that topic, exactly as clicking its row in the grid
+  // does. Only where there is a grid to click: the filter is not offered to anyone else.
+  const topicHref = activity
+    ? (topic: string) =>
+        `/admin/version-history?by=${period}&count=${measure}&rows=topic&dev=${encodeURIComponent(topic)}`
+    : null;
 
   return (
     <div className={PAGE_SHELL}>
@@ -175,7 +206,15 @@ export default async function VersionHistoryPage({
           <section key={day} className="flex min-w-0 flex-col gap-3">
             <SectionTitle>{day}</SectionTitle>
             {deploys.map((deploy) => (
-              <DeployCard key={deploy.id} deploy={deploy} showFailureText={showFailureText} only={onlySet} />
+              <DeployCard
+                key={deploy.id}
+                deploy={deploy}
+                showFailureText={showFailureText}
+                only={onlySet}
+                topics={topics}
+                topicHref={topicHref}
+                sizes={sizes}
+              />
             ))}
           </section>
         ))}
@@ -197,16 +236,26 @@ function DeployCard({
   deploy,
   showFailureText,
   only,
+  topics,
+  topicHref,
+  sizes,
 }: {
   deploy: Deploy;
   showFailureText: boolean;
   /** With a filter on: the pull requests to list. The update's others are counted, not listed. */
   only: Set<number> | null;
+  /** Each pull request's topic. One with none shows no tag: "No topic" on every such line is noise. */
+  topics: TopicOf | null;
+  /** Where a click on a topic goes. Null when the topic is shown but cannot be clicked. */
+  topicHref: ((topic: string) => string) | null;
+  /** Each pull request's size. Null when sizes are not shown. */
+  sizes: Map<number, PullRequestSize> | null;
 }) {
   const failedSteps = deploy.steps.filter((s) => !s.ok);
   const listed = only ? deploy.pullRequests.filter((pr) => only.has(pr.number)) : deploy.pullRequests;
   const hidden = deploy.pullRequests.length - listed.length;
   const link = "text-sdc-blue-dark underline-offset-2 hover:underline";
+  const tag = "rounded-full border border-sdc-border bg-sdc-gray-100 px-2 py-px text-xs text-sdc-gray-600";
   return (
     <article className={`${card("p-4")} flex flex-col gap-3`}>
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -260,21 +309,46 @@ function DeployCard({
 
       {listed.length > 0 ? (
         <ul className="flex flex-col gap-1.5">
-          {listed.map((pr) => (
-            <li key={pr.number} className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm text-sdc-navy">
-              <a
-                href={pr.url}
-                target="_blank"
-                rel="noreferrer"
-                className={`shrink-0 tabular-nums ${link}`}
-                aria-label={`Pull request ${pr.number} on GitHub`}
-              >
-                #{pr.number}
-              </a>
-              <span className="min-w-0 break-words">{pr.title}</span>
-              <span className="text-xs text-sdc-muted">{pr.author}</span>
-            </li>
-          ))}
+          {listed.map((pr) => {
+            const topic = topics?.get(pr.number) ?? null;
+            const size = sizes?.get(pr.number) ?? null;
+            return (
+              <li key={pr.number} className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm text-sdc-navy">
+                <a
+                  href={pr.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={`shrink-0 tabular-nums ${link}`}
+                  aria-label={`Pull request ${pr.number} on GitHub`}
+                >
+                  #{pr.number}
+                </a>
+                <span className="min-w-0 break-words">{pr.title}</span>
+                {topic &&
+                  (topicHref ? (
+                    <Link
+                      href={topicHref(topic)}
+                      scroll={false}
+                      className={`${tag} hover:border-sdc-blue hover:text-sdc-navy`}
+                      title={`Show only ${topic}`}
+                    >
+                      {topic}
+                    </Link>
+                  ) : (
+                    <span className={tag}>{topic}</span>
+                  ))}
+                <span className="text-xs text-sdc-muted">{pr.author}</span>
+                {size && (
+                  <span
+                    className="whitespace-nowrap text-xs tabular-nums text-sdc-muted"
+                    title={`${size.added.toLocaleString()} lines added, ${size.deleted.toLocaleString()} removed, in ${size.files.toLocaleString()} file${size.files === 1 ? "" : "s"}`}
+                  >
+                    {sizeLabel(size)}
+                  </span>
+                )}
+              </li>
+            );
+          })}
         </ul>
       ) : (
         <p className="text-sm text-sdc-muted">

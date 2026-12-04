@@ -8,6 +8,7 @@ import {
   groupByDay,
   outcomeLabel,
   shapeDeploys,
+  sizeLabel,
   type DeployRow,
 } from "../src/lib/deploy-history-shape";
 import { OPEN_TO_ALL_PATHS, ROUTE_PERMISSIONS, permissionForPath } from "../src/lib/route-permissions";
@@ -121,4 +122,11 @@ test("a deploy worked out from git history is not called Deployed", () => {
   const [recorded, old] = shapeDeploys([row(), row({ deployId: 8, isApproximate: true })], []);
   assert.equal(outcomeLabel(recorded!), "Deployed");
   assert.equal(outcomeLabel(old!), "Updated", "the code arrived; whether the build worked is not known");
+});
+
+test("a pull request's size reads as lines added, lines removed and files", () => {
+  assert.equal(sizeLabel({ added: 412, deleted: 38, files: 12 }), "+412 −38 · 12 files");
+  assert.equal(sizeLabel({ added: 1, deleted: 0, files: 1 }), "+1 −0 · 1 file", "one file is not 'files'");
+  assert.equal(sizeLabel({ added: 12345, deleted: 1000, files: 80 }), "+12,345 −1,000 · 80 files");
+  assert.equal(sizeLabel({ added: -5, deleted: Number.NaN, files: 0 }), "+0 −0 · 0 files", "never a negative or NaN");
 });
