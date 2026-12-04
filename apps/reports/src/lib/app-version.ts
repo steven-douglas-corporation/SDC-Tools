@@ -1,22 +1,16 @@
-// THE single source of the application version.
+// THE single source of the application version inside this app.
 //
-// The number itself lives in package.json (the one place a version already had to
-// be maintained) and is injected at build time by next.config.ts as
-// NEXT_PUBLIC_APP_VERSION. Nothing else in the app may declare a version — that is
-// the whole point of this file existing rather than a string in the sidebar.
+// The number is the SDC app's one version, "3.0.57+9e6c472": the VERSION file at the top of
+// the repository, how many changes have reached master since it was last edited, and the
+// commit the build was made from. scripts/app-version.js (repository root) works it out and
+// next.config.ts bakes it in at build time as NEXT_PUBLIC_APP_VERSION. Nobody raises a number
+// by hand, and nothing else in the app may declare a version.
 //
-// Why not import package.json here: this module is read by a CLIENT component (the
-// sidebar), and importing package.json would bundle the entire dependency list into
-// the browser payload. The build-time env var carries the one field that is wanted.
+// The whole value is what is stamped on records (change log, exports, refresh runs), so
+// "which build wrote this?" has an answer; the longest column that holds it is 32 characters.
 //
-// The number in package.json is raised by hand, and in practice never was: every build said
-// "1.0.0". So next.config.ts adds the commit the build was made from, "1.0.0+9e6c472", which
-// is what tells one build from the next. Nobody has to remember to do anything. This is also
-// what is stamped on records (change log, exports, refresh runs), so "which build wrote this?"
-// has an answer; the longest column that holds it is 32 characters.
-//
-// The value is baked into the bundle at build time, so a running process keeps reporting the
-// build it was made from — which is the correct behaviour for "what am I actually running".
+// It is baked into the bundle, so a running process keeps reporting the build it was made
+// from, which is the correct behaviour for "what am I actually running".
 export const APP_VERSION: string = process.env.NEXT_PUBLIC_APP_VERSION ?? "0.0.0-dev";
 
 /** When this build was made, as an ISO time. Null outside a build (tests, scripts). */
@@ -26,6 +20,11 @@ export const APP_BUILT_AT: string | null = process.env.NEXT_PUBLIC_APP_BUILT_AT 
 // today, an About dialog or an audit record tomorrow — formats it identically.
 export function appVersionLabel(): string {
   return `Version ${APP_VERSION}`;
+}
+
+/** The part people read and quote: "3.0.57", without the commit after the plus sign. */
+export function shortVersion(version: string = APP_VERSION): string {
+  return version.split("+")[0]!;
 }
 
 // SDC's local time, named rather than taken from the machine, so the server and the browser
@@ -39,12 +38,14 @@ const BUILT = new Intl.DateTimeFormat("en-US", {
 });
 
 /**
- * What the sidebar shows: when the app was last updated, "Updated Dec 3, 9:34 PM". That is
- * the question people actually have ("is my change in yet?"), and a number that never moved
- * could not answer it. Falls back to the version when the build time is missing or unreadable.
+ * What the sidebar shows: the version and when the app was last updated,
+ * "Version 3.0.57 · Dec 3, 9:34 PM". The time answers the question people actually have
+ * ("is my change in yet?"); the number is what they quote. Just the version when the build
+ * time is missing or unreadable.
  */
-export function appBuildLabel(builtAt: string | null = APP_BUILT_AT): string {
+export function appBuildLabel(builtAt: string | null = APP_BUILT_AT, version: string = APP_VERSION): string {
+  const label = `Version ${shortVersion(version)}`;
   const at = builtAt ? new Date(builtAt) : null;
-  if (!at || Number.isNaN(at.getTime())) return appVersionLabel();
-  return `Updated ${BUILT.format(at)}`;
+  if (!at || Number.isNaN(at.getTime())) return label;
+  return `${label} · ${BUILT.format(at)}`;
 }

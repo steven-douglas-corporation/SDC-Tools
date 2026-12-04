@@ -1,36 +1,23 @@
-import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+import path from "node:path";
 import type { NextConfig } from "next";
-import { version as packageVersion } from "./package.json";
 
-// Which code this build is made from: the commit the folder is on when the build runs. On the
-// server that is the commit the updater has just moved to. Null where there is no git to ask
-// (a copy of the folder without its history), and the version is then the bare number.
-function buildCommit(): string | null {
-  try {
-    const out = execFileSync("git", ["rev-parse", "HEAD"], {
-      cwd: __dirname,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    return /^[0-9a-f]{40}$/.test(out) ? out : null;
-  } catch {
-    return null;
-  }
-}
-const commit = buildCommit();
+// The app's one version number, "3.0.57+9e6c472": the VERSION file at the top of the
+// repository, how many changes have reached master since it was last edited, and the commit
+// this build is made from. Worked out by scripts/app-version.js there, which says why. Loaded
+// with require because that file is plain CommonJS shared with the server's own scripts.
+const { readVersion } = createRequire(__filename)("../../scripts/app-version.js") as {
+  readVersion: (repoDir: string) => string;
+};
+const appVersion = readVersion(path.resolve(__dirname, "..", ".."));
 
 const nextConfig: NextConfig = {
   /* config options here */
   // What this build is, baked in at build time and read back through lib/app-version.ts.
-  // Injected here rather than imported by the sidebar so the browser bundle carries these
-  // strings and not the whole package.json (dependency list included).
-  //
-  // The number in package.json is raised by hand, which in practice is never, so on its own it
-  // said "1.0.0" for every build there has been. The commit after the + is what tells one
-  // build from the next ("1.0.0+9e6c472", build metadata in semantic-versioning terms), and
-  // the time is what the sidebar shows.
+  // Injected here rather than read by the sidebar so the browser bundle carries two strings
+  // and nothing else. Nobody raises a number by hand: see scripts/app-version.js.
   env: {
-    NEXT_PUBLIC_APP_VERSION: commit ? `${packageVersion}+${commit.slice(0, 7)}` : packageVersion,
+    NEXT_PUBLIC_APP_VERSION: appVersion,
     NEXT_PUBLIC_APP_BUILT_AT: new Date().toISOString(),
   },
   // Overridable so a second dev server (e.g. a preview) can run alongside

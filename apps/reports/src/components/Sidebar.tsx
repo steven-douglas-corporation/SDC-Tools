@@ -1269,8 +1269,8 @@ export default function Sidebar({
         {/* The running application version. In the sidebar, so it is on every tab
             without each page having to render it, and sourced from
             lib/app-version.ts, so no component can ever report a different one.
-            It says when the app was last updated and leads to Version History, which
-            lists what each update carried; the version itself is in the tooltip.
+            It gives the version and when the app was last updated, and leads to
+            Version History, which lists what each update carried.
             Collapsed it is `sr-only`: a version string does not fit in a 60px rail
             (§46.2 lists it among the things that must not appear clipped), but it is the
             first thing anyone is asked for in a bug report, so it stays reachable to a
