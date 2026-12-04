@@ -4,6 +4,7 @@ import { auth } from "@/lib/auth";
 import { PAGE_SHELL, card } from "@/components/ui/classnames";
 import { PageTitle } from "@/components/ui/Typography";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { CrossAppAnchor } from "@/components/CrossAppAnchor";
 import { permittedRoutePaths } from "@/lib/pane-permissions";
 import { getSchedulerBaseUrlForRequest } from "@/lib/scheduler-link";
 import { withSchedulerSso } from "@/lib/scheduler-sso";
@@ -120,13 +121,15 @@ export default async function ToolsPage({
           ))}
           {schedulerUrl && (
             <li>
-              {/* A different app on another port, so a plain link in a new tab: the same
-                  choice the sidebar's own Project Scheduler link makes outside the shell. */}
-              <a href={schedulerUrl} target="_blank" rel="noopener noreferrer" className={TILE}>
+              {/* A different app on another port. CrossAppAnchor makes the same choice as the
+                  sidebar's Project Scheduler link: the shell's own Scheduler window inside
+                  SDC Tools, a new tab in a plain browser. A bare target="_blank" here sent
+                  shell users out to their default browser. */}
+              <CrossAppAnchor appId="scheduler" href={schedulerUrl} className={TILE}>
                 <TileIcon of="scheduler" />
                 <span className="mt-3 block text-base font-semibold text-sdc-navy">Project Scheduler</span>
-                <span className="mt-0.5 block text-sm text-sdc-gray-600">A separate app. Opens in a new tab.</span>
-              </a>
+                <span className="mt-0.5 block text-sm text-sdc-gray-600">A separate app.</span>
+              </CrossAppAnchor>
             </li>
           )}
           {admin && (
