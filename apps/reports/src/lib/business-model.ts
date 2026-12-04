@@ -8,10 +8,24 @@
 //   CONCEPTUAL MODEL   the business domains, the things in each (customer, job, PO ...)
 //                      and how they relate. No columns: that is the dimensional model's job.
 //
-// WHERE THIS COMES FROM. The nine stages, their start and end events and their systems
-// are the Job lifecycle on the "SDC Pipelines" map (SDC Brain, draft v3, 2026-11-18).
-// The domains, entities and relationships are a DRAFT written from that map and from what
-// the warehouse holds; nobody in the business has signed them off yet, and the page says so.
+// WHERE THIS COMES FROM. Four sources, checked against each other on 2026-12-04:
+//
+//   Total ETO        its four releases (Sales, Engineering, Manufacturing, Shipping), the
+//                    section each spec carries (10 Mechanical Design and Build, 40 Machine
+//                    Testing ...), and which dates are really filled in.
+//   Hours            the section people book time to in Paylocity (fact.job_hours).
+//   The app code     the Scheduler's sections (10 / 40 / 50), milestone library and payment
+//                    split; the Reports app's section and function tables.
+//   SDC Pipelines    the Job lifecycle map (SDC Brain, draft v3, 2026-11-18): the stage
+//                    names, the teams and the questions it could not answer.
+//
+// Each stage carries `evidence`: what the first three say about it, with counts. Where the
+// sources disagree the difference is written down, not smoothed over (section 05 is one:
+// "05 KICKOFF" on the Scheduler, "Project Fees and Management" in Total ETO, and booked
+// across the whole job in hours). The share-drive inventory's vocabulary model was NOT used: its data
+// lives outside the repo and was not on the machine this was written on.
+//
+// Still a DRAFT: nobody in the business has signed it off yet, and the page says so.
 //
 // WHAT IS NOT WRITTEN HERE. Whether a warehouse table is built. Every table below is named
 // only; the page looks its status up in the warehouse's catalog, so a stage's coverage
@@ -81,8 +95,15 @@ export type StageDate = {
 };
 
 export type FlowStage = {
-  /** The hours phase code people punch to in this stage, where there is one. */
-  code: string | null;
+  /**
+   * The section hours are booked to in this stage, where there is one. A section is the
+   * first half of the Section-Function code (10-211) and the spec number in Total ETO.
+   * "Section" is the word in use: Paylocity's report column is MachineSec, the Power BI
+   * hours model says Section 2,251 times and phase once, and this app's hours tables are
+   * keyed by section and function. In the Scheduler "phases" are something else: its
+   * colour groups (ME, CE, Engineering, Build, Wire, Testing).
+   */
+  section: string | null;
   name: string;
   starts: string;
   ends: string;
@@ -97,11 +118,40 @@ export type FlowStage = {
   dates: StageDate[];
   /** Warehouse tables that hold this stage's data, with their schema: "fact.invoice". */
   tables: string[];
+  /** What the systems' own data and code say about this stage. Counts are as of EVIDENCE_AS_OF. */
+  evidence: string[];
+  /**
+   * Where the stage sits on the flow picture: the columns it spans (1 to FLOW_COLUMNS,
+   * left to right is time) and its row. Stages that share columns on different rows run
+   * at the same time.
+   */
+  lane: { from: number; to: number; row: number };
 };
+
+/** Width of the flow picture's grid, in columns. */
+export const FLOW_COLUMNS = 15;
+
+/** The day the counts in each stage's `evidence` were read from the warehouse. */
+export const EVIDENCE_AS_OF = "2026-12-04";
+
+/**
+ * The sections, as SDC named them on Total ETO specs. Hours are booked to the same numbers.
+ * Not stages: 05 runs the length of a job, and 10 covers design, purchasing and build.
+ */
+export const SECTIONS: { number: string; name: string; note?: string }[] = [
+  { number: "05", name: "Project Fees and Management", note: "Total ETO's name. The Scheduler labels it 05 Kickoff; hours are booked to it for the length of the job" },
+  { number: "10", name: "Mechanical Design and Build", note: "Called Complete Design and Build in hours; covers design, purchasing and build" },
+  { number: "30", name: "Controls Design", note: "A spec in Total ETO; controls hours are booked to section 10" },
+  { number: "40", name: "Machine Testing" },
+  { number: "50", name: "Teardown and Install" },
+  { number: "70", name: "Warranty" },
+  { number: "80", name: "Service" },
+  { number: "90", name: "Spare Parts" },
+];
 
 export const JOB_FLOW: FlowStage[] = [
   {
-    code: null,
+    section: null,
     name: "Quote & Sale",
     starts: "RFQ received",
     ends: "Receipt of PO",
@@ -111,9 +161,17 @@ export const JOB_FLOW: FlowStage[] = [
     systems: ["outlook", "total_eto", "excel", "fabric"],
     dates: [{ name: "Sales order", system: "total_eto", inWarehouse: true }],
     tables: ["dimension.customer", "fact.job_sales", "fact.estimate_to_complete"],
+    evidence: [
+      "Total ETO only knows a job once it is sold: 487 of its 621 projects are marked Sold and the other 134 have no status. Its Proposal, Quoted, Lost and Dead statuses are never used, so quotes and lost jobs are not in it.",
+      "Sales Release, the first of Total ETO's four releases, is the sales order date. All 487 sold jobs have one.",
+      "Total ETO does hold 2,712 RFQs (2024 to 2026), but they are requests SDC sends to vendors. They belong to Procurement, not to this stage.",
+      "Sales and Quoting is an hours function (112), so time spent quoting can be measured.",
+      "The Scheduler is the only system found that holds a job before it is sold: it keeps pre-quote schedules in a Sales group, apart from Active, Test, On Hold and Closed.",
+    ],
+    lane: { from: 1, to: 2, row: 1 },
   },
   {
-    code: "05",
+    section: "05",
     name: "Kickoff",
     starts: "Receipt of PO",
     ends: "Schedule baselined",
@@ -123,9 +181,17 @@ export const JOB_FLOW: FlowStage[] = [
     systems: ["total_eto", "scheduler", "reports", "teams", "sage"],
     dates: [{ name: "Receipt of PO", system: "scheduler", inWarehouse: false }],
     tables: ["dimension.job", "fact.job_summary", "fact.billing_milestone", "fact.assignment"],
+    evidence: [
+      "The Scheduler has this stage as a section, 05 Kickoff: everything before Mechanical Engineering starts, such as Receipt of PO, PO processing and information gathering.",
+      "Section 05 means something wider elsewhere. Total ETO names spec 05 Project Fees and Management (79 projects), and hours are booked to it across the whole job: 1,859 hours on 17 jobs, February 2025 to August 2026. So 05 is kickoff on the schedule and project management in hours and costing.",
+      "No system records a kickoff date. The nearest are the sales order in Total ETO and Receipt of PO in the Scheduler.",
+      "Receipt of PO, 30% is the first of the Scheduler's four default payment milestones.",
+      "The same job number is not yet in every system: of 749 jobs known to the warehouse, 621 are in Total ETO, 254 have hours in Paylocity and 126 are in both.",
+    ],
+    lane: { from: 3, to: 4, row: 1 },
   },
   {
-    code: "10",
+    section: "10",
     name: "Design: Engineering",
     starts: "Kickoff complete",
     ends: "Last station released",
@@ -139,9 +205,17 @@ export const JOB_FLOW: FlowStage[] = [
       { name: "Design Review, Mech Release 1 and 2", system: "scheduler", inWarehouse: false },
     ],
     tables: ["fact.job_milestone", "fact.job_hours", "dimension.assembly", "dimension.section"],
+    evidence: [
+      "Engineering Release is Total ETO's second release. 463 jobs have a first BOM release; only 18 have a pre-release.",
+      "Total ETO splits design into two specs, 10 Mechanical Design and Build (98 projects) and 30 Controls Design (72 projects). Hours do not: nothing is booked to section 30, so controls time sits in section 10 under the controls functions (311 to 313).",
+      "Section 10 holds 272,179 of the hours on record, on 208 jobs. Design, purchasing and build all book to it, so the function code, not the section, says which of the three stages the time belongs to.",
+      "The Scheduler files this under 10 Design & Build, Engineering, split into Mechanical, Controls and General Engineering. Its milestone library puts Design Review, Mech Release 1 and Mech Release 2 here.",
+      "Planned engineering release dates are not kept in Total ETO: no spec has one.",
+    ],
+    lane: { from: 5, to: 7, row: 1 },
   },
   {
-    code: "10",
+    section: "10",
     name: "Procurement",
     starts: "First release (long-lead items earlier)",
     ends: "All parts received",
@@ -156,9 +230,17 @@ export const JOB_FLOW: FlowStage[] = [
       { name: "Order Long Lead Items, Order Commercial Parts", system: "scheduler", inWarehouse: false },
     ],
     tables: ["dimension.vendor", "fact.part_purchase", "fact.job_milestone"],
+    evidence: [
+      "463 jobs have a first purchase order and 451 have a first receipt. The first receipt is what the warehouse uses as Manufacturing Release, Total ETO's third release.",
+      "Purchasing asks vendors for prices in Total ETO: 2,712 vendor RFQs, 1,439 in 2025 and 1,206 so far in 2026.",
+      "Purchasing runs beside design, not after it. On all 96 jobs whose BOM releases span 30 days or more, the first purchase order and the first receipt both came before the last release.",
+      "The Scheduler agrees: Procurement sits between Engineering and Shop inside 10 Design & Build, and its milestone library has Order Long Lead Items and Order Commercial Parts.",
+      "Major Commercials, 40% is the second default payment milestone.",
+    ],
+    lane: { from: 6, to: 8, row: 2 },
   },
   {
-    code: "10",
+    section: "10",
     name: "Build & Wire",
     starts: "Parts and prints ready",
     ends: "Machine Power-Up",
@@ -171,9 +253,16 @@ export const JOB_FLOW: FlowStage[] = [
       { name: "Machine Power-Up", system: "scheduler", inWarehouse: false },
     ],
     tables: ["fact.job_hours", "fact.job_milestone"],
+    evidence: [
+      "Build has no date of its own. Manufacturing begin is filled on 2 jobs in Total ETO, and planned manufacturing release on 3.",
+      "Hours are the only measure of build: the shop functions (411 mechanical assembly, 412 electrical assembly, 413 welding, 414 part manufacturing) booked to section 10.",
+      "The Scheduler files this under 10 Design & Build, Shop, split into Build and Wire. Build and Wire are also two of its six phases, the colour groups ME, CE, Engineering, Build, Wire and Testing.",
+      "Total ETO has 292 process schedules for made and outsourced parts (weld, machine, paint, plating). They are not in the warehouse yet.",
+    ],
+    lane: { from: 7, to: 9, row: 3 },
   },
   {
-    code: "40",
+    section: "40",
     name: "Machine Testing / FAT",
     starts: "Machine Power-Up",
     ends: "FAT signed off",
@@ -187,9 +276,15 @@ export const JOB_FLOW: FlowStage[] = [
       { name: "FAT", system: "scheduler", inWarehouse: false },
     ],
     tables: ["fact.job_hours"],
+    evidence: [
+      "Section 40, Machine Testing, in Total ETO (77 projects), in hours (71,311 hours on 182 jobs) and in the Scheduler (40 Machine Testing, split into Engineering and Shop). The three agree.",
+      "No test or FAT date is in Total ETO. First Part Full Auto and FAT are Scheduler milestones.",
+      "Acceptance at SDC (FAT), 20% is the third default payment milestone.",
+    ],
+    lane: { from: 10, to: 11, row: 1 },
   },
   {
-    code: "50",
+    section: "50",
     name: "Teardown, Ship & Install",
     starts: "FAT signed off",
     ends: "Site acceptance (SAT)",
@@ -204,9 +299,16 @@ export const JOB_FLOW: FlowStage[] = [
       { name: "SAT", system: "scheduler", inWarehouse: false },
     ],
     tables: ["fact.job_milestone", "fact.job_hours", "fact.expense"],
+    evidence: [
+      "Section 50, Teardown and Install, in Total ETO (88 projects), in hours (5,653 hours on 46 jobs) and in the Scheduler, where Ship Machine sits between Teardown (shop only) and Install (shop, then engineering).",
+      "Section 60 was also Teardown and Install or Documentation on 19 projects in 2024 and 2025. It is not used in 2026.",
+      "Shipping Release is Total ETO's fourth and last release. 317 jobs have a shipped packing slip.",
+      "Acceptance at Customer (SAT), 10% is the last default payment milestone.",
+    ],
+    lane: { from: 12, to: 13, row: 1 },
   },
   {
-    code: null,
+    section: null,
     name: "Invoice & Closeout",
     starts: "Payment milestone reached",
     ends: "Paid in full",
@@ -218,9 +320,15 @@ export const JOB_FLOW: FlowStage[] = [
       { name: "Final billing complete", system: "total_eto", inWarehouse: true, note: "Rarely filled in Total ETO" },
     ],
     tables: ["fact.invoice", "fact.job_summary", "fact.billing_milestone", "fact.job_ledger"],
+    evidence: [
+      "332 jobs have at least one customer invoice in Total ETO.",
+      "Total ETO does not mark a job closed: final billing complete is filled on no spec, and its accounting and closing release dates are planned dates nobody fills in. The Scheduler's Closed group is the only closed marker found.",
+      "Invoicing runs beside the work, not after it. The Scheduler's four payment milestones fall due from Receipt of PO to SAT, and on 13 of the 22 jobs with a long design period and an invoice, the first invoice came before the last BOM release.",
+    ],
+    lane: { from: 3, to: 13, row: 4 },
   },
   {
-    code: "70-90",
+    section: "70-90",
     name: "Warranty, Service & Spares",
     starts: "Ship, or a service request",
     ends: "Warranty ends; request closed",
@@ -230,6 +338,13 @@ export const JOB_FLOW: FlowStage[] = [
     systems: ["scheduler", "service_form", "total_eto", "paylocity"],
     dates: [{ name: "Service request and work order dates", system: "scheduler", inWarehouse: false }],
     tables: ["fact.job_hours", "fact.service_request", "fact.service_quote", "fact.work_order"],
+    evidence: [
+      "Three sections, each a spec on the job in Total ETO: 70 Warranty (123 projects), 80 Service (148) and 90 Spare Parts (126).",
+      "Hours: 6,994 on warranty across 79 jobs, 5,128 on service across 110 jobs and 523 on spare parts across 43 jobs.",
+      "Spare parts are also sold as their own single-spec jobs: 213 Total ETO projects have one spec, numbered 1 and described Spare Parts.",
+      "Total ETO has a change order feature and it is empty (0 change orders). Changes to a job's budget are kept as change quotes in SDC Reports.",
+    ],
+    lane: { from: 14, to: 15, row: 1 },
   },
 ];
 
