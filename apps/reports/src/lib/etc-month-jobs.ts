@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { compareJobIds, etcActiveJobFilter, etcEligibleJobFilter } from "@/lib/job-filters";
+import { compareJobIds, etcActiveJobFilterForMonth, etcEligibleJobFilter, startedByMonthFilter } from "@/lib/job-filters";
 import { currentMonth } from "@/lib/etc";
 
 // A Prisma client OR an interactive-transaction client. The freeze evaluates the
@@ -56,7 +56,24 @@ export async function getEtcMonthJobWhere(
     // This is what makes the scope IDENTICAL before and after submission: both
     // branches now answer to the same eligibility rule, and only the lifecycle half
     // differs — deliberately, and only for months that are already closed.
-    where: monthIsLocked || isHistorical ? { etcEntries: { some: { month } }, ...etcEligibleJobFilter } : etcActiveJobFilter,
+    //
+    // The Start Date rule (2026-12-04): a job whose Start Date is after this month is
+    // not in it yet. Refresh Data's prune, validation and the freeze all read this same
+    // `where` (getEtcMonthJobIds), so they drop such a job together.
+    //
+    //  - LIVE (newest) month: etcActiveJobFilterForMonth.
+    //  - OPEN-BUT-NOT-NEWEST month (some rows pending, a newer month has entries):
+    //    still entries-based, but a not-yet-started job's UNSUBMITTED rows are not
+    //    counted. Without this a stray November row came back onto November the moment
+    //    December was started, and blocked the November submit again (review on #363).
+    //    Rows with a confirmed entry stay — a reopened month keeps submittedAt — so
+    //    submitted history is never hidden or pruned. See startedByMonthFilter.
+    //  - LOCKED month: untouched. Whatever was submitted stays submitted.
+    where: monthIsLocked
+      ? { etcEntries: { some: { month } }, ...etcEligibleJobFilter }
+      : isHistorical
+        ? { etcEntries: { some: { month } }, ...etcEligibleJobFilter, ...startedByMonthFilter(month, { keepConfirmedInMonth: true }) }
+        : etcActiveJobFilterForMonth(month),
     monthIsLocked,
   };
 }

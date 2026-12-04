@@ -11,9 +11,9 @@
 import { createHash } from "crypto";
 
 import { prisma } from "@/lib/prisma";
-import { VALID_JOB_TYPES, etcActiveJobFilter } from "@/lib/job-filters";
+import { VALID_JOB_TYPES, etcActiveJobFilterForMonth } from "@/lib/job-filters";
 import { ETC_TRACKED_CODES, PARTS_COST_SECTION, JOB_DASHBOARD_HOURS_CODES, mapPunchToColumns } from "@/lib/sections";
-import { calcHoursLeft, round2, isMonthLocked, latestPriorEtcByKey, priorEtcForMonth, redrivenDraft, monthWindowUtc, startsInMonth } from "@/lib/etc";
+import { calcHoursLeft, round2, isMonthLocked, latestPriorEtcByKey, priorEtcForMonth, redrivenDraft, monthWindowUtc, startsInMonth, isConfirmedEntry } from "@/lib/etc";
 import { bookedNetFor, getPartsCostBookedByJob, getUnclassifiedFlaggedSpend } from "@/lib/sync-totaleto";
 import { isDerivedPartsDraft, showsPartsBreakout } from "@/lib/parts-breakout-scope";
 import {
@@ -761,7 +761,7 @@ export async function syncHoursWorked(
   // syncPartsCost. One query for the whole loop.
   const priorEntries = await prisma.etcEntry.findMany({
     where: { month: { lt: month }, jobId: { in: jobRows.map((j) => j.id) } },
-    select: { jobId: true, section: true, month: true, newEtc: true },
+    select: { jobId: true, section: true, month: true, newEtc: true, submittedAt: true, needsReview: true },
   });
   const priorByKey = latestPriorEtcByKey(priorEntries);
 
@@ -789,8 +789,20 @@ export async function syncHoursWorked(
       // add a fresh needsReview row into a month that's already fully locked
       // — that would silently "unlock" it (isMonthLocked requires every
       // entry to be reviewed) behind the manager's back.
+      // …and only for a job that has started by the end of this month, the same rule as
+      // startedByMonthFilter (lib/job-filters.ts): no Start Date, a Start Date before the
+      // next month, or ETC history in an earlier month. Without it this path created a
+      // row for a December-start job that had hours booked in November, which the grid
+      // then hid and Refresh Data kept pruning (review on #363).
+      const startedByMonth =
+        job.startDate == null ||
+        job.startDate < monthWindowUtc(month).endExclusive ||
+        priorEntries.some((p) => p.jobId === job.id && isConfirmedEntry(p));
       const qualifies =
-        job.status === "Active" && job.completeDate === null && VALID_JOB_TYPES.includes(job.type as (typeof VALID_JOB_TYPES)[number]);
+        job.status === "Active" &&
+        job.completeDate === null &&
+        VALID_JOB_TYPES.includes(job.type as (typeof VALID_JOB_TYPES)[number]) &&
+        startedByMonth;
       if (!monthStartedAtStart || !qualifies || hours === 0) {
         rowsSkipped++;
         continue;
@@ -1010,7 +1022,8 @@ export async function syncPartsCost(month: string): Promise<{ rowsUpserted: numb
 
   // costQuoted comes along now: it is the Parts Cost Quoted column on the
   // Projects tab, and it is what a job's FIRST parts month opens at.
-  const jobs = await prisma.job.findMany({ where: etcActiveJobFilter, select: { id: true, jobId: true, costQuoted: true, startDate: true } });
+  // Month-aware so a job that has not started yet gets no Parts Cost row in this month.
+  const jobs = await prisma.job.findMany({ where: etcActiveJobFilterForMonth(month), select: { id: true, jobId: true, costQuoted: true, startDate: true } });
 
   // Prior ETC = the app's own prior-month confirmed Parts New ETC (same chain
   // rule as hours and pools). NO prior entry -> the job's Parts Cost Quoted from
