@@ -359,6 +359,8 @@ export async function saveChangeQuote(input: SaveChangeQuoteInput): Promise<Chan
         });
         await recordChanges(changes, { action: "changeQuote.editApplied" });
         revalidatePath("/quoted");
+        // Correcting an applied line moves Change Quote and Total too — mirror to the Scheduler.
+        if (changes.length > 0) void syncJobPricingToScheduler([input.jobPk]);
         return changes.length > 0 ? `${v.label} saved — the grid totals were adjusted to match.` : `${v.label} saved.`;
       }
       await prisma.$transaction(async (tx) => {
@@ -530,7 +532,7 @@ export async function applyChangeQuote(input: { jobPk: number; id: number }): Pr
     await recordChanges(changes, { action: "changeQuote.apply" });
     revalidatePath("/quoted");
     // Applying moves Change Quote and Total (writeColumn above) — mirror to the Scheduler.
-    await syncJobPricingToScheduler([input.jobPk]);
+    void syncJobPricingToScheduler([input.jobPk]);
   }
   return result;
 }
@@ -572,7 +574,7 @@ export async function reverseChangeQuote(input: { jobPk: number; id: number }): 
     await recordChanges(changes, { action: "changeQuote.reverse" });
     revalidatePath("/quoted");
     // Reversing moves Change Quote and Total back (writeColumn above) — mirror to the Scheduler.
-    await syncJobPricingToScheduler([input.jobPk]);
+    void syncJobPricingToScheduler([input.jobPk]);
   }
   return result;
 }

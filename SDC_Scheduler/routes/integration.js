@@ -79,12 +79,16 @@ module.exports = function createRouter(deps) {
     const { jobNumber, salesPrice, changeQuotes, totalPrice, netTerms } = req.body || {};
     if (!jobNumber) return res.status(400).json({ error: 'jobNumber is required' });
     const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+    const nums = [salesPrice, changeQuotes, totalPrice, netTerms].map(num);
+    if (nums.some((n) => n !== null && !Number.isFinite(n))) {
+      return res.status(400).json({ error: 'salesPrice, changeQuotes, totalPrice and netTerms must be numbers or null' });
+    }
     try {
       const [result] = await pool.query(
         `UPDATE projects
             SET pricing_sales_price = ?, pricing_change_quotes = ?, pricing_total = ?, pricing_net_terms = ?, pricing_synced_at = NOW()
           WHERE job_number = ? AND (is_template IS NULL OR is_template = 0)`,
-        [num(salesPrice), num(changeQuotes), num(totalPrice), num(netTerms), String(jobNumber)]
+        [...nums, String(jobNumber)]
       );
       if (result.affectedRows === 0) {
         return res.status(404).json({ error: `No scheduler project for job ${jobNumber}` });

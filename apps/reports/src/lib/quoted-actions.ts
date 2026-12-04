@@ -571,7 +571,6 @@ async function saveJobFields(formData: FormData): Promise<{ written: number; con
   // Mirror the 4 contract figures to the Scheduler whenever one of them moved here
   // (Total always rides along with Sales Price, see above) — see scheduler-pricing-sync.ts.
   const pricingChangedIds = updates.filter((u) => ["salesPrice", "totalPrice", "netTerms"].some((f) => f in u.data)).map((u) => u.id);
-  if (pricingChangedIds.length > 0) await syncJobPricingToScheduler(pricingChangedIds);
 
   await logAudit({
     action: "quoted.saveJobFields",
@@ -581,6 +580,9 @@ async function saveJobFields(formData: FormData): Promise<{ written: number; con
       (conflicts.length > 0 ? ` — REFUSED ${conflicts.length} stale write(s) already changed by another user` : ""),
     metadata: { changed: changedFieldSummaries, conflicts },
   });
+
+  // After the audit row, and not awaited — see scheduler-pricing-sync.ts.
+  if (pricingChangedIds.length > 0) void syncJobPricingToScheduler(pricingChangedIds);
 
   // Announce every field that actually moved (§33.1). One event per CELL, not per
   // job: the banner names a column, and a receiving browser updates one input.
@@ -830,7 +832,7 @@ async function saveNewRows(formData: FormData): Promise<number> {
 
   // A new row can set Sales Price / Net Terms at creation (see NewRow above) — mirror
   // them to the Scheduler the same as an edit on an existing job would.
-  await syncJobPricingToScheduler(created.map((j) => j.id));
+  void syncJobPricingToScheduler(created.map((j) => j.id));
 
   return created.length;
 }

@@ -101,14 +101,14 @@ module.exports = function createRouter(deps) {
   // Percent × price, per PortalCalc.milestoneAmounts. Adds money_amount
   // and money_kind ('exact' | 'calc' | 'split' | 'dup' | null) to each row.
   //
-  // The price is the one Reports pushes live (pricing_total — Sales Price plus
-  // Change Quote — when the job has one, else pricing_sales_price). The old
-  // hand-imported contract_value is deliberately NOT used: a job Reports has not
-  // synced shows percent only, never a stale dollar figure.
+  // The price is the Sales Price Reports pushes live (pricing_sales_price; see
+  // lib/livePrice.js for why not the Total). The old hand-imported contract_value
+  // is deliberately NOT used: a job Reports has not synced shows percent only,
+  // never a stale dollar figure.
   async function attachMilestoneMoney(rows) {
     const names = [...new Set(rows.map(r => r.project))];
     if (!names.length) return;
-    const [prices] = await pool.query('SELECT name, pricing_total, pricing_sales_price FROM projects WHERE name IN (?)', [names]);
+    const [prices] = await pool.query('SELECT name, pricing_sales_price FROM projects WHERE name IN (?)', [names]);
     const [mach] = await pool.query(
       `SELECT project, COUNT(DISTINCT machine) AS n FROM tasks
         WHERE machine IS NOT NULL AND machine <> '' AND project IN (?) GROUP BY project`, [names]);

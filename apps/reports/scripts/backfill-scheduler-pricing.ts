@@ -40,11 +40,15 @@ async function main() {
   }
 
   // Push every job (not just priced ones) so a cleared price also clears in the Scheduler.
+  const failures: unknown[][] = [];
+  const realError = console.error;
+  console.error = (...a) => { failures.push(a); realError(...a); };
   for (let i = 0; i < jobs.length; i += BATCH) {
     await syncJobPricingToScheduler(jobs.slice(i, i + BATCH).map((j) => j.id));
     console.log(`pushed ${Math.min(i + BATCH, jobs.length)} / ${jobs.length}`);
   }
-  console.log("Done. Check the log above for any 'push failed' lines (404 = job not in the Scheduler).");
+  console.error = realError;
+  console.log(`Done. ${jobs.length - failures.length} of ${jobs.length} jobs pushed; ${failures.length} did not land (a 404 means the job is not in the Scheduler) — see the 'push failed' lines above.`);
 }
 
 main()
