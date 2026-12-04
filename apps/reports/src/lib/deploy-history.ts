@@ -25,17 +25,29 @@ export function deployTablesMissing(error: unknown): boolean {
   return code === UNDEFINED_TABLE || code === UNDEFINED_SCHEMA;
 }
 
-export async function readDeployHistory(limit: number): Promise<DeployHistory> {
+/**
+ * The latest deploys. With `only`, a list of pull request numbers, just the deploys that carried
+ * at least one of them (an empty list is no deploys at all): what a click on the summary grid
+ * asks for.
+ */
+export async function readDeployHistory(limit: number, only?: number[]): Promise<DeployHistory> {
   return warehouseSnapshot(async (q) => {
+    // One WHERE for the rows and the count, so "3 updates" is always about the same set.
+    const where = only
+      ? `WHERE deploy_id IN (SELECT deploy_id FROM integration.deploy_pull_request
+                              WHERE pull_request_number = ANY($1::int[]))`
+      : "";
+    const args: unknown[] = only ? [only] : [];
     const rows = await q<DeployRow>(
       `SELECT deploy_id AS "deployId", started_at AS "startedAt", duration_ms AS "durationMs",
               before_commit AS "beforeCommit", target_commit AS "targetCommit", after_commit AS "afterCommit",
               outcome, error_message AS "errorMessage", steps, restarted, other_commits AS "otherCommits",
               is_approximate AS "isApproximate"
          FROM integration.deploy
+        ${where}
         ORDER BY started_at DESC
-        LIMIT $1`,
-      [limit],
+        LIMIT $${args.length + 1}`,
+      [...args, limit],
     );
     const pullRequests = rows.length
       ? await q<DeployPullRequestRow>(
@@ -46,7 +58,10 @@ export async function readDeployHistory(limit: number): Promise<DeployHistory> {
           [rows.map((r) => r.deployId)],
         )
       : [];
-    const [{ total }] = await q<{ total: number }>(`SELECT count(*)::int AS total FROM integration.deploy`);
+    const [{ total }] = await q<{ total: number }>(
+      `SELECT count(*)::int AS total FROM integration.deploy ${where}`,
+      args,
+    );
     return { deploys: shapeDeploys(rows, pullRequests), total };
   });
 }
@@ -60,7 +75,8 @@ export async function readPullRequests(): Promise<PullRequestRow[] | null> {
   try {
     return await warehouseSnapshot((q) =>
       q<PullRequestRow>(
-        `SELECT author, merged_at AS "mergedAt", lines_added + lines_deleted AS lines
+        `SELECT pull_request_number AS number, author, merged_at AS "mergedAt",
+                lines_added + lines_deleted AS lines
            FROM integration.pull_request
           WHERE merged_at >= now() - interval '1 year'
           ORDER BY merged_at`,
