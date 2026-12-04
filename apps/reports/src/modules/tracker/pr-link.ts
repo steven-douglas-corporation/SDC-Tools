@@ -218,6 +218,25 @@ export interface MergedPlan {
   close: boolean;
   /** What to write on the card. Null when there is nothing worth saying. */
   comment: string | null;
+  /**
+   * Move the card to In Progress: some of it is done and it has not been started. Only a card
+   * still waiting (Backlog, To Do) is moved; one that is blocked or already going is left.
+   */
+  start?: boolean;
+}
+
+/**
+ * True when a check could not be made for a reason that may pass (no key, no answer, a read that
+ * failed), so it is worth trying again and nothing should be written on the card yet. A pull
+ * request too large to send will be too large next time as well: that is an answer, not a retry.
+ */
+export function worthRetrying(result: PrCheckResult): boolean {
+  return (
+    result.verdict === "cant_tell" &&
+    result.requirements.length === 0 &&
+    /^Not checked/.test(result.summary) &&
+    !/too large/.test(result.summary)
+  );
 }
 
 /**
@@ -247,6 +266,7 @@ export function mergedPlan(
   const list = missing.map((r) => `- ${r.requirement} (${r.met === "no" ? "not done" : "unclear"}): ${r.evidence}`);
   return {
     close: false,
+    start: result.verdict === "partly" && category === "todo",
     comment: [
       `${head} The card was left open. ${result.summary}`,
       ...(list.length ? ["", "Still to do:", ...list] : []),

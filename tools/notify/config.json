@@ -1,7 +1,8 @@
 {
   "checks": [
     { "name": "nightly-backup", "label": "The nightly database backup", "maxAgeHours": 26 },
-    { "name": "warehouse-hourly-load", "label": "The hourly warehouse load", "maxAgeHours": 3 }
+    { "name": "warehouse-hourly-load", "label": "The hourly warehouse load", "maxAgeHours": 3 },
+    { "name": "tracker-pr-link", "label": "The job that links pull requests to tracker cards", "maxAgeHours": 3 }
   ],
   "teamsWebhookEnvBySource": {}
 }
