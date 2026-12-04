@@ -10,8 +10,10 @@ import type { PrCheckResult } from "./pr-check";
 // The rules a person would want to be able to rely on are code here, not left to the model:
 //
 //   - A card the model picks must be one of the open cards it was shown.
-//   - A new card is only proposed for a small change, and only in a project it was shown. A
-//     large change with no card is planning that was skipped, so a person is asked instead.
+//   - A pull request with no card always ends up with one: an open card that asks for the
+//     work, or a new card made for it, whatever its size (decided 2026-12-04; a limit of
+//     400 lines used to send larger ones to a person). A new card only goes in a project the
+//     model was shown.
 //   - A card is closed only on the verdict "satisfied", which pr-check.ts already holds to
 //     every requirement being met. Anything else leaves the card where it is, with a comment.
 //
@@ -22,9 +24,6 @@ import type { PrCheckResult } from "./pr-check";
 
 const DEFAULT_MODEL = "claude-opus-5-5";
 const TIMEOUT_MS = 2 * 60_000;
-
-/** Lines added plus deleted, at or under which a pull request with no card is given a new one. */
-export const SMALL_CHANGE_LINES = 400;
 
 export interface CardChoice {
   key: string;
@@ -53,9 +52,9 @@ export interface PullRequestToLink {
 export type CardMatch =
   /** An open card already asks for this. */
   | { kind: "existing"; cardKey: string; why: string }
-  /** No card asks for it, and it is small: make one. */
+  /** No card asks for it: make one. */
   | { kind: "new"; projectKey: string; title: string; description: string; why: string }
-  /** A person has to say: too large to file automatically, or no answer worth acting on. */
+  /** A person has to say: there was no answer worth acting on. */
   | { kind: "ask"; why: string };
 
 const SYSTEM = `You file pull requests against cards in an internal project tracker, at a company that builds custom automation equipment.
@@ -170,12 +169,6 @@ export function readMatch(
         why: `It proposed a new card, but not in a project that exists (${projectKey || "none"}).`,
       };
     }
-    if (pr.lines > SMALL_CHANGE_LINES) {
-      return {
-        kind: "ask",
-        why: `No open card asks for this, and at ${pr.lines.toLocaleString("en-US")} lines it is too large to file automatically (the limit is ${SMALL_CHANGE_LINES}). It would have gone in ${projectKey}.`,
-      };
-    }
     return { kind: "new", projectKey, title, description: str(a.description).slice(0, 2000), why };
   }
   if (a.decision === "none") return { kind: "ask", why };
@@ -273,6 +266,39 @@ export function mergedPlan(
     ]
       .join("\n")
       .slice(0, 9000),
+  };
+}
+
+/**
+ * True when the job, not a person, chose this card for the pull request. A link the tracker
+ * already holds says who made it. With no link yet, a card the pull request does not name was
+ * found by the job in this run.
+ */
+export function chosenByJob(
+  cardKey: string,
+  named: readonly string[],
+  link: { source: "manual" | "auto" } | undefined,
+): boolean {
+  return link ? link.source === "auto" : !named.includes(cardKey);
+}
+
+/**
+ * True when the card was made by the job for this very pull request (createTask in
+ * link-pull-requests.ts writes this line). Such a card asks for nothing else, so it may be
+ * closed when the pull request merges.
+ */
+export const madeFor = (prNumber: number, description: string | null | undefined): boolean =>
+  (description ?? "").includes(`Created from pull request ${prNumber},`);
+
+/**
+ * The plan for a card the job matched to a pull request by itself, when every requirement is
+ * met: say so, and leave closing to a person. The job's match is a guess nobody has agreed to,
+ * and closing on it would close somebody's card on the strength of that guess.
+ */
+export function unconfirmedPlan(prNumber: number, result: PrCheckResult): MergedPlan {
+  return {
+    close: false,
+    comment: `Pull request ${prNumber} was merged and checked against this card. Every requirement is met. The card was not closed, because it was chosen for the pull request automatically and nobody has confirmed the match. Close it if the match is right. ${result.summary}`,
   };
 }
 

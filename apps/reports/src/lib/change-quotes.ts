@@ -169,6 +169,48 @@ export function planReverse(totals: TotalsState, cq: CqInput): PlanResult {
   return { ok: true, hours, partsCents, changedSections, partsChanged, addedToTotals: false };
 }
 
+/**
+ * What the totals become when an APPLIED change quote is edited in place: the old figures
+ * come out and the new ones go in, in one step, so nobody has to reverse and re-apply just
+ * to correct a line. `changedSections` lists only the sections whose total actually moves.
+ * A line that was never added to the totals (legacy) leaves them alone, as in planReverse.
+ */
+export function planEdit(totals: TotalsState, before: CqInput, after: Pick<CqInput, "hours" | "partsCents">): PlanResult {
+  if (before.status !== "Applied") return { ok: false, error: "This change quote is not applied." };
+  const next = compactHours(after.hours);
+  // A line recorded as already in the grid (planRecordExisting) may be a dollar amount alone,
+  // and never moves the totals.
+  if (!before.addedToTotals) {
+    return { ok: true, hours: { ...totals.hours }, partsCents: totals.partsCents, changedSections: [], partsChanged: false, addedToTotals: false };
+  }
+  if (Object.keys(next).length === 0 && after.partsCents === 0) {
+    return { ok: false, error: "An applied change quote needs hours or a parts cost. To take it out of the totals, reverse it." };
+  }
+  const prev = compactHours(before.hours);
+  const hours = { ...totals.hours };
+  const changedSections: string[] = [];
+  for (const s of new Set([...Object.keys(prev), ...Object.keys(next)])) {
+    const delta = (next[s] ?? 0) - (prev[s] ?? 0);
+    if (delta === 0) continue;
+    const total = (hours[s] ?? 0) + delta;
+    if (total < 0) {
+      return { ok: false, error: `Can't save: the grid total for ${s} is ${hours[s] ?? 0}, below the ${prev[s] ?? 0} hours this change quote put there. Fix the total first.` };
+    }
+    hours[s] = total;
+    changedSections.push(s);
+  }
+  const partsDelta = after.partsCents - before.partsCents;
+  let partsCents = totals.partsCents;
+  if (partsDelta !== 0) {
+    const total = (totals.partsCents ?? 0) + partsDelta;
+    if (total < 0) {
+      return { ok: false, error: "Can't save: the grid's Parts Cost Quoted is below the parts cost this change quote put there. Fix the total first." };
+    }
+    partsCents = total;
+  }
+  return { ok: true, hours, partsCents, changedSections, partsChanged: partsDelta !== 0, addedToTotals: true };
+}
+
 // ── The grid's Change Quote $ column ────────────────────────────────────────
 //
 // Applying a change quote ADDS its amount to Job.changeQuote and reversing takes it
@@ -186,6 +228,57 @@ export function planColumnAmount(columnCents: number | null, amountCents: number
   }
   // Back to nothing entered rather than a stored $0.
   return { ok: true, nextCents: next === 0 ? null : next, changed: true };
+}
+
+/** The column after an applied change quote's amount is edited from `beforeCents` to `afterCents`. */
+export function planColumnEdit(columnCents: number | null, beforeCents: number | null, afterCents: number | null, addedToTotals: boolean): ColumnPlan {
+  const delta = (afterCents ?? 0) - (beforeCents ?? 0);
+  if (!addedToTotals || delta === 0) return { ok: true, nextCents: columnCents, changed: false };
+  const next = (columnCents ?? 0) + delta;
+  if (next < 0) {
+    return { ok: false, error: "Can't save: the grid's Change Quote column is below the amount this change quote put there. Fix the column first." };
+  }
+  return { ok: true, nextCents: next === 0 ? null : next, changed: true };
+}
+
+// ── Change Quote column amounts with no line behind them ────────────────────
+//
+// The column was typed by hand before change quotes were tracked here, so a job can hold an
+// amount that no change quote line explains. Projects is the source of truth for change
+// quotes, so that amount has to become lines — WITHOUT being added to the column a second
+// time. Such a line is Applied with addedToTotals = false: it explains figures the grid
+// already holds and never moves them (planEdit and planReverse both leave the totals alone).
+//
+// An earlier "Already in totals" option was removed because picking it by mistake hid a real
+// change quote from the totals. This one can only be used against money the column actually
+// holds and no line accounts for, which is the check that option never had.
+
+/** Column amount no applied line accounts for, cents. Negative when the lines exceed the column. */
+export function unrecordedCents(columnCents: number | null, appliedAmountsCents: readonly (number | null)[]): number {
+  return (columnCents ?? 0) - appliedAmountsCents.reduce<number>((a, c) => a + (c ?? 0), 0);
+}
+
+/**
+ * Whether a Draft can be recorded as already in the grid. `unrecorded` is unrecordedCents()
+ * for the job BEFORE this line. Nothing is written to the totals either way.
+ */
+export function planRecordExisting(totals: TotalsState, unrecorded: number, cq: CqInput, amountCents: number | null): { ok: true } | { ok: false; error: string } {
+  if (cq.status === "Applied") return { ok: false, error: "This change quote is already applied." };
+  const amount = amountCents ?? 0;
+  if (amount <= 0) return { ok: false, error: "Enter the dollar amount first. This records money already in the Change Quote column." };
+  if (amount > unrecorded) {
+    const have = unrecorded > 0 ? `only $${(unrecorded / 100).toLocaleString("en-US")} of it is not yet explained by a change quote line` : "all of it is already explained by change quote lines";
+    return { ok: false, error: `The Change Quote column can't already include this amount: ${have}. If this is a new change quote, use Apply to totals.` };
+  }
+  for (const [s, h] of Object.entries(compactHours(cq.hours))) {
+    if ((totals.hours[s] ?? 0) < h) {
+      return { ok: false, error: `The grid total for ${s} is ${totals.hours[s] ?? 0}, less than this change quote's ${h}, so those hours can't already be in the grid.` };
+    }
+  }
+  if (cq.partsCents > (totals.partsCents ?? 0)) {
+    return { ok: false, error: "The grid's Parts Cost Quoted is less than this change quote's parts cost, so it can't already be in the grid." };
+  }
+  return { ok: true };
 }
 
 // ── The all-in contract value: Total = Sales Price + Change Quote ────────────

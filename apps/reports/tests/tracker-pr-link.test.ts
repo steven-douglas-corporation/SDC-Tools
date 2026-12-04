@@ -3,12 +3,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  SMALL_CHANGE_LINES,
+  chosenByJob,
   linkPromptFor,
+  madeFor,
   matchCard,
   mergedPlan,
   readMatch,
   trackerLine,
+  unconfirmedPlan,
   worthRetrying,
   type AskLink,
   type CardChoice,
@@ -82,13 +84,12 @@ test("a new card is proposed for a small change, in a project that exists", asyn
   assert.equal((await matchCard(pr(), CARDS, PROJECTS, says(untitled))).kind, "ask");
 });
 
-test("a large change with no card is never filed automatically: a person is asked", async () => {
+test("a change with no card is given one whatever its size", async () => {
   const fresh = answer({ decision: "new", project_key: "SCHED", title: "A rewrite" });
-  const atLimit = await matchCard(pr({ lines: SMALL_CHANGE_LINES }), CARDS, PROJECTS, says(fresh));
-  assert.equal(atLimit.kind, "new");
-  const over = await matchCard(pr({ lines: SMALL_CHANGE_LINES + 1 }), CARDS, PROJECTS, says(fresh));
-  assert.equal(over.kind, "ask");
-  assert.match(over.why, /too large to file automatically/);
+  const small = await matchCard(pr({ lines: 12 }), CARDS, PROJECTS, says(fresh));
+  assert.equal(small.kind, "new");
+  const large = await matchCard(pr({ lines: 9000 }), CARDS, PROJECTS, says(fresh));
+  assert.equal(large.kind, "new", "no limit: a large change is filed too, not sent to a person");
   // Size does not stop a link to a card that already asks for the work.
   const big = await matchCard(
     pr({ lines: 9000 }),
@@ -202,4 +203,27 @@ test("a check that could not be made is tried again, unless it never could be", 
   // The model looked and could not tell: that is its answer, and it goes on the card.
   assert.equal(worthRetrying(not("The card is a decision, not a code change.")), false);
   assert.equal(worthRetrying(result("partly", ["yes", "no"])), false);
+});
+
+test("a card is the job's choice unless a person named or linked it", () => {
+  assert.equal(chosenByJob("DW-5", ["DW-5"], undefined), false, "named on the pull request");
+  assert.equal(chosenByJob("DW-5", [], undefined), true, "not named and not linked: the job found it");
+  assert.equal(chosenByJob("DW-5", [], { source: "manual" }), false, "a person linked it in the tracker");
+  assert.equal(
+    chosenByJob("DW-5", ["DW-5"], { source: "auto" }),
+    true,
+    "the job wrote the key on the pull request itself, so the name there proves nothing",
+  );
+});
+
+test("a card the job chose is not closed on its say-so, only commented on", () => {
+  const plan = unconfirmedPlan(365, result("satisfied", ["yes", "yes"]));
+  assert.equal(plan.close, false);
+  assert.match(plan.comment!, /Every requirement is met\. The card was not closed.*nobody has confirmed the match/);
+});
+
+test("a card made for a pull request is known by the line the job wrote on it", () => {
+  assert.equal(madeFor(365, "Does a thing.\n\nCreated from pull request 365, which named no card: https://x"), true);
+  assert.equal(madeFor(36, "Created from pull request 365, which named no card"), false, "another pull request's");
+  assert.equal(madeFor(365, null), false);
 });

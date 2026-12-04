@@ -1,13 +1,11 @@
 import Link from "next/link";
 import { SectionTitle } from "@/components/ui/Typography";
-import { TOOLBAR_BTN_ACTIVE, TOOLBAR_BTN_COMPACT, TOOLBAR_BTN_NEUTRAL, card } from "@/components/ui/classnames";
+import { card } from "@/components/ui/classnames";
 import {
   MEASURES,
   MEASURE_LABEL,
   PERIODS,
-  PERIOD_LABEL,
   ROWS,
-  ROWS_LABEL,
   SHADES,
   shadeOf,
   type ActivityFilter,
@@ -24,8 +22,11 @@ import {
 // the busy patches and nothing is said by colour alone. One hue, pale to dark, because the
 // cells say "how much" and nothing else.
 //
-// The two switches are links that change the address (?by=month&count=lines), so the page needs
-// no script to work and a view can be bookmarked or sent to someone.
+// The three switches are links that change the address (?by=month&count=lines), so the page
+// needs no script to work and a view can be bookmarked or sent to someone. Each is one joined
+// control with its question written in front of it (Count, Group by, Period), so it reads as
+// one choice among its options and not as six loose buttons. What is counted comes first,
+// then how it is grouped.
 //
 // Everything in the grid is a link too. A cell filters the log of updates below it to that
 // developer in that period; a name, to that developer; a column's heading, to that period.
@@ -58,6 +59,10 @@ function pickQuery(filter: ActivityFilter | null): string {
   );
 }
 
+// Said without "By": the word in front of each switch already asks the question.
+const ROWS_OPTION: Record<Rows, string> = { topic: "Topic", developer: "Developer" };
+const PERIOD_OPTION: Record<Period, string> = { week: "Week", month: "Month" };
+
 function Switch<T extends string>({
   label,
   options,
@@ -72,18 +77,27 @@ function Switch<T extends string>({
   href: (value: T) => string;
 }) {
   return (
-    <div role="group" aria-label={label} className="flex gap-1">
-      {options.map((value) => (
-        <Link
-          key={value}
-          href={href(value)}
-          scroll={false}
-          aria-current={value === current ? "true" : undefined}
-          className={`${TOOLBAR_BTN_COMPACT} ${value === current ? TOOLBAR_BTN_ACTIVE : TOOLBAR_BTN_NEUTRAL}`}
-        >
-          {labels[value]}
-        </Link>
-      ))}
+    <div role="group" aria-label={label} className="flex items-center gap-1.5">
+      <span aria-hidden="true" className="text-xs font-medium text-sdc-muted">
+        {label}
+      </span>
+      <div className="inline-flex overflow-hidden rounded-md border border-sdc-border">
+        {options.map((value, i) => (
+          <Link
+            key={value}
+            href={href(value)}
+            scroll={false}
+            aria-current={value === current ? "true" : undefined}
+            className={`px-2.5 py-1 text-xs whitespace-nowrap ${i > 0 ? "border-l border-sdc-border" : ""} ${
+              value === current
+                ? "bg-sdc-blue-light font-semibold text-sdc-navy"
+                : "bg-white text-sdc-gray-600 hover:bg-sdc-gray-100 hover:text-sdc-navy"
+            }`}
+          >
+            {labels[value]}
+          </Link>
+        ))}
+      </div>
     </div>
   );
 }
@@ -108,8 +122,8 @@ export function DeveloperActivity({
   filter: ActivityFilter | null;
 }) {
   // A switch keeps the developer chosen but drops the period: a week is not a month.
-  // The rows are only said in the address when they are topics, so older links still work.
-  const rowsQuery = (r: Rows) => (r === "topic" ? "&rows=topic" : "");
+  // Topics are what the grid shows unless told otherwise, so only developers are said in the address.
+  const rowsQuery = (r: Rows) => (r === "developer" ? "&rows=developer" : "");
   const href = (by: Period, of: Measure) => {
     const keep = filter && (by === grid.period ? filter : { developer: filter.developer, periodKey: null });
     return `${basePath}?by=${by}&count=${of}${rowsQuery(rows)}${pickQuery(keep)}`;
@@ -141,19 +155,21 @@ export function DeveloperActivity({
     <section className={`${card("p-4")} mb-8 flex max-w-[1100px] min-w-0 flex-col gap-3`}>
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <SectionTitle>{byTopic ? "Changes by topic" : "Changes by developer"}</SectionTitle>
-        <div className="ml-auto flex flex-wrap gap-x-4 gap-y-2">
-          {canShowTopics && <Switch label="Rows" options={ROWS} labels={ROWS_LABEL} current={rows} href={rowsHref} />}
+        <div className="ml-auto flex flex-wrap gap-x-5 gap-y-2">
           <Switch
-            label="What to count"
+            label="Count"
             options={MEASURES}
             labels={MEASURE_LABEL}
             current={measure}
             href={(of) => href(grid.period, of)}
           />
+          {canShowTopics && (
+            <Switch label="Group by" options={ROWS} labels={ROWS_OPTION} current={rows} href={rowsHref} />
+          )}
           <Switch
-            label="Group by"
+            label="Period"
             options={PERIODS}
-            labels={PERIOD_LABEL}
+            labels={PERIOD_OPTION}
             current={grid.period}
             href={(by) => href(by, measure)}
           />
@@ -287,8 +303,9 @@ export function DeveloperActivity({
           More
         </span>
         <span>
-          Click a number, a {byTopic ? "topic" : "name"} or a heading to show only those changes below. Counts {unit},
-          by the {grid.period} it reached master
+          Each shade is a multiple of the one before, not an equal step, so one very large week does not wash out the
+          rest. Click a number, a {byTopic ? "topic" : "name"} or a heading to show only those changes below. Counts{" "}
+          {unit}, by the {grid.period} it reached master
           {grid.period === "week" ? " (weeks start on Monday)" : ""}.
           {measure === "lines"
             ? " Lines are added plus deleted, leaving out lock files. A big number is not a measure of effort: moving a folder counts every line in it."

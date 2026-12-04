@@ -16,6 +16,11 @@ import {
   planApply,
   planReverse,
   planColumnAmount,
+  planColumnEdit,
+  planEdit,
+  planRecordExisting,
+  unrecordedCents,
+  type ColumnPlan,
   allInCents,
   type CqInput,
   type CqStatus,
@@ -58,6 +63,8 @@ export type ChangeQuotePanelData = {
   partsTotalCents: number | null;
   /** The grid's hand-typed Change Quote column, cents — only for viewers with projects:pricing. */
   gridChangeQuoteCents: number | null;
+  /** The grid's Sales Price, cents — only for viewers with projects:pricing. */
+  salesCents: number | null;
   quotes: ChangeQuoteView[];
 };
 
@@ -116,6 +123,7 @@ async function buildPanel(jobPk: number, role: AppRole | undefined): Promise<Cha
       status: true,
       costQuoted: true,
       changeQuote: true,
+      salesPrice: true,
       estimatedHours: { select: { section: true, quotedHours: true } },
       changeQuotes: { include: { hours: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
     },
@@ -130,6 +138,7 @@ async function buildPanel(jobPk: number, role: AppRole | undefined): Promise<Cha
     totals,
     partsTotalCents: toCents(job.costQuoted),
     gridChangeQuoteCents: canSeePricing ? toCents(job.changeQuote) : null,
+    salesCents: canSeePricing ? toCents(job.salesPrice) : null,
     quotes: job.changeQuotes.map((q) => ({
       id: q.id,
       label: q.label,
@@ -235,7 +244,7 @@ export async function loadChangeQuotes(jobPk: number): Promise<ChangeQuoteResult
 
 export type SaveChangeQuoteInput = {
   jobPk: number;
-  /** Omit to create. Only a Draft can be edited — reverse an Applied one first. */
+  /** Omit to create. Editing an Applied one moves the grid totals by the difference. */
   id?: number;
   label: string;
   note: string;
@@ -283,7 +292,75 @@ export async function saveChangeQuote(input: SaveChangeQuoteInput): Promise<Chan
 
       const existing = await prisma.jobChangeQuote.findFirst({ where: { id: input.id, jobId: input.jobPk } });
       if (!existing) return fail("That change quote no longer exists.");
-      if (existing.status !== "Draft") return fail("This change quote is applied. Reverse it first to edit it.");
+      if (existing.status !== "Draft") {
+        // An APPLIED line is corrected in place: the totals move by the difference, in the
+        // same transaction that rewrites the line. No reverse-and-re-apply.
+        const edit = await prisma.$transaction(async (tx) => {
+          const gone = "This change quote was reversed by someone else while you were editing. Reload to see it.";
+          const cq = await tx.jobChangeQuote.findFirst({ where: { id: input.id, jobId: input.jobPk }, include: { hours: true } });
+          if (!cq || cq.status !== "Applied") return fail(gone);
+          // Hours in a section this viewer can't see were never on their screen: keep them as they are.
+          const hidden = cq!.hours.filter((h) => !allowed.has(h.section));
+          const nextHours: Record<string, number> = { ...Object.fromEntries(hidden.map((h) => [h.section, h.hours])), ...v.hours };
+          // Same for the amount when the viewer can't see pricing.
+          const nextAmount = canSeePricing ? v.amountCents : toCents(cq!.amount);
+          if (nextAmount !== null && v.partsCents > nextAmount) return fail("Parts cost can't be more than the change quote amount.");
+          const { jobNumber, totals, columnCents, salesCents } = await readTotals(tx, input.jobPk, allowed);
+          const plan = planEdit(totals, toCqInput(cq!), { hours: nextHours, partsCents: v.partsCents });
+          if (!plan.ok) return fail(plan.error);
+          // A line recorded as already in the grid explains money the column holds; it can't be
+          // edited up past what the column has left unexplained.
+          if (!cq!.addedToTotals && (nextAmount ?? 0) > (toCents(cq!.amount) ?? 0)) {
+            const room = await unexplained(tx, input.jobPk, columnCents, input.id);
+            if ((nextAmount ?? 0) > room) return fail(`The Change Quote column only has $${(Math.max(room, 0) / 100).toLocaleString("en-US")} not explained by other change quote lines. This line can't be more than that.`);
+          }
+          const claimed = await tx.jobChangeQuote.updateMany({
+            where: { id: input.id, status: "Applied" },
+            data: {
+              label: v.label,
+              note: v.note,
+              quoteDate: v.quoteDate ? new Date(`${v.quoteDate}T00:00:00Z`) : null,
+              amount: nextAmount !== null ? nextAmount / 100 : null,
+              partsCost: v.partsCents / 100,
+            },
+          });
+          if (claimed.count !== 1) return fail(gone);
+          await tx.jobChangeQuoteHours.deleteMany({ where: { changeQuoteId: input.id } });
+          const rows = Object.entries(nextHours).map(([section, hours]) => ({ section, hours, changeQuoteId: input.id! }));
+          if (rows.length > 0) await tx.jobChangeQuoteHours.createMany({ data: rows });
+          const cells = await writePlan(tx, input.jobPk, jobNumber, totals, plan);
+          const column = planColumnEdit(columnCents, toCents(cq!.amount), nextAmount, cq!.addedToTotals);
+          const allCells = [...cells, ...(await writeColumn(tx, role, input.jobPk, jobNumber, columnCents, salesCents, column))];
+          // What changed ON THE LINE, in words, for the Audit Log. The cell changes above only cover
+          // grid totals that moved; a new label, date, note or amount would otherwise leave no trace.
+          const money = (c: number | null) => (c === null ? "none" : `$${(c / 100).toLocaleString("en-US")}`);
+          const was: string[] = [];
+          const say = (what: string, a: string, b: string) => {
+            if (a !== b) was.push(`${what} ${a} → ${b}`);
+          };
+          say("label", cq!.label, v.label);
+          say("amount", money(toCents(cq!.amount)), money(nextAmount));
+          say("parts cost", money(toCents(cq!.partsCost)), money(v.partsCents));
+          say("date", iso(cq!.quoteDate) ?? "none", v.quoteDate ?? "none");
+          say("note", cq!.note ?? "none", v.note ?? "none");
+          const prevHours: Record<string, number> = Object.fromEntries(cq!.hours.map((h) => [h.section, h.hours]));
+          for (const s of [...new Set([...Object.keys(prevHours), ...Object.keys(nextHours)])].sort()) {
+            say(`${sectionName(s) ?? s} hours`, String(prevHours[s] ?? 0), String(nextHours[s] ?? 0));
+          }
+          return { cells: allCells, jobNumber, was };
+        });
+        const changes = edit.cells;
+        await logAudit({
+          action: "changeQuote.editApplied",
+          entityType: "JobChangeQuote",
+          entityId: input.id,
+          summary: `Edited applied change quote ${v.label} on Job ${edit.jobNumber}: ${edit.was.length > 0 ? edit.was.join("; ") : "no change"}`,
+          metadata: { cells: changes.length, changes: edit.was },
+        });
+        await recordChanges(changes, { action: "changeQuote.editApplied" });
+        revalidatePath("/quoted");
+        return changes.length > 0 ? `${v.label} saved — the grid totals were adjusted to match.` : `${v.label} saved.`;
+      }
       await prisma.$transaction(async (tx) => {
         // Claim by status inside the transaction so an apply that lands between the
         // read above and this write can't be edited underneath.
@@ -372,8 +449,7 @@ async function writePlan(tx: Tx, jobPk: number, jobNumber: string, before: { hou
 // The Change Quote $ column (see planColumnAmount). Pricing data, so a viewer without
 // projects:pricing can't move it — refused rather than silently skipped, because skipping
 // would leave Profitability short by this change quote's amount with no sign why.
-async function writeColumn(tx: Tx, role: AppRole | undefined, jobPk: number, jobNumber: string, columnBefore: number | null, salesCents: number | null, amount: Prisma.Decimal | null, op: "apply" | "reverse", addedToTotals: boolean): Promise<CellChange[]> {
-  const plan = planColumnAmount(columnBefore, toCents(amount), op, addedToTotals);
+async function writeColumn(tx: Tx, role: AppRole | undefined, jobPk: number, jobNumber: string, columnBefore: number | null, salesCents: number | null, plan: ColumnPlan): Promise<CellChange[]> {
   if (!plan.ok) return fail(plan.error);
   if (!plan.changed) return [];
   if (!hasPermission(role, "projects:pricing")) return fail("This change quote has a dollar amount, and updating the Change Quote column needs the Projects pricing permission.");
@@ -444,7 +520,7 @@ export async function applyChangeQuote(input: { jobPk: number; id: number }): Pr
       });
       if (claimed.count !== 1) return fail("This change quote was already applied by someone else.");
       const cells = await writePlan(tx, input.jobPk, jobNumber, totals, plan);
-      return [...cells, ...(await writeColumn(tx, role, input.jobPk, jobNumber, columnCents, salesCents, cq!.amount, "apply", plan.addedToTotals))];
+      return [...cells, ...(await writeColumn(tx, role, input.jobPk, jobNumber, columnCents, salesCents, planColumnAmount(columnCents, toCents(cq!.amount), "apply", plan.addedToTotals)))];
     });
     return `${label} applied — added to the totals.`;
   });
@@ -486,7 +562,7 @@ export async function reverseChangeQuote(input: { jobPk: number; id: number }): 
       });
       if (claimed.count !== 1) return fail("This change quote was already reversed by someone else.");
       const cells = await writePlan(tx, input.jobPk, jobNumber, totals, plan);
-      return [...cells, ...(await writeColumn(tx, role, input.jobPk, jobNumber, columnCents, salesCents, cq!.amount, "reverse", cq!.addedToTotals))];
+      return [...cells, ...(await writeColumn(tx, role, input.jobPk, jobNumber, columnCents, salesCents, planColumnAmount(columnCents, toCents(cq!.amount), "reverse", cq!.addedToTotals)))];
     });
     return `${label} reversed back to a draft.`;
   });
@@ -498,6 +574,145 @@ export async function reverseChangeQuote(input: { jobPk: number; id: number }): 
     // Reversing moves Change Quote and Total back (writeColumn above) — mirror to the Scheduler.
     await syncJobPricingToScheduler([input.jobPk]);
   }
+  return result;
+}
+
+// ── amounts already in the Change Quote column ──────────────────────────────
+//
+// See "Change Quote column amounts with no line behind them" in lib/change-quotes.ts.
+
+/** Column amount no applied line explains, cents — optionally leaving one line out of the sum. */
+async function unexplained(tx: Tx, jobPk: number, columnCents: number | null, exceptId?: number): Promise<number> {
+  const applied = await tx.jobChangeQuote.findMany({ where: { jobId: jobPk, status: "Applied", ...(exceptId === undefined ? {} : { id: { not: exceptId } }) }, select: { amount: true } });
+  return unrecordedCents(columnCents, applied.map((q) => toCents(q.amount)));
+}
+
+/** One job whose Change Quote column and its applied change quote lines don't add up. */
+export type UnexplainedAmount = { jobPk: number; jobId: string; jobName: string; columnCents: number; linesCents: number; unexplainedCents: number };
+
+/** Every such job, biggest gap first. Pricing data: empty without projects:pricing. */
+export async function listUnexplainedChangeQuoteAmounts(): Promise<UnexplainedAmount[]> {
+  const role = await sessionRole();
+  if (!hasPermission(role, "projects:view") || !hasPermission(role, "projects:pricing")) return [];
+  const jobs = await prisma.job.findMany({
+    select: { id: true, jobId: true, jobName: true, changeQuote: true, changeQuotes: { where: { status: "Applied" }, select: { amount: true } } },
+  });
+  return jobs
+    .map((j) => {
+      const columnCents = toCents(j.changeQuote) ?? 0;
+      const gap = unrecordedCents(columnCents, j.changeQuotes.map((q) => toCents(q.amount)));
+      return { jobPk: j.id, jobId: j.jobId, jobName: j.jobName, columnCents, linesCents: columnCents - gap, unexplainedCents: gap };
+    })
+    .filter((r) => r.unexplainedCents !== 0)
+    .sort((a, b) => Math.abs(b.unexplainedCents) - Math.abs(a.unexplainedCents) || a.jobId.localeCompare(b.jobId, undefined, { numeric: true }));
+}
+
+/** Draft → Applied WITHOUT touching the grid: the line explains figures the grid already holds. */
+export async function recordExistingChangeQuote(input: { jobPk: number; id: number }): Promise<ChangeQuoteResult> {
+  let role: AppRole | undefined;
+  try {
+    await assertProjectsEditable();
+    role = await sessionRole();
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Not allowed." };
+  }
+  const email = (await auth())?.user?.email ?? null;
+  let summary = "";
+  let label = "";
+
+  const result = await run(input.jobPk, role, async () => {
+    if (!hasPermission(role, "projects:pricing")) return fail("Recording an amount that is already in the Change Quote column needs the Projects pricing permission.");
+    const allowed = new Set(allowedSections(role).map((s) => s.code));
+    await prisma.$transaction(async (tx) => {
+      const cq = await tx.jobChangeQuote.findFirst({ where: { id: input.id, jobId: input.jobPk }, include: { hours: true } });
+      if (!cq) return fail("That change quote no longer exists.");
+      label = cq!.label;
+      for (const h of cq!.hours) if (!allowed.has(h.section)) return fail(`This change quote includes ${sectionName(h.section) ?? h.section}, which you don't have access to.`);
+      const { jobNumber, totals, columnCents } = await readTotals(tx, input.jobPk, allowed);
+      const room = await unexplained(tx, input.jobPk, columnCents);
+      const plan = planRecordExisting(totals, room, toCqInput(cq!), toCents(cq!.amount));
+      if (!plan.ok) return fail(plan.error);
+      const claimed = await tx.jobChangeQuote.updateMany({
+        where: { id: input.id, status: "Draft" },
+        data: { status: "Applied", addedToTotals: false, appliedAt: new Date(), appliedByEmail: email },
+      });
+      if (claimed.count !== 1) return fail("This change quote was already applied by someone else.");
+      const amount = toCents(cq!.amount) ?? 0;
+      summary = `Recorded change quote ${label} on Job ${jobNumber} as already in the grid: $${(amount / 100).toLocaleString("en-US")} of the Change Quote column's $${((columnCents ?? 0) / 100).toLocaleString("en-US")} (grid not changed; $${((room - amount) / 100).toLocaleString("en-US")} still unexplained)`;
+    });
+    return `${label} recorded — it was already in the grid, so nothing was added.`;
+  });
+
+  if (result.ok) await logAudit({ action: "changeQuote.recordExisting", entityType: "JobChangeQuote", entityId: input.id, summary });
+  return result;
+}
+
+/**
+ * Give an APPLIED line that has no amount the money the Change Quote column already holds
+ * for it. The column is not changed: the amount was typed there by hand before the line
+ * existed (Job 1169: $155,300 in the column, CQ5 applied with the Amount blank). Typing the
+ * amount on the line instead would ADD it to the column a second time.
+ */
+export async function adoptColumnAmount(input: { jobPk: number; id: number }): Promise<ChangeQuoteResult> {
+  let role: AppRole | undefined;
+  try {
+    await assertProjectsEditable();
+    role = await sessionRole();
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Not allowed." };
+  }
+  let label = "";
+  let summary = "";
+  const result = await run(input.jobPk, role, async () => {
+    if (!hasPermission(role, "projects:pricing")) return fail("Setting a change quote amount needs the Projects pricing permission.");
+    const allowed = new Set(allowedSections(role).map((s) => s.code));
+    let amount = 0;
+    await prisma.$transaction(async (tx) => {
+      const cq = await tx.jobChangeQuote.findFirst({ where: { id: input.id, jobId: input.jobPk } });
+      if (!cq) return fail("That change quote no longer exists.");
+      label = cq!.label;
+      if (cq!.status !== "Applied") return fail("Apply this change quote first.");
+      if (cq!.amount !== null) return fail("This change quote already has an amount. Edit it in the Amount box.");
+      const { jobNumber, columnCents } = await readTotals(tx, input.jobPk, allowed);
+      amount = await unexplained(tx, input.jobPk, columnCents);
+      if (amount <= 0) return fail("The Change Quote column has no amount left that isn't already explained by a change quote.");
+      const claimed = await tx.jobChangeQuote.updateMany({ where: { id: input.id, status: "Applied", amount: null }, data: { amount: amount / 100 } });
+      if (claimed.count !== 1) return fail("This change quote was changed by someone else. Reload to see it.");
+      summary = `Set change quote ${label} on Job ${jobNumber} to $${(amount / 100).toLocaleString("en-US")}, the amount already in the Change Quote column (column not changed)`;
+    });
+    return `${label} now carries the $${(amount / 100).toLocaleString("en-US")} that was already in the Change Quote column. The grid was not changed.`;
+  });
+  if (result.ok) await logAudit({ action: "changeQuote.adoptColumnAmount", entityType: "JobChangeQuote", entityId: input.id, summary });
+  return result;
+}
+
+/**
+ * Take a "recorded as already in the grid" line away again. Deleted outright rather than
+ * returned to a Draft: a Draft could then be applied with "Apply to totals", which would add
+ * figures the grid already holds. The grid is not touched.
+ */
+export async function removeRecordedChangeQuote(input: { jobPk: number; id: number }): Promise<ChangeQuoteResult> {
+  let role: AppRole | undefined;
+  try {
+    await assertProjectsEditable();
+    role = await sessionRole();
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Not allowed." };
+  }
+  let label = "";
+  let summary = "";
+  const result = await run(input.jobPk, role, async () => {
+    if (!hasPermission(role, "projects:pricing")) return fail("Removing this line needs the Projects pricing permission.");
+    const cq = await prisma.jobChangeQuote.findFirst({ where: { id: input.id, jobId: input.jobPk }, include: { hours: true, job: { select: { jobId: true } } } });
+    if (!cq) return fail("That change quote no longer exists.");
+    label = cq!.label;
+    const removed = await prisma.jobChangeQuote.deleteMany({ where: { id: input.id, status: "Applied", addedToTotals: false } });
+    if (removed.count !== 1) return fail("Only a line recorded as already in the grid can be removed this way. Reverse this change quote instead.");
+    const hours = cq!.hours.reduce((a, h) => a + h.hours, 0);
+    summary = `Removed change quote ${label} from Job ${cq!.job.jobId} (was recorded as already in the grid: $${((toCents(cq!.amount) ?? 0) / 100).toLocaleString("en-US")}, ${hours} hours, parts $${((toCents(cq!.partsCost) ?? 0) / 100).toLocaleString("en-US")}; grid not changed)`;
+    return `${label} removed. The grid was not changed.`;
+  });
+  if (result.ok) await logAudit({ action: "changeQuote.removeRecorded", entityType: "JobChangeQuote", entityId: input.id, summary });
   return result;
 }
 

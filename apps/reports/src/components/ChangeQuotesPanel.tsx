@@ -4,20 +4,25 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { BUTTON_COMPACT_DANGER, BUTTON_PRIMARY, BUTTON_SECONDARY, INPUT } from "@/components/ui/classnames";
 import { useProjectsEditMode } from "@/components/ProjectsEditMode";
 import {
+  adoptColumnAmount,
   applyChangeQuote,
   deleteChangeQuote,
   listChangeQuoteJobs,
   listDraftChangeQuotes,
+  listUnexplainedChangeQuoteAmounts,
   loadChangeQuotes,
+  recordExistingChangeQuote,
+  removeRecordedChangeQuote,
   reverseChangeQuote,
   saveChangeQuote,
+  type UnexplainedAmount,
   type ChangeQuotePanelData,
   type ChangeQuoteResult,
   type ChangeQuoteView,
   type DraftSummary,
   type JobOption,
 } from "@/lib/change-quote-actions";
-import { parseCents, reconcile, splitBySection, splitParts, totalHours } from "@/lib/change-quotes";
+import { parseCents, reconcile, splitBySection, splitParts, totalHours, unrecordedCents } from "@/lib/change-quotes";
 
 // ── Change Quotes panel (Projects tab) ──────────────────────────────────────
 //
@@ -78,6 +83,8 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const [jobs, setJobs] = useState<JobOption[] | null>(null);
   const [draftList, setDraftList] = useState<DraftSummary[] | null>(null);
+  // Jobs whose Change Quote column holds money no applied line explains (empty without pricing).
+  const [gapList, setGapList] = useState<UnexplainedAmount[]>([]);
   const [draftsOnly, setDraftsOnly] = useState(false);
   const [filter, setFilter] = useState("");
   const [jobPk, setJobPk] = useState<number | null>(null);
@@ -107,9 +114,10 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
   // whenever the panel returns to "no job selected", so neither can show a draft that is gone.
   const refreshLists = useCallback(async () => {
     try {
-      const [j, d] = await Promise.all([listChangeQuoteJobs(), listDraftChangeQuotes()]);
+      const [j, d, g] = await Promise.all([listChangeQuoteJobs(), listDraftChangeQuotes(), listUnexplainedChangeQuoteAmounts()]);
       setJobs(j);
       setDraftList(d);
+      setGapList(g);
     } catch {
       setNotice({ kind: "error", text: "Couldn't load the job list." });
     }
@@ -117,11 +125,12 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     let live = true;
-    Promise.all([listChangeQuoteJobs(), listDraftChangeQuotes()])
-      .then(([j, d]) => {
+    Promise.all([listChangeQuoteJobs(), listDraftChangeQuotes(), listUnexplainedChangeQuoteAmounts()])
+      .then(([j, d, g]) => {
         if (!live) return;
         setJobs(j);
         setDraftList(d);
+        setGapList(g);
       })
       .catch(() => live && setNotice({ kind: "error", text: "Couldn't load the job list." }));
     return () => {
@@ -129,7 +138,8 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
     };
   }, []);
 
-  // Server quotes → drafts, keeping any unsaved NEW rows and any Draft the user is mid-edit on.
+  // Server quotes → drafts, keeping any unsaved NEW rows and any row the user is mid-edit on
+  // (applied rows included, now that they are edited in place).
   const adopt = useCallback((next: ChangeQuotePanelData, keepEdits: boolean) => {
     setData(next);
     setDrafts((prev) => {
@@ -138,7 +148,7 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
       const byId = new Map(prev.filter((p) => p.id !== undefined).map((p) => [p.id!, p]));
       const merged = fresh.map((f) => {
         const mine = byId.get(f.id!);
-        return mine && next.quotes.find((q) => q.id === f.id)?.status === "Draft" && !sameDraft(mine, f) ? mine : f;
+        return mine && !sameDraft(mine, f) ? mine : f;
       });
       return [...merged, ...prev.filter((p) => p.id === undefined)];
     });
@@ -190,6 +200,8 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
 
   const split = useMemo(() => (data ? splitBySection(data.totals, applied) : null), [data, applied]);
   const partsSplit = useMemo(() => (data ? splitParts(data.partsTotalCents, applied) : null), [data, applied]);
+  // Change Quote column money that no applied line explains. 0 for a viewer without pricing.
+  const gap = data?.canSeePricing ? unrecordedCents(data.gridChangeQuoteCents, applied.map((q) => q.amountCents)) : 0;
 
   const sections = useMemo(() => {
     if (!data) return [];
@@ -265,7 +277,7 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
               <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> Show all sections
             </label>
           )}
-          {!canEdit && data && <span className="ml-auto text-note text-sdc-muted">{mayEdit ? "Turn on Editing in the toolbar to change these." : "Read-only for your role."}</span>}
+          {!canEdit && data && <span className="ml-auto text-note text-sdc-muted">{mayEdit ? "Turn on Edit mode in the toolbar to change these." : "Read-only for your role."}</span>}
         </div>
 
         {ask && (
@@ -292,6 +304,36 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
             <p role={notice.kind === "error" ? "alert" : "status"} className={`mb-3 rounded-lg border px-3 py-2 text-sm ${notice.kind === "error" ? "border-sdc-red-text/30 bg-sdc-red-bg text-sdc-red-text" : "border-sdc-green-text/30 bg-sdc-green-bg text-sdc-green-text"}`}>
               {notice.text}
             </p>
+          )}
+          {jobPk === null && gapList.length > 0 && (
+            <div className="mb-5">
+              <p className="mb-1 text-sm font-semibold text-sdc-navy">Change Quote amounts with no change quote behind them</p>
+              <p className="mb-2 text-note text-sdc-muted">
+                These jobs&apos; Change Quote column and their applied change quotes don&apos;t add up. Click one to open it and enter the missing change quotes.
+              </p>
+              <table className="w-full border-collapse text-sm">
+                <thead>
+                  <tr className="bg-sdc-gray-100 text-left text-xs text-sdc-navy">
+                    <th className="px-2 py-1.5 font-semibold">Job</th>
+                    <th className="w-36 px-2 py-1.5 text-right font-semibold">Change Quote column</th>
+                    <th className="w-36 px-2 py-1.5 text-right font-semibold">In change quotes</th>
+                    <th className="w-36 px-2 py-1.5 text-right font-semibold">Not explained</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {gapList.map((g) => (
+                    <tr key={g.jobPk} className="cursor-pointer border-t border-sdc-border hover:bg-sdc-blue-light/40" onClick={() => void select(g.jobPk)}>
+                      <td className="px-2 py-1.5">
+                        <span className="font-semibold text-sdc-blue-dark">{g.jobId}</span> <span className="text-sdc-muted">{g.jobName}</span>
+                      </td>
+                      <td className="px-2 py-1.5 text-right tabular-nums">{usd(g.columnCents)}</td>
+                      <td className="px-2 py-1.5 text-right tabular-nums">{usd(g.linesCents)}</td>
+                      <td className={`px-2 py-1.5 text-right font-semibold tabular-nums ${g.unexplainedCents < 0 ? "text-sdc-red-text" : "text-sdc-navy"}`}>{usd(g.unexplainedCents)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
           {jobPk === null && (
             <div>
@@ -344,6 +386,24 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
                 </p>
               )}
 
+              {gap !== 0 && (
+                <p role="status" className="mb-3 rounded-lg border border-sdc-yellow bg-sdc-yellow-bg px-3 py-2 text-sm text-sdc-navy">
+                  {gap > 0 ? (
+                    <>
+                      The Change Quote column holds <span className="font-semibold">{usd(data.gridChangeQuoteCents ?? 0)}</span>, and{" "}
+                      <span className="font-semibold">{usd(gap)}</span> of it has no change quote behind it.{" "}
+                      {canEdit
+                        ? "Add a change quote for it below, save it, then choose “Already in the grid” so it is recorded without being added a second time."
+                        : "Turn on Edit mode to enter the change quotes it came from."}
+                    </>
+                  ) : (
+                    <>
+                      The applied change quotes add up to <span className="font-semibold">{usd(-gap)}</span> more than the Change Quote column ({usd(data.gridChangeQuoteCents ?? 0)}). One of them has the wrong amount, or was recorded as already in the grid when it was not.
+                    </>
+                  )}
+                </p>
+              )}
+
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-xs tabular-nums">
                   <thead>
@@ -379,8 +439,9 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
                       const isApplied = q?.status === "Applied";
                       const server = q ? fromQuote(q) : null;
                       const dirty = server === null || !sameDraft(d, server);
-                      const editable = canEdit && !isApplied;
-                      const h = isApplied && q ? q.hours : draftHours(d);
+                      // Applied rows are edited in place too: saving moves the grid totals by the difference.
+                      const editable = canEdit;
+                      const h = q && !editable ? q.hours : draftHours(d);
                       const amountCents = parseCents(d.amount);
                       const partsCents = parseCents(d.parts);
                       const rec = reconcile(typeof amountCents === "number" ? amountCents : null, typeof partsCents === "number" ? partsCents : 0, h);
@@ -399,7 +460,7 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
                                   onChange={(e) => patchDraft(d.key, { label: e.target.value })}
                                 />
                                 <span className={`rounded-full px-2 py-0.5 text-label font-semibold ${isApplied ? "bg-sdc-green-bg text-sdc-green-text" : "bg-sdc-gray-100 text-sdc-muted"}`}>
-                                  {isApplied ? "Applied" : d.id === undefined ? "Unsaved" : "Draft"}
+                                  {isApplied ? (q?.addedToTotals ? "Applied" : "Already in grid") : d.id === undefined ? "Unsaved" : "Draft"}
                                 </span>
                               </div>
                             </td>
@@ -460,6 +521,31 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
                                       : `Labor ${usd(rec.laborCents)} for ${hrs(rec.hours)} hrs${rec.ratePerHourCents !== null ? ` ≈ ${usd(rec.ratePerHourCents)}/hr` : ""}`}
                                   </span>
                                 )}
+                                {isApplied && q?.addedToTotals && data.canSeePricing && q.amountCents == null && (
+                                  <span className="font-semibold text-sdc-red-text">
+                                    {gap > 0
+                                      ? `No amount entered — but the Change Quote column holds ${usd(gap)} with no change quote behind it.`
+                                      : `No amount entered — nothing from this change quote is in the Change Quote column${canEdit ? ". Type it in the Amount box and save." : "."}`}
+                                  </span>
+                                )}
+                                {isApplied && q?.addedToTotals && canEdit && data.canSeePricing && q.amountCents == null && gap > 0 && d.id !== undefined && (
+                                  <button
+                                    type="button"
+                                    className={BUTTON_SECONDARY}
+                                    disabled={busy !== null || ask !== null}
+                                    title="Set this change quote's amount to what the column already holds for it. The column is not changed."
+                                    onClick={() =>
+                                      setAsk({
+                                        text: `Set ${d.label}'s amount to ${usd(gap)}? That money is already in Job ${data.job.jobId}'s Change Quote column, so the column and Total are not changed. (Typing the amount in the box instead would add it a second time.)`,
+                                        label: `Use the ${usd(gap)}`,
+                                        danger: false,
+                                        run: () => void act(`adopt-${d.key}`, () => adoptColumnAmount({ jobPk: data.job.pk, id: d.id! })),
+                                      })
+                                    }
+                                  >
+                                    {busy === `adopt-${d.key}` ? "Saving…" : `Use the ${usd(gap)} already in the column`}
+                                  </button>
+                                )}
                                 {canEdit && (
                                   <span className="ml-auto flex flex-wrap items-center gap-1.5">
                                     {!isApplied && (
@@ -491,6 +577,26 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
                                             >
                                               {busy === `apply-${d.key}` ? "Applying…" : "Apply to totals"}
                                             </button>
+                                            {/* Offered only while the column holds money no line explains — the one case
+                                                where "it's already in there" can be true. */}
+                                            {gap > 0 && (
+                                              <button
+                                                type="button"
+                                                className={BUTTON_SECONDARY}
+                                                disabled={rowBusy || dirty}
+                                                title={dirty ? "Save your changes first" : "Record this change quote WITHOUT adding anything — its amount is part of what the Change Quote column already holds"}
+                                                onClick={() =>
+                                                  setAsk({
+                                                    text: `Record ${d.label} as already in the grid? Nothing will be added: its ${usd(q?.amountCents ?? 0)}${totalHours(h) > 0 ? ` and ${hrs(totalHours(h))} hours` : ""} are treated as part of what Job ${data.job.jobId}'s grid already holds (${usd(gap)} of the Change Quote column is not explained yet). Use “Apply to totals” instead if this is a new change quote.`,
+                                                    label: "Already in the grid",
+                                                    danger: false,
+                                                    run: () => void act(`rec-${d.key}`, () => recordExistingChangeQuote({ jobPk: data.job.pk, id: d.id! })),
+                                                  })
+                                                }
+                                              >
+                                                {busy === `rec-${d.key}` ? "Recording…" : "Already in the grid"}
+                                              </button>
+                                            )}
                                           </>
                                         )}
                                         <button
@@ -509,17 +615,42 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
                                     {isApplied && d.id !== undefined && (
                                       <button
                                         type="button"
+                                        className={BUTTON_PRIMARY}
+                                        disabled={rowBusy || !dirty}
+                                        title={dirty ? "Save this change quote — the grid totals move by the difference" : "Nothing changed"}
+                                        onClick={() =>
+                                          setAsk({
+                                            text: q?.addedToTotals
+                                              ? `Save your changes to ${d.label}? It is already applied, so Job ${data.job.jobId}'s grid totals${data.canSeePricing ? " and Change Quote column" : ""} will be adjusted by the difference.`
+                                              : `Save your changes to ${d.label}? It is recorded as already in the grid, so the grid itself is not changed.`,
+                                            label: "Save changes",
+                                            danger: false,
+                                            run: () => void act(`save-${d.key}`, () => saveChangeQuote({ jobPk: data.job.pk, id: d.id, label: d.label, note: d.note, amount: d.amount, partsCost: d.parts, quoteDate: d.date, hours: d.hours })),
+                                          })
+                                        }
+                                      >
+                                        {busy === `save-${d.key}` ? "Saving…" : "Save changes"}
+                                      </button>
+                                    )}
+                                    {isApplied && d.id !== undefined && (
+                                      <button
+                                        type="button"
                                         className={BUTTON_COMPACT_DANGER}
-                                        disabled={rowBusy}
-                                        title={q?.addedToTotals ? "Take these hours and parts cost back out of the grid totals and return this to a draft" : "Return this to a draft — the grid totals are not touched"}
+                                        disabled={rowBusy || dirty}
+                                        title={dirty ? "Save or undo your changes first — reverse uses the saved figures" : q?.addedToTotals ? "Take these hours and parts cost back out of the grid totals and return this to a draft" : "Remove this line — the grid is not touched"}
                                         onClick={() => {
                                           const msg = q?.addedToTotals
                                             ? `Reverse ${d.label}? Its hours, parts cost${data.canSeePricing && (q?.amountCents ?? 0) > 0 ? ` and ${usd(q!.amountCents!)} amount (from the Change Quote column)` : ""} will be SUBTRACTED from Job ${data.job.jobId}'s grid.`
-                                            : `Return ${d.label} to a draft? The grid totals are not changed.`;
-                                          setAsk({ text: msg, label: "Reverse", danger: true, run: () => void act(`rev-${d.key}`, () => reverseChangeQuote({ jobPk: data.job.pk, id: d.id! })) });
+                                            : `Remove ${d.label}? It was recorded as already in the grid, so the grid is not changed — its amount just goes back to being unexplained.`;
+                                          // A line that never moved the grid is removed outright. Returning it to a
+                                          // draft would let "Apply to totals" add figures the grid already holds.
+                                          const run = q?.addedToTotals
+                                            ? () => void act(`rev-${d.key}`, () => reverseChangeQuote({ jobPk: data.job.pk, id: d.id! }))
+                                            : () => void act(`rev-${d.key}`, () => removeRecordedChangeQuote({ jobPk: data.job.pk, id: d.id! }));
+                                          setAsk({ text: msg, label: q?.addedToTotals ? "Reverse" : "Remove", danger: true, run });
                                         }}
                                       >
-                                        {busy === `rev-${d.key}` ? "Reversing…" : "Reverse"}
+                                        {busy === `rev-${d.key}` ? (q?.addedToTotals ? "Reversing…" : "Removing…") : q?.addedToTotals ? "Reverse" : "Remove"}
                                       </button>
                                     )}
                                   </span>
@@ -544,16 +675,19 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
                 </table>
               </div>
 
-              {data.canSeePricing && data.gridChangeQuoteCents !== null && applied.some((q) => q.amountCents !== null) && (() => {
-                const sum = applied.reduce((a, q) => a + (q.amountCents ?? 0), 0);
-                const matches = sum === data.gridChangeQuoteCents;
-                return (
-                  <p className={`mt-3 text-sm ${matches ? "text-sdc-muted" : "text-sdc-navy"}`}>
-                    Applied change quotes total {usd(sum)}; the grid&apos;s Change Quote column shows {usd(data.gridChangeQuoteCents)}
-                    {matches ? " — they match." : " — they differ (the column can also be typed by hand)."}
-                  </p>
-                );
-              })()}
+              {data.canSeePricing && data.salesCents !== null && (
+                <p className="mt-3 text-sm text-sdc-navy">
+                  Sales Price <span className="font-semibold">{usd(data.salesCents)}</span> + Change Quotes <span className="font-semibold">{usd(data.gridChangeQuoteCents ?? 0)}</span> = Total{" "}
+                  <span className="font-semibold">{usd(data.salesCents + (data.gridChangeQuoteCents ?? 0))}</span>
+                  <span className="text-sdc-muted"> — what Profitability uses. Sales Price is the original contract only: a change quote&apos;s dollars belong on its line here, not in the Sales Price.</span>
+                </p>
+              )}
+              {/* A mismatch is the banner above the table; this is the all-clear. */}
+              {data.canSeePricing && data.gridChangeQuoteCents !== null && gap === 0 && (
+                <p className="mt-3 text-sm text-sdc-muted">
+                  Applied change quotes total {usd(data.gridChangeQuoteCents)}, the same as the grid&apos;s Change Quote column.
+                </p>
+              )}
 
               {canEdit && (
                 <button type="button" className={`${BUTTON_SECONDARY} mt-3`} onClick={addDraft}>
@@ -562,8 +696,8 @@ function ChangeQuotesDialog({ onClose }: { onClose: () => void }) {
               )}
               {drafts.length === 0 && <p className="mt-3 text-sm text-sdc-muted">No change quotes on this job yet. Original equals the grid total.</p>}
               <p className="mt-4 text-note text-sdc-muted">
-                Original is the grid total minus every applied change quote. A draft is recorded but not in the totals until you apply it. &ldquo;Apply to totals&rdquo; adds the hours, parts cost and amount (to the Change Quote column) to the grid.
-                Whatever the grid holds today is the baseline — enter each new change quote here, and don&apos;t also type its hours or amount into the grid by hand.
+                Original is the grid total minus every applied change quote. A draft is recorded but not in the totals until you apply it. An applied change quote can be corrected in place — saving it moves the grid by the difference. &ldquo;Apply to totals&rdquo; adds the hours, parts cost and amount (to the Change Quote column) to the grid.
+                Enter every change quote here, and don&apos;t also type its hours or amount into the grid by hand. A Change Quote amount that was put in the grid before this panel existed is entered here too and marked &ldquo;Already in the grid&rdquo;, which records it without adding it again.
               </p>
             </>
           )}

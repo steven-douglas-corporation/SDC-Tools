@@ -152,7 +152,7 @@ export function ProjectsEditModeToggle() {
       type="button"
       onClick={onToggleClick}
       aria-pressed={editing}
-      title={editing ? "Turn editing off — back to read-only" : "Turn editing on — unlocks the cells"}
+      title={editing ? "Edit mode is on — the cells can be changed. Click to turn it off." : "Edit mode is off — the grid is read-only. Click to turn it on and unlock the cells."}
       className={`${TOOLBAR_BTN} ${
         editing ? "border-sdc-yellow bg-sdc-yellow-bg text-sdc-navy" : "border-sdc-border bg-white text-sdc-gray-600 hover:bg-sdc-blue-light"
       }`}
@@ -167,7 +167,12 @@ export function ProjectsEditModeToggle() {
           }`}
         />
       </span>
-      {editing ? "Editing" : "Read-only"}
+      {/* Named for the thing being switched, with its state spelled out. The label used to
+          flip between "Read-only" and "Editing", so it was never clear what a click would do,
+          and "Read-only" on a grey switch read as a disabled control. */}
+      <span>
+        Edit mode: <span className="font-semibold">{editing ? "On" : "Off"}</span>
+      </span>
     </button>
   );
 }

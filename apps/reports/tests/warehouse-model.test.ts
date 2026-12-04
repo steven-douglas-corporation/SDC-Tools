@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { shapeWarehouseModel, shortName, type ModelLinkRow, type ModelStatusRow } from "../src/lib/warehouse-model-shape";
 import { permissionForPath } from "../src/lib/route-permissions";
-import { DOMAINS, JOB_FLOW, RELATIONSHIPS, SYSTEMS, builtCount, coverageOf, entityCoverage, entityNames } from "../src/lib/business-model";
+import { MIN_JOBS_FOR_LENGTH, sayDays, sharePercent, stageEffort, stageLength, workGroupOf, DOMAINS, FLOW_BANDS, FLOW_COLUMNS, FLOW_LANES, JOB_FLOW, RELATIONSHIPS, SYSTEMS, builtCount, coverageOf, entityCoverage, entityNames } from "../src/lib/business-model";
 
 const row = (tableName: string, kind: string, status: string, subjectArea: string | null = null): ModelStatusRow => ({
   tableName, kind, subjectArea, status, grain: null, description: null, source: null,
@@ -102,4 +102,65 @@ test("every relationship says how many at both ends", () => {
     assert.ok(["one", "many"].includes(r.fromCard) && ["one", "many"].includes(r.toCard), `${r.from} to ${r.to}`);
     assert.doesNotMatch(r.verb, / an?$/, `the verb should not end in an article now the count is spelled out: ${r.verb}`);
   }
+});
+
+test("stages on the same row of the flow picture never overlap, and all fit the grid", () => {
+  for (const s of JOB_FLOW) {
+    assert.ok(s.lane.from >= 1 && s.lane.to <= FLOW_COLUMNS && s.lane.from <= s.lane.to, s.name);
+    for (const o of JOB_FLOW) {
+      if (o === s || o.lane.row !== s.lane.row) continue;
+      assert.ok(s.lane.to < o.lane.from || o.lane.to < s.lane.from, `${s.name} overlaps ${o.name}`);
+    }
+  }
+});
+
+test("every stage sits in a labelled row, and a band holds only stages of its section", () => {
+  for (const s of JOB_FLOW) assert.ok(s.lane.row >= 1 && s.lane.row <= FLOW_LANES.length, s.name);
+  for (const band of FLOW_BANDS) {
+    const inside = JOB_FLOW.filter(
+      (s) => s.lane.row >= band.rowFrom && s.lane.row <= band.rowTo && s.lane.from <= band.to && s.lane.to >= band.from,
+    );
+    assert.ok(inside.length > 1, band.label);
+    for (const s of inside) {
+      assert.ok(s.lane.from >= band.from && s.lane.to <= band.to, `${s.name} sticks out of ${band.label}`);
+      assert.ok(band.label.includes(`Section ${s.section}`), `${s.name} is not in ${band.label}`);
+    }
+  }
+});
+
+test("a stage's effort is its share of all job hours, split by who did it", () => {
+  const rows = [
+    { section: 10, fn: 211, hours: 30 }, // mechanical engineering
+    { section: 10, fn: 313, hours: 10 }, // controls engineering
+    { section: 10, fn: 411, hours: 40 }, // mechanical build
+    { section: 10, fn: 512, hours: 10 }, // electrical build (panel building)
+    { section: 40, fn: 516, hours: 10 }, // robot programming counts as controls
+    { section: null, fn: null, hours: 0 },
+  ];
+  const stage = (name: string) => JOB_FLOW.find((s) => s.name === name)!;
+  const design = stageEffort(stage("Design: Engineering"), rows)!;
+  assert.equal(design.share, 0.4);
+  assert.deepEqual(design.groups.map((g) => [g.id, g.share]), [["mechanical", 0.75], ["controls", 0.25]]);
+  const build = stageEffort(stage("Build & Wire"), rows)!;
+  assert.equal(build.share, 0.5);
+  assert.deepEqual(build.groups.map((g) => g.id), ["mechanical_build", "electrical_build"]);
+  assert.deepEqual(stageEffort(stage("Machine Testing / FAT"), rows)!.groups.map((g) => g.id), ["controls"]);
+  // No hours rule (purchasing books no job time), and a rule with nothing booked.
+  assert.equal(stageEffort(stage("Procurement"), rows), null);
+  assert.equal(stageEffort(stage("Kickoff"), rows), null);
+  assert.equal(workGroupOf(412), "electrical_build");
+  assert.equal(workGroupOf(999), null);
+  assert.equal(sharePercent(0.004), "under 1%");
+  assert.equal(sharePercent(0.306), "31%");
+});
+
+test("a stage's length is the spread of its jobs' days, and is withheld when too few jobs back it", () => {
+  assert.deepEqual(stageLength([30, 10, 20, 100, 40]), { jobs: 5, min: 10, median: 30, average: 40, max: 100 });
+  assert.equal(stageLength([10, 20, 30, 40, 50, 61])!.median, 35);
+  assert.equal(stageLength(new Array(MIN_JOBS_FOR_LENGTH - 1).fill(20)), null);
+  assert.equal(stageLength(undefined), null);
+  assert.equal(sayDays(16), "16 days");
+  assert.equal(sayDays(185), "about 6 months");
+  // After-sale work is open-ended, so it is never given a length.
+  assert.equal(JOB_FLOW.find((s) => s.name.startsWith("Warranty"))!.hours!.noLength, true);
 });

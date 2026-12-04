@@ -1,7 +1,7 @@
 // Keeps pull requests and tracker cards together.
 //
 //   An OPEN pull request that names no card ("Tracker: KEY-1") is matched to an open card, or,
-//   when none asks for the work and the change is small, given a new card. The card's key is
+//   when none asks for the work, given a new card made for it. The card's key is
 //   then written on the pull request.
 //
 //   A MERGED pull request is checked against each of its cards (Claude reads the card and the
@@ -21,6 +21,7 @@
 //             verdicts have been read for a while and are trusted (cards TRACK-23, then TRACK-24).
 //   --as      the email of the tracker person the changes are made as. Must already exist.
 //             Left out, TRACKER_LINK_AS from .env is used.
+//   --signin-test  sign in to GitHub, read the repository, and stop. Changes nothing.
 //   --checkin tell the alert service (sdc-notify) how the run went, so a run that fails or
 //             never happens is noticed. For the scheduled run; see run-link-job.ps1.
 //
@@ -52,7 +53,17 @@ import {
 } from "../../src/modules/tracker/service/pull-request-links";
 import { APP_REPOSITORY } from "../../src/modules/tracker/service/topics";
 import { cardKeysIn, checkCardAgainstPr } from "../../src/modules/tracker/pr-check";
-import { matchCard, mergedPlan, prLinkConfigured, trackerLine, worthRetrying } from "../../src/modules/tracker/pr-link";
+import { appSettings, installationToken } from "../../src/modules/tracker/github-app";
+import {
+  chosenByJob,
+  madeFor,
+  matchCard,
+  mergedPlan,
+  prLinkConfigured,
+  trackerLine,
+  unconfirmedPlan,
+  worthRetrying,
+} from "../../src/modules/tracker/pr-link";
 
 const REPO = APP_REPOSITORY;
 // Reading only, so no tracker person is needed: this stands in for one who may see every project.
@@ -194,6 +205,36 @@ const splitKey = (key: string): [string, number] => [
 ];
 
 async function main() {
+  // As the tracker's own GitHub App when it is set up (.env), else as whoever is running this.
+  const app = appSettings();
+  if (app) {
+    const pass = await installationToken(REPO, app);
+    // `gh` takes its sign-in from here, for this run only. The pass lasts an hour.
+    process.env.GH_TOKEN = pass.token;
+    console.log(`Signed in to GitHub as the tracker app (app ${app.appId}).`);
+  }
+  if (process.argv.includes("--signin-test")) {
+    // Proves the sign-in works and changes nothing: reads the repository and its newest pull request.
+    const name = gh("api", `repos/${REPO}`, "--jq", ".full_name").trim();
+    const newest = gh(
+      "pr",
+      "list",
+      "--repo",
+      REPO,
+      "--state",
+      "all",
+      "--limit",
+      "1",
+      "--json",
+      "number",
+      "--jq",
+      ".[0].number",
+    );
+    console.log(
+      `Read ${name} and its newest pull request (${newest.trim()}) ${app ? "as the app" : "with this account's own gh sign-in"}. Nothing was changed.`,
+    );
+    return;
+  }
   const write = process.argv.includes("--write");
   const close = process.argv.includes("--close") || process.env.TRACKER_LINK_CLOSE?.trim().toLowerCase() === "on";
   const recheck = process.argv.includes("--recheck");
@@ -218,6 +259,12 @@ async function main() {
   /** Checks that were tried, and how many of those could not be made. All of them failing means the job is broken. */
   let tried = 0;
   let failed = 0;
+  /**
+   * The cards checked in this run, with the pull request each was checked through and whether
+   * the check could be made. A card is judged against everything merged for it, so a second
+   * pull request for the same card would get the same answer and write the same comment again.
+   */
+  const checkedThisRun = new Map<string, { through: number; checked: boolean }>();
 
   for (const number of numbers) {
     let pr: GitHubPr;
@@ -358,7 +405,12 @@ async function main() {
         say(`  ${key} is not a card in the tracker.`);
         continue;
       }
-      const source = named.includes(key) ? "manual" : "auto";
+      const byJob = chosenByJob(
+        key,
+        named,
+        linked.find((l) => l.cardKey === key),
+      );
+      const source = byJob ? "auto" : "manual";
       if (!merged) {
         if (!linked.some((l) => l.cardKey === key)) {
           say(`  ${would}record the link to ${key} (${card.statusName}).`);
@@ -367,6 +419,19 @@ async function main() {
             changes++;
           }
         } else say(`  linked to ${key} (${card.statusName}). Nothing to do until it is merged.`);
+        continue;
+      }
+
+      // Once per card per run. The first check covered this pull request as well.
+      const before = checkedThisRun.get(key);
+      if (before) {
+        say(
+          `  ${key} was checked in this run through pull request ${before.through}, which covered this one. ${would}record the link and write nothing more.`,
+        );
+        if (write) {
+          await linkPullRequest(trackerDb, actor, card.id, refOf(pr), { source, synced: before.checked });
+          changes++;
+        }
         continue;
       }
 
@@ -408,13 +473,17 @@ async function main() {
         earlier.map((e) => e.number),
       );
       // Comment-only unless closing is switched on: the verdict is still written on the card.
+      // And never closed on the job's own choice of card, unless the card was made for this
+      // very pull request.
       const plan =
-        verdict.close && !close
-          ? {
-              close: false,
-              comment: `Pull request ${pr.number} was merged and checked against this card. Every requirement is met. The card was not closed, because closing automatically is not switched on yet. ${result.summary}`,
-            }
-          : verdict;
+        verdict.close && close && byJob && !madeFor(pr.number, card.description)
+          ? unconfirmedPlan(pr.number, result)
+          : verdict.close && !close
+            ? {
+                close: false,
+                comment: `Pull request ${pr.number} was merged and checked against this card. Every requirement is met. The card was not closed, because closing automatically is not switched on yet. ${result.summary}`,
+              }
+            : verdict;
       say(`  ${key} (${card.statusName}): ${result.verdict.toUpperCase()}. ${result.summary}`);
       for (const r of result.requirements)
         say(`      ${r.met === "yes" ? "met    " : r.met === "no" ? "NOT MET" : "unclear"}  ${r.requirement}`);
@@ -427,6 +496,7 @@ async function main() {
       );
       tried++;
       if (worthRetrying(result)) failed++;
+      checkedThisRun.set(key, { through: pr.number, checked: !worthRetrying(result) });
       if (!write) continue;
 
       // A check that could not be made (no key, no answer) is not recorded as done, so the
