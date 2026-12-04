@@ -10627,7 +10627,9 @@ td.sales-suppressed {
 .vpo-row.vpo-st-soon > .sp-prow-line { border-left: 3px solid #f59e0b; }
 .vpo-row.vpo-st-complete > .sp-prow-line { opacity: 0.72; }
 .vpo-po { font-weight: var(--fw-bold); color: var(--sdc-dark, #061d39); cursor: pointer; }
-.vpo-job, .vpo-vendor, .vpo-track { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vpo-job, .vpo-vendor { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Tracking is never cut off: one number per line, and a line too long for the column wraps. */
+.vpo-track { min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
 .vpo-eta, .vpo-ship { font-size: var(--fs-md); color: var(--text-muted, #64748b); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .vpo-track { font-size: var(--fs-sm); color: var(--text-muted, #64748b); }
 .vpo-fsel { padding: 5px 8px; border: 1px solid var(--border, #e2e8f0); border-radius: 6px; font-size: var(--fs-md); background: #fff; }
