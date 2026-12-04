@@ -4,6 +4,16 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.46',
+    date: '2026-12-04',
+    notes: [
+      'The "not in Total ETO" mark on tracking is now always visible.',
+      '',
+      'VENDOR PO TRACK:',
+      '   ▸ The "!" (tracking typed here that is not in Total ETO yet) and the "?" (no tracking number found in the ETO entry) now sit in front of the tracking numbers. They used to come after, so on a PO with several numbers the column cut them off and the mark could not be seen.',
+    ],
+  },
+  {
     version: '13.45',
     date: '2026-12-04',
     notes: [

@@ -13088,7 +13088,7 @@ function renderVendorPOsPage() {
         ${isList ? `<span class="vpo-vendor${r.vendor ? ' vpo-filter-click' : ''}" ${r.vendor ? `data-fk="fVendor" data-fv="${escapeHtml(r.vendor)}"` : ''}>${escapeHtml(r.vendor || '')}</span>` : ''}
         <span class="vpo-eta">${etaStr}${slipMark}</span>
         ${isList ? `<span class="vpo-ship">${r.ship_date ? escapeHtml(_vpoFmtDate(r.ship_date)) : ''}</span>` : ''}
-        ${isList ? `<span class="vpo-track">${_vpoTrackingLink(r.tracking)}${r.eto_synced && r.tracking && !r.tracking_from_eto ? ' <span class="vpo-slip" title="Not in Total ETO yet. Enter this tracking on the PO in Total ETO.">!</span>' : ''}${r.eto_synced && r.tracking_from_eto && r.tracking && !_vpoHasTrackingNumber(r.tracking) ? ' <span class="vpo-slip" title="No tracking number found in what is entered on this PO in Total ETO.">?</span>' : ''}</span>` : ''}
+        ${isList ? `<span class="vpo-track">${r.eto_synced && r.tracking && !r.tracking_from_eto ? '<span class="vpo-slip" title="Not in Total ETO yet. Enter this tracking on the PO in Total ETO.">!</span> ' : ''}${r.eto_synced && r.tracking_from_eto && r.tracking && !_vpoHasTrackingNumber(r.tracking) ? '<span class="vpo-slip" title="No tracking number found in what is entered on this PO in Total ETO.">?</span> ' : ''}${_vpoTrackingLink(r.tracking)}</span>` : ''}
         ${isList ? `<span class="vpo-pm${r.pm ? ' vpo-filter-click' : ''}" ${r.pm ? `data-fk="fPm" data-fv="${escapeHtml(r.pm)}"` : ''}>${escapeHtml(r.pm || '')}</span>` : ''}
         ${isList ? `<span class="vpo-price">${priceCell}</span>` : ''}
         <label class="sp-done" title="Partial shipment"><input type="checkbox" data-id="${r.id}" data-field="partial" ${r.partial ? 'checked' : ''}/></label>
