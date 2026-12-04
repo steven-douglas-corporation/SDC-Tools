@@ -276,5 +276,38 @@ export function mergedPlan(
   };
 }
 
+/**
+ * True when the job, not a person, chose this card for the pull request. A link the tracker
+ * already holds says who made it. With no link yet, a card the pull request does not name was
+ * found by the job in this run.
+ */
+export function chosenByJob(
+  cardKey: string,
+  named: readonly string[],
+  link: { source: "manual" | "auto" } | undefined,
+): boolean {
+  return link ? link.source === "auto" : !named.includes(cardKey);
+}
+
+/**
+ * True when the card was made by the job for this very pull request (createTask in
+ * link-pull-requests.ts writes this line). Such a card asks for nothing else, so it may be
+ * closed when the pull request merges.
+ */
+export const madeFor = (prNumber: number, description: string | null | undefined): boolean =>
+  (description ?? "").includes(`Created from pull request ${prNumber},`);
+
+/**
+ * The plan for a card the job matched to a pull request by itself, when every requirement is
+ * met: say so, and leave closing to a person. The job's match is a guess nobody has agreed to,
+ * and closing on it would close somebody's card on the strength of that guess.
+ */
+export function unconfirmedPlan(prNumber: number, result: PrCheckResult): MergedPlan {
+  return {
+    close: false,
+    comment: `Pull request ${prNumber} was merged and checked against this card. Every requirement is met. The card was not closed, because it was chosen for the pull request automatically and nobody has confirmed the match. Close it if the match is right. ${result.summary}`,
+  };
+}
+
 /** The line a pull request carries once it has a card, in the form the "Links a tracker card" check reads. */
 export const trackerLine = (cardKey: string) => `Tracker: ${cardKey}`;
