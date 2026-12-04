@@ -184,14 +184,23 @@ export async function linkPullRequest(
 
 /** The status a project's cards are moved to when they are done, or null if it has none. */
 export async function doneStatusOf(db: Database, taskId: number): Promise<number | null> {
+  return firstStatusOf(db, taskId, "done");
+}
+
+/** The first status of a kind in a card's project (its first In Progress column, say), or null. */
+export async function firstStatusOf(
+  db: Database,
+  taskId: number,
+  category: "todo" | "in_progress" | "blocked" | "done" | "cancelled",
+): Promise<number | null> {
   return db.transaction(async (tx) => {
     const { rows } = await tx.query<{ id: number }>(
       `SELECT s.id
          FROM tracker.task t
-         JOIN tracker.workflow_status s ON s.project_id = t.project_id AND s.category = 'done'
+         JOIN tracker.workflow_status s ON s.project_id = t.project_id AND s.category::text = $2
         WHERE t.id = $1
         ORDER BY s.sort_order, s.id LIMIT 1`,
-      [taskId],
+      [taskId, category],
     );
     return rows[0] ? Number(rows[0].id) : null;
   });

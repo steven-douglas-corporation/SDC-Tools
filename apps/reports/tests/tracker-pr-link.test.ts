@@ -9,6 +9,7 @@ import {
   mergedPlan,
   readMatch,
   trackerLine,
+  worthRetrying,
   type AskLink,
   type CardChoice,
   type ProjectChoice,
@@ -172,4 +173,33 @@ test("a card checked against several pull requests says which, on the card", () 
     /together with the pull requests merged for it earlier \(355, 357\)\. Every requirement is met/,
   );
   assert.equal(two.close, true);
+});
+
+test("a card that is partly done and not yet started is the only one moved to In Progress", () => {
+  assert.equal(mergedPlan(400, result("partly", ["yes", "no"]), "todo").start, true);
+  assert.equal(mergedPlan(400, result("partly", ["yes", "no"]), "in_progress").start, false, "already going");
+  assert.equal(
+    mergedPlan(400, result("partly", ["yes", "no"]), "blocked").start,
+    false,
+    "a blocked card stays blocked",
+  );
+  assert.equal(mergedPlan(400, result("not_addressed", ["no"]), "todo").start, false);
+  assert.ok(!mergedPlan(400, result("cant_tell"), "todo").start);
+  assert.ok(!mergedPlan(400, result("satisfied", ["yes"]), "todo").start);
+});
+
+test("a check that could not be made is tried again, unless it never could be", () => {
+  const not = (summary: string): PrCheckResult => ({ cardKey: "X-1", verdict: "cant_tell", requirements: [], summary });
+  assert.equal(worthRetrying(not("Not checked: the model gave no answer.")), true);
+  assert.equal(worthRetrying(not("Not checked: TRACKER_AI_API_KEY is not set.")), true);
+  assert.equal(
+    worthRetrying(
+      not("Not checked: the 2 pull requests merged for this card are together too large to send whole (9 characters)."),
+    ),
+    false,
+    "too large now is too large next time: say so on the card",
+  );
+  // The model looked and could not tell: that is its answer, and it goes on the card.
+  assert.equal(worthRetrying(not("The card is a decision, not a code change.")), false);
+  assert.equal(worthRetrying(result("partly", ["yes", "no"])), false);
 });

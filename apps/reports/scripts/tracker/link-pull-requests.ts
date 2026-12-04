@@ -20,6 +20,13 @@
 //   --close   with --write, also close a card whose every requirement is met. Left off until the
 //             verdicts have been read for a while and are trusted (cards TRACK-23, then TRACK-24).
 //   --as      the email of the tracker person the changes are made as. Must already exist.
+//             Left out, TRACKER_LINK_AS from .env is used.
+//   --checkin tell the alert service (sdc-notify) how the run went, so a run that fails or
+//             never happens is noticed. For the scheduled run; see run-link-job.ps1.
+//
+// Moving cards is switched on with --close, or with TRACKER_LINK_CLOSE=on in .env, which is how
+// the scheduled run is switched without a deploy. With it on, a card whose every requirement
+// is met is closed, and a card that is partly done and not yet started goes to In Progress.
 //
 // Needs the GitHub CLI (gh) signed in, and in .env: TRACKER_DATABASE_URL and TRACKER_AI_API_KEY.
 // To use another folder's .env, set DOTENV_CONFIG_PATH to its path.
@@ -34,6 +41,7 @@ import { getTaskDetail } from "../../src/modules/tracker/service/task-detail";
 import { addComment, changeStatus, createTask } from "../../src/modules/tracker/service/tasks";
 import {
   doneStatusOf,
+  firstStatusOf,
   linkPullRequest,
   linksOfPullRequest,
   mergedPullRequestsOfCard,
@@ -44,7 +52,7 @@ import {
 } from "../../src/modules/tracker/service/pull-request-links";
 import { APP_REPOSITORY } from "../../src/modules/tracker/service/topics";
 import { cardKeysIn, checkCardAgainstPr } from "../../src/modules/tracker/pr-check";
-import { matchCard, mergedPlan, prLinkConfigured, trackerLine } from "../../src/modules/tracker/pr-link";
+import { matchCard, mergedPlan, prLinkConfigured, trackerLine, worthRetrying } from "../../src/modules/tracker/pr-link";
 
 const REPO = APP_REPOSITORY;
 // Reading only, so no tracker person is needed: this stands in for one who may see every project.
@@ -187,15 +195,18 @@ const splitKey = (key: string): [string, number] => [
 
 async function main() {
   const write = process.argv.includes("--write");
-  const close = process.argv.includes("--close");
+  const close = process.argv.includes("--close") || process.env.TRACKER_LINK_CLOSE?.trim().toLowerCase() === "on";
   const recheck = process.argv.includes("--recheck");
   const numbers = args("pr").length ? args("pr").map(Number) : recentNumbers(Number(args("recent")[0] ?? 15));
   if (numbers.some((n) => !Number.isInteger(n) || n < 1)) throw new Error("A pull request is given by its number.");
 
   let actor = READER;
   if (write) {
-    const email = args("as")[0];
-    if (!email) throw new Error("--write needs --as <email>: the tracker person the changes are made as.");
+    const email = args("as")[0] ?? process.env.TRACKER_LINK_AS?.trim();
+    if (!email)
+      throw new Error(
+        "--write needs --as <email> (or TRACKER_LINK_AS in .env): the tracker person the changes are made as.",
+      );
     const personId = await personIdByEmail(trackerDb, email);
     if (personId == null) throw new Error(`${email} is not a person in the tracker. Nothing was changed.`);
     actor = { personId, admin: true };
@@ -204,6 +215,9 @@ async function main() {
   const say = (line: string) => console.log(line);
   const would = write ? "" : "would ";
   let changes = 0;
+  /** Checks that were tried, and how many of those could not be made. All of them failing means the job is broken. */
+  let tried = 0;
+  let failed = 0;
 
   for (const number of numbers) {
     let pr: GitHubPr;
@@ -240,6 +254,12 @@ async function main() {
 
     // ── No card: find one, or make one ──────────────────────────────────────
     if (keys.length === 0) {
+      // Asked once. Until somebody adds a card or the label, there is nothing new to decide,
+      // and asking the model again on every run would only cost money.
+      if (!recheck && pr.comments.some((c) => c.body.includes(MARK))) {
+        say("  names no card. It has been told, and is waiting for a person.");
+        continue;
+      }
       const cards = await listLinkableCards(trackerDb);
       const projects = await listProjectsForNewCards(trackerDb);
       const match = await matchCard(
@@ -402,18 +422,16 @@ async function main() {
         plan.close
           ? `  ${would}close ${key} and say why on the card.`
           : plan.comment
-            ? `  ${would}leave ${key} open and comment on it.`
+            ? `  ${would}leave ${key} open${plan.start && close ? ", move it to In Progress," : ""} and comment on it.`
             : `  ${key} is already closed: nothing to do.`,
       );
+      tried++;
+      if (worthRetrying(result)) failed++;
       if (!write) continue;
 
       // A check that could not be made (no key, no answer) is not recorded as done, so the
       // next run tries again instead of leaving the card unchecked for good.
-      const checked = !(
-        result.verdict === "cant_tell" &&
-        result.requirements.length === 0 &&
-        /^Not checked/.test(result.summary)
-      );
+      const checked = !worthRetrying(result);
       let comment = plan.comment;
       if (plan.close) {
         const done = await doneStatusOf(trackerDb, card.id);
@@ -431,6 +449,14 @@ async function main() {
           }`;
         }
       }
+      if (plan.start && close && checked) {
+        const going = await firstStatusOf(trackerDb, card.id, "in_progress");
+        if (going != null) {
+          await changeStatus(trackerDb, actor, card.id, going, {
+            note: `Pull request ${pr.number} merged and did part of this card`,
+          });
+        }
+      }
       if (comment && checked) await addComment(trackerDb, actor, card.id, comment);
       await linkPullRequest(trackerDb, actor, card.id, refOf(pr), { source, synced: checked });
       changes++;
@@ -441,11 +467,38 @@ async function main() {
       ? `\nDone: ${changes} change${changes === 1 ? "" : "s"} made.`
       : "\nDry run: nothing was changed. Run again with --write --as <your email> to act on it.",
   );
+  // One check failing may pass by itself. Every check failing is the job not working: a key
+  // that has expired, a model that cannot be reached.
+  if (tried > 0 && failed === tried) {
+    throw new Error(`None of the ${tried} check${tried === 1 ? "" : "s"} in this run could be made.`);
+  }
+}
+
+/**
+ * Tells the alert service (tools/notify) how the run went. It raises a problem in Teams when a
+ * run fails, and when no run has reported for longer than tools/notify/config.json allows.
+ * Never throws: an alert that cannot be sent must not change how the job itself ended.
+ */
+async function checkin(status: "ok" | "fail", detail?: string): Promise<void> {
+  if (!process.argv.includes("--checkin")) return;
+  try {
+    const res = await fetch(`${process.env.SDC_NOTIFY_URL || "http://127.0.0.1:4016"}/checkin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "tracker-pr-link", status, detail }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  } catch (e) {
+    console.error(`[notify] could not reach sdc-notify: ${firstLine(e)}`);
+  }
 }
 
 main()
-  .catch((e) => {
+  .then(() => checkin("ok"))
+  .catch(async (e) => {
     console.error(e instanceof Error ? e.message : e);
     process.exitCode = 1;
+    await checkin("fail", firstLine(e).slice(0, 300));
   })
   .finally(() => closeTrackerPools());

@@ -37,6 +37,7 @@ import {
 import { getBoard as boardOf } from "../src/modules/tracker/service/queries";
 import {
   doneStatusOf,
+  firstStatusOf,
   linkPullRequest,
   linksOfPullRequest,
   mergedPullRequestsOfCard,
@@ -2643,6 +2644,7 @@ test("pull request links: a card is linked once, brought up to date, and gives t
   assert.deepEqual(await mergedPullRequestsOfCard(db, REPO, other.id), [], "still open on that card");
   const done = await doneStatusOf(db, card.id);
   assert.equal(done, await statusId(p.id, "Done"));
+  assert.equal(await firstStatusOf(db, card.id, "in_progress"), await statusId(p.id, "In Progress"));
   assert.equal(await personIdByEmail(db, "ANA@example.test"), ana.personId);
   assert.equal(await personIdByEmail(db, "nobody@example.test"), null);
 });
