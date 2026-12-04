@@ -71,3 +71,12 @@ test("the Flag pill is unchanged: it opens its own drawer without the suggestion
   );
   assert.deepEqual(importers, [], "only FeedbackButton renders the drawer");
 });
+
+test("the Flag pill is hidden, but the drawer the Dashboard buttons open still renders", () => {
+  // Hidden 2026-12-02 (it covered page content). Only the pill is switched off: the
+  // launcher's drawer must stay outside that switch, or both Dashboard buttons go dead.
+  const button = src("components/FeedbackButton.tsx");
+  assert.match(button, /export const SHOW_FLAG_BUTTON = false;/);
+  assert.match(button, /\{SHOW_FLAG_BUTTON && \(\s*<button/);
+  assert.match(button, /\{launcher\.launch && \(\s*<FeedbackDrawer/);
+});

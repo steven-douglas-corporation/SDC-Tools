@@ -66,7 +66,7 @@ export const PERMISSION_CATALOG: readonly PermissionCatalogEntry[] = [
   // nothing useful: the page itself needs View.
   { keys: ["tracker:view"], label: "Internal Projects — View", section: "Internal Projects" },
   { keys: ["tracker:edit"], label: "Internal Projects — Edit (create and change projects and tasks)", section: "Internal Projects" },
-  { keys: ["feedback:submit"], label: "Feedback — Submit (the Flag button)", section: "Feedback" },
+  { keys: ["feedback:submit"], label: "Feedback — Submit (Dashboard \"Help shape this tab\" buttons)", section: "Feedback" },
   { keys: ["feedback:view"], label: "Feedback — View the queue", section: "Feedback" },
   { keys: ["feedback:triage"], label: "Feedback — Triage (status, assign, respond)", section: "Feedback" },
   { keys: ["employees:view"], label: "Employees — View", section: "Administration" },

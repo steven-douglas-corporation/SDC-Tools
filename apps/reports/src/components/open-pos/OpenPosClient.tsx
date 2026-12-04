@@ -2093,7 +2093,7 @@ export function OpenPosClient({
           </span>
           <span
             tabIndex={0}
-            title="This page is new. Its layout and figures may change. Use Flag (bottom right) to report anything that looks wrong."
+            title="This page is new. Its layout and figures may change."
             className="rounded-full border border-amber-300 bg-amber-50 px-3 py-0.5 text-note font-semibold text-amber-800"
           >
             Experimental, may change
