@@ -1,5 +1,7 @@
 import { auth } from "@/lib/auth";
 import { subscribe, type RealtimeEnvelope } from "@/lib/realtime-hub";
+import { hasPermission, type AppRole } from "@/lib/permissions";
+import { eventsForViewer } from "@/lib/pricing-events";
 
 // The server → browser event stream: presence updates and change notifications.
 //
@@ -12,6 +14,7 @@ export async function GET(request: Request) {
   // real figures — neither is anonymous-safe.
   const session = await auth();
   if (!session?.user) return new Response("Unauthorized", { status: 401 });
+  const role = session.user.role as AppRole;
 
   const url = new URL(request.url);
   const sessionId = url.searchParams.get("sessionId");
@@ -41,6 +44,14 @@ export async function GET(request: Request) {
             // Already closed by the browser.
           }
           return;
+        }
+        // Sales Price / Change Quote / Total / Net Terms changes go only to a role that can see
+        // those columns (lib/pricing-events.ts). Checked per event, so a permission change
+        // made while this stream is open takes effect without a reconnect.
+        if (payload.type === "changes") {
+          const events = eventsForViewer(payload.events, hasPermission(role, "projects:pricing"));
+          if (events.length === 0) return;
+          if (events !== payload.events) payload = { type: "changes", events };
         }
         controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
       };
