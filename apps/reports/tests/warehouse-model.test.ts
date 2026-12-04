@@ -7,8 +7,8 @@ import { DOMAINS, JOB_FLOW, RELATIONSHIPS, SYSTEMS, builtCount, coverageOf, enti
 const row = (tableName: string, kind: string, status: string, subjectArea: string | null = null): ModelStatusRow => ({
   tableName, kind, subjectArea, status, grain: null, description: null, source: null,
 });
-const link = (factName: string, dimensionName: string, l: string, isEnforced: boolean): ModelLinkRow => ({
-  factName, dimensionName, link: l, isEnforced,
+const link = (factName: string, dimensionName: string, l: string, isEnforced: boolean, isOneToOne = false): ModelLinkRow => ({
+  factName, dimensionName, link: l, isEnforced, isOneToOne,
 });
 
 const TABLES = [
@@ -39,7 +39,7 @@ test("only a keyed link between two built tables can be unenforced", () => {
     link("fact.job_hours", "dimension.job", "code", false), // carries the code: nothing to enforce yet
     link("fact.invoice", "dimension.date", "key", false), // the fact is not built: nothing to enforce yet
   ]);
-  assert.deepEqual(m.unenforced, [{ fact: "fact.job_hours", dimension: "dimension.date", link: "key" }]);
+  assert.deepEqual(m.unenforced, [{ fact: "fact.job_hours", dimension: "dimension.date", link: "key", oneToOne: false }]);
   assert.equal(m.links.length, 3);
   assert.equal(shapeWarehouseModel(TABLES, [link("fact.job_hours", "dimension.date", "key", true)]).unenforced.length, 0);
 });
@@ -87,4 +87,19 @@ test("an entity is built once any of its tables is, and a stage counts only its 
   assert.equal(entityCoverage(m, ["fact.service_request"]), "missing");
   assert.equal(entityCoverage(m, []), "missing");
   assert.equal(builtCount(m, ["fact.job_hours", "dimension.date", "dimension.job", "fact.work_order"]), 2);
+});
+
+test("a link is many to one unless the warehouse says the fact holds one row per dimension row", () => {
+  const m = shapeWarehouseModel(TABLES, [
+    link("fact.job_hours", "dimension.date", "key", true),
+    link("fact.job_hours", "dimension.job", "key", true, true),
+  ]);
+  assert.deepEqual(m.links.map((l) => l.oneToOne), [false, true]);
+});
+
+test("every relationship says how many at both ends", () => {
+  for (const r of RELATIONSHIPS) {
+    assert.ok(["one", "many"].includes(r.fromCard) && ["one", "many"].includes(r.toCard), `${r.from} to ${r.to}`);
+    assert.doesNotMatch(r.verb, / an?$/, `the verb should not end in an article now the count is spelled out: ${r.verb}`);
+  }
 });

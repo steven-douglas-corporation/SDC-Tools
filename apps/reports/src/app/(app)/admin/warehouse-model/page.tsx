@@ -73,7 +73,8 @@ export default async function WarehouseModelPage() {
           <section className="flex min-w-0 flex-col gap-3">
             <SectionTitle>Conceptual model</SectionTitle>
             <p className="max-w-3xl text-sm text-sdc-gray-600">
-              The business domains, the things in each and how they relate. Select a box to see what it is, the system
+              The business domains, the things in each and how they relate, with how many of each at the ends of every line.
+              Select a box to see what it is, the system
               that owns it and where it lives in the warehouse. No columns. This is a draft and has not been reviewed by the business.
             </p>
             <ConceptualModel model={model} />
@@ -82,9 +83,9 @@ export default async function WarehouseModelPage() {
           <section className="flex min-w-0 flex-col gap-3">
             <SectionTitle>Dimensional model</SectionTitle>
             <p className="max-w-3xl text-sm text-sdc-gray-600">
-              Facts are on the outside, the dimensions they share are in the middle. Select a box to see what it connects to; click off it to see everything.
+              Facts are on the outside, the dimensions they share are in the middle, and each line&apos;s ends say how many
+              rows are on that side. Select a box to see what it connects to; click off it to see everything.
             </p>
-            <Legend />
             <WarehouseModelGraph model={model} />
           </section>
 
@@ -100,32 +101,6 @@ export default async function WarehouseModelPage() {
           <Drift model={model} />
         </div>
       )}
-    </div>
-  );
-}
-
-function Legend() {
-  const swatch = "inline-block h-3.5 w-6 rounded-[3px] border-[1.5px] border-sdc-navy";
-  return (
-    <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-sdc-muted">
-      <span className="inline-flex items-center gap-2">
-        <i className={`${swatch} bg-sdc-gray-100`} style={{ borderWidth: 2.5 }} />
-        Built
-      </span>
-      <span className="inline-flex items-center gap-2">
-        <i className={swatch} />
-        Planned (on the roadmap)
-      </span>
-      <span className="inline-flex items-center gap-2">
-        <i className={`${swatch} border-dashed`} />
-        Proposed (not agreed yet)
-      </span>
-      <span className="inline-flex items-center gap-2">
-        <svg width="26" height="8" aria-hidden="true">
-          <path d="M0,4 H26" stroke="var(--sdc-navy)" strokeWidth="1.5" strokeDasharray="3 4" />
-        </svg>
-        Carries the code today
-      </span>
     </div>
   );
 }

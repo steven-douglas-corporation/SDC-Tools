@@ -7,12 +7,20 @@ import {
   type ModelTable,
   type WarehouseModel,
 } from "@/lib/warehouse-model-shape";
+import { CardinalityDefs, CardinalityKey, cardinalityMarker } from "@/components/Cardinality";
 
 // The logical model as a picture: facts on the outside, the dimensions they share in
 // the middle, a line for every fact-to-dimension link. Cost and revenue facts sit on the
 // left, every other fact on the right, so the two subject areas read as two sides of one
 // set of dimensions. Selecting a box highlights what it connects to and describes it below;
 // clicking off it (the empty part of the picture, or the same box again) shows everything.
+//
+// Each line's ends say how many rows are on that side: a crow's foot at the fact (many fact
+// rows) and a bar at the dimension (one row), or a bar at both where the fact holds one row
+// per dimension row. That comes from the warehouse too (catalog.fact_dimension_status).
+//
+// The key above the picture is drawn here, from the same colours and strokes as the boxes,
+// so it cannot drift from them the way a separately written key did.
 //
 // Everything is laid out from the model the page was given: add a table to the design
 // file and it appears here with no change to this component.
@@ -77,6 +85,7 @@ export function WarehouseModelGraph({ model }: { model: WarehouseModel }) {
 
   return (
     <div className="flex flex-col gap-4">
+      <GraphKey />
       <div className="overflow-x-auto rounded-md border border-sdc-border bg-white">
         {/* A click that lands on no box (the boxes stop their own clicks) clears the selection. */}
         <svg
@@ -86,6 +95,9 @@ export function WarehouseModelGraph({ model }: { model: WarehouseModel }) {
           aria-label="Facts linked to shared dimensions"
           onClick={() => setPicked(null)}
         >
+          <defs>
+            <CardinalityDefs prefix="dim" />
+          </defs>
           <text x={16} y={24} className="fill-sdc-muted text-note font-semibold uppercase tracking-wider">
             {SUBJECT_AREA_LABEL[LEFT_AREA]} facts
           </text>
@@ -115,6 +127,8 @@ export function WarehouseModelGraph({ model }: { model: WarehouseModel }) {
                 strokeWidth={on ? 2.2 : 1.4}
                 strokeDasharray={l.link === "code" ? "3 4" : undefined}
                 opacity={picked === null ? 0.55 : on ? 1 : 0.08}
+                markerStart={cardinalityMarker("dim", l.oneToOne ? "one" : "many")}
+                markerEnd={cardinalityMarker("dim", "one")}
               />
             );
           })}
@@ -208,6 +222,55 @@ export function WarehouseModelGraph({ model }: { model: WarehouseModel }) {
           )}
         </dl>
       )}
+    </div>
+  );
+}
+
+// The key. One swatch per kind of box, drawn exactly as the picture draws it.
+function GraphKey() {
+  const box = (side: Side, style: "built" | "planned" | "proposed") => (
+    <svg width="30" height="16" aria-hidden="true">
+      <rect
+        x={1.5}
+        y={1.5}
+        width={27}
+        height={13}
+        rx={3}
+        fill={style === "built" ? SIDE_FILL[side] : "white"}
+        stroke={SIDE_STROKE[side]}
+        strokeWidth={style === "built" ? 2.5 : 1.5}
+        strokeDasharray={style === "proposed" ? "5 4" : undefined}
+      />
+    </svg>
+  );
+  const line = (dashed: boolean) => (
+    <svg width="30" height="8" aria-hidden="true">
+      <path d="M0,4 H30" stroke="var(--sdc-navy)" strokeWidth="1.5" strokeDasharray={dashed ? "3 4" : undefined} />
+    </svg>
+  );
+  const item = "inline-flex items-center gap-2";
+  const row = "flex flex-wrap items-center gap-x-5 gap-y-2";
+  return (
+    <div className="flex flex-col gap-2 text-xs text-sdc-muted">
+      <div className={row}>
+        <span className="font-semibold">Box colour</span>
+        <span className={item}>{box("left", "built")}Cost and revenue fact</span>
+        <span className={item}>{box("right", "built")}Labor and schedule fact</span>
+        <span className={item}>{box("middle", "built")}Dimension</span>
+      </div>
+      <div className={row}>
+        <span className="font-semibold">Box outline</span>
+        <span className={item}>{box("middle", "built")}Built: filled, heavy outline</span>
+        <span className={item}>{box("middle", "planned")}Planned (on the roadmap)</span>
+        <span className={item}>{box("middle", "proposed")}Proposed (not agreed yet)</span>
+      </div>
+      <div className={row}>
+        <span className="font-semibold">Line</span>
+        <span className={item}>{line(false)}Keyed to the dimension</span>
+        <span className={item}>{line(true)}Carries the code today</span>
+        <CardinalityKey />
+        <span>A crow&apos;s foot at the fact and a bar at the dimension: many fact rows to one dimension row.</span>
+      </div>
     </div>
   );
 }

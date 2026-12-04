@@ -65,6 +65,12 @@ WHERE NOT EXISTS (SELECT 1 FROM catalog.model_table AS m WHERE m.table_name = l.
 -- The bus matrix beside the database. is_enforced: both tables exist and the
 -- fact has a foreign key to the dimension. A 'key' link between two built
 -- tables that is not enforced is drift worth looking at.
+--
+-- is_one_to_one (2026-12-04): the fact holds at most ONE row per row of the
+-- dimension, because the key column it points with is unique on its own (the
+-- primary key or a whole-table unique index). fact.job_summary to dimension.job
+-- is the case today. Every other link is many fact rows to one dimension row.
+-- Read from the database, like is_enforced, so it cannot be typed wrong.
 CREATE OR REPLACE VIEW catalog.fact_dimension_status AS
 SELECT fd.fact_name, fd.dimension_name, fd.link,
        EXISTS (
@@ -73,5 +79,16 @@ SELECT fd.fact_name, fd.dimension_name, fd.link,
            WHERE k.contype = 'f'
              AND k.conrelid  = to_regclass(fd.fact_name)
              AND k.confrelid = to_regclass(fd.dimension_name)
-       ) AS is_enforced
+       ) AS is_enforced,
+       EXISTS (
+           SELECT 1
+           FROM pg_constraint AS k
+           JOIN pg_index AS i ON i.indrelid = k.conrelid
+           WHERE k.contype = 'f'
+             AND k.conrelid  = to_regclass(fd.fact_name)
+             AND k.confrelid = to_regclass(fd.dimension_name)
+             AND array_length(k.conkey, 1) = 1
+             AND i.indisunique AND i.indpred IS NULL
+             AND i.indnkeyatts = 1 AND i.indkey[0] = k.conkey[1]
+       ) AS is_one_to_one
 FROM catalog.fact_dimension AS fd;

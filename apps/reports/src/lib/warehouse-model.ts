@@ -14,7 +14,8 @@ export async function readWarehouseModel(): Promise<WarehouseModel> {
         ORDER BY sort_order NULLS LAST, table_name`,
     );
     const links = await q<ModelLinkRow>(
-      `SELECT fact_name AS "factName", dimension_name AS "dimensionName", link, is_enforced AS "isEnforced"
+      `SELECT fact_name AS "factName", dimension_name AS "dimensionName", link, is_enforced AS "isEnforced",
+              is_one_to_one AS "isOneToOne"
          FROM catalog.fact_dimension_status
         ORDER BY fact_name, dimension_name`,
     );
