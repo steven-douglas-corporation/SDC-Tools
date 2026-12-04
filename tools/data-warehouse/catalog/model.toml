@@ -36,14 +36,14 @@ source = "Paylocity employee information"
 [[dimension]]
 name = "job"
 design_status = "roadmap"
-description = "One row per job number. Total ETO project, Scheduler job number and Paylocity job code are the same number."
-source = "Total ETO projects, enriched from the Scheduler"
+description = "One row per job. Total ETO project, Scheduler job number and Paylocity job code are the same number. Jobs from before Total ETO come from Paylocity alone; Paylocity's named categories (2023 Service) have a row of their own. The job's customer and stage are not here: they are on the facts (job_summary pairs each job with both)."
+source = "Total ETO projects and Paylocity job codes; the Scheduler is still to be added"
 
 [[dimension]]
 name = "customer"
 design_status = "roadmap"
-description = "Who the job is for."
-source = "Total ETO companies and the Scheduler's customer field"
+description = "Who the job is for: one row per Total ETO company that is a customer."
+source = "Total ETO companies; the Scheduler's customer field is still to be matched"
 
 [[dimension]]
 name = "section"
@@ -64,9 +64,21 @@ description = "Assemblies."
 source = "Total ETO"
 
 [[dimension]]
+name = "lifecycle"
+design_status = "roadmap"
+description = "The stages a job can be in, in order. The stages and their order are Total ETO's own list of release events, plus Not started before the first."
+source = "Total ETO release event types"
+
+[[dimension]]
+name = "milestone"
+design_status = "roadmap"
+description = "Each kind of dated event on a job, with how its date is worked out. is_lifecycle marks the milestones that move a job into a stage."
+source = "Defined in the warehouse (sql/03_dimensions.sql)"
+
+[[dimension]]
 name = "vendor"
-design_status = "proposed"
-description = "Suppliers on purchase orders."
+design_status = "roadmap"
+description = "Suppliers on purchase orders: one row per Total ETO company that is a supplier."
 source = "Total ETO companies"
 
 # ── Facts: cost and revenue ──────────────────────────────────────────────────
@@ -75,15 +87,16 @@ source = "Total ETO companies"
 name = "part_purchase"
 subject_area = "cost_and_revenue"
 design_status = "roadmap"
-grain = "One purchase order line"
-source = "Total ETO purchase orders and receivers"
-keys = ["date", "job", "section", "assembly", "vendor"]
+grain = "One purchase order line, or one vendor invoice line that has no purchase order line (an extra cost)"
+source = "Total ETO purchase orders, receivers and vendor invoices"
+keys = ["date", "job", "customer", "vendor"]
+codes = ["section", "assembly"]
 
 [[fact]]
 name = "invoice"
 subject_area = "cost_and_revenue"
 design_status = "roadmap"
-grain = "One customer invoice line"
+grain = "One customer invoice line. Carries two customers: who was billed (customer_key) and who the job is for (job_customer_key)"
 source = "Total ETO receivables"
 keys = ["date", "job", "customer"]
 
@@ -119,6 +132,14 @@ grain = "One paid expense line"
 source = "Paylocity paid expenses (staging exists: paylocity.paid_expense)"
 keys = ["date", "employee", "job", "section", "function"]
 
+[[fact]]
+name = "job_summary"
+subject_area = "cost_and_revenue"
+design_status = "roadmap"
+grain = "One row per job: its customer, its current stage and stage dates, and hours, part cost and invoiced amount to date"
+source = "Rebuilt from job_hours, part_purchase, invoice and job_milestone at the end of every refresh"
+keys = ["job", "customer", "lifecycle"]
+
 # ── Facts: labor and schedule ────────────────────────────────────────────────
 
 [[fact]]
@@ -127,8 +148,8 @@ subject_area = "labor_and_schedule"
 design_status = "roadmap"
 grain = "One Paylocity punch row"
 source = "Paylocity job hours, temp punches, and the January 2025 snapshot"
-keys = ["date", "employee"]
-codes = ["job", "section", "function"]
+keys = ["date", "employee", "job", "customer"]
+codes = ["section", "function"]
 
 [[fact]]
 name = "estimate_to_complete"
@@ -150,6 +171,6 @@ keys = ["date", "employee", "job"]
 name = "job_milestone"
 subject_area = "labor_and_schedule"
 design_status = "roadmap"
-grain = "One row per job, a date per milestone"
-source = "Scheduler projects and milestone tasks"
-keys = ["date", "job", "customer"]
+grain = "One dated milestone for one job (and spec, where the milestone is per spec), in one version: Actual, Planned or Revised"
+source = "Total ETO sales orders, BOM releases, purchase orders, receivers, packing slips and spec dates; first and last hours and invoices from the facts. Planned dates from the Scheduler are still to be added"
+keys = ["date", "job", "customer", "milestone", "lifecycle"]

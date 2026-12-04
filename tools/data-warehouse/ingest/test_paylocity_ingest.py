@@ -10,8 +10,8 @@ from pathlib import Path
 
 import openpyxl
 
-from paylocity_ingest import (header_names, notify_reports_app, read_workbook, remote_folder, report_key,
-                              sheet_rows, should_notify)
+from paylocity_ingest import (header_names, notify_reports_app, read_workbook, refresh_errors, remote_folder,
+                              report_key, sheet_rows, should_notify)
 
 
 class ReportKeyTest(unittest.TestCase):
@@ -75,6 +75,17 @@ class ReadWorkbookTest(unittest.TestCase):
 
         self.assertEqual(list(sheets), ["Report", "Old"])
         self.assertEqual(json.loads(sheets["Report"][1][2]), {"Job ID": "4508931", "Job Title": "Industrial Electrician"})
+
+
+class RefreshErrorsTest(unittest.TestCase):
+    def test_a_guarded_load_that_failed_is_reported_by_name(self):
+        result = {"employee": {"changed": 0}, "job": {"error": "relation does not exist"},
+                  "job_hours": {"rows_loaded": 5}, "invoice": {"error": "boom"}}
+        self.assertEqual(refresh_errors(result), ["refresh job: relation does not exist", "refresh invoice: boom"])
+
+    def test_a_clean_refresh_reports_nothing(self):
+        self.assertEqual(refresh_errors({"employee": {"changed": 0}, "job_hours": {"years_replaced": [2026]}}), [])
+        self.assertEqual(refresh_errors(None), [])
 
 
 class NotifyReportsAppTest(unittest.TestCase):

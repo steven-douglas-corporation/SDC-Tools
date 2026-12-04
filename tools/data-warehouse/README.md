@@ -37,16 +37,21 @@ Most urgent first.
 ```
 sql/      01_schema.sql             tracking tables (integration) and raw layer (raw_paylocity)
           02_paylocity_staging.sql  typed staging views (paylocity)
-          03_dimensions.sql         dimension.date, dimension.employee and its load, reference (family → team)
-          04_facts.sql              fact.job_hours, its load, and integration.refresh_warehouse()
+          03_dimensions.sql         dimension.date, employee, customer, vendor, job, lifecycle, milestone and their loads,
+                                    reference (family → team)
+          04_facts.sql              fact.job_hours, part_purchase, invoice, job_milestone, job_summary, their loads,
+                                    and integration.refresh_warehouse()
           05_access.sql             read-only login for the reports app (reports_app)
           06_people.sql             people's Windows sign-in roles
           07_monitoring.sql         expected jobs, holidays, integration.job_health (see Monitoring)
           08_catalog.sql            the model's design as data (see The catalog); re-run 05 after it
+          09_total_eto_raw.sql      the Total ETO copy's expected-job row
           10_deploy_history.sql     integration.deploy and integration.deploy_pull_request: what the server updater
                                     deployed and when (docs/RUNBOOK.md, "Deploy history"); re-run 05 after it
           11_pull_request.sql       integration.pull_request: every pull request merged to master, who wrote it
                                     and how many lines it changed; re-run 05 after it
+          12_total_eto_staging.sql  Total ETO staging (total_eto), as functions. The loads in 03 and 04 call
+                                    them when the refresh runs, so it must be applied before the next refresh
           (all safe to re-run; apply in order)
 catalog/  model.toml (the model's design), load_catalog.py and its tests
 checks/   read-only queries to run after a change or when something looks off (temp_punches.sql)
@@ -66,8 +71,8 @@ join across databases in a query.
 | Raw | `raw_total_eto` | A copy of Total ETO's tables, one warehouse table per source table, replaced whole on every run. **Copied hourly since 2026-12-02**: see [Total ETO copy](#total-eto-copy) |
 | Staging | `paylocity` | One view per report, typed (dates, numbers, true/false) with parsed codes beside the original text. Source-faithful: no business rules beyond picking the authoritative file for each year of hours |
 | Reference | `reference` | Small lookups we own, not delivered by a source: `team` and `position_family_team`. Edited by hand; seeded only when a row is missing |
-| Dimensions | `dimension` | `date` (2015–2035) and `employee`: full history, a new version whenever a tracked attribute changes, soft delete when someone leaves the roster. Every dimension has an Unknown row, key -1 |
-| Facts | `fact` | `job_hours`: one row per Paylocity punch, keyed to the employee version in effect on the work date, Travel relabelled (Not Defined → Concord, TRAVEL → Travel), plus the pre-Paylocity migration snapshot unpivoted to one row per job and section-function (Employee Unknown, date 2025-01-31). Punches are loaded by replacing whole years, since they have no ID. **Total with `WHERE NOT superseded_by_snapshot`**: January 2025 punches on snapshot jobs are already inside the snapshot. See [HOURS-RULES.md](HOURS-RULES.md) |
+| Dimensions | `dimension` | `date` (2015–2035). `employee`: full history, a new version whenever a tracked attribute changes, soft delete when someone leaves the roster. `job`, `customer` and `vendor` (since 2026-12-03): one row each, overwritten when the source changes: see [Jobs, customers, vendors and the Total ETO facts](#jobs-customers-vendors-and-the-total-eto-facts). Every dimension has an Unknown row, key -1 |
+| Facts | `fact` | `job_hours`: one row per Paylocity punch, keyed to the employee version in effect on the work date, Travel relabelled (Not Defined → Concord, TRAVEL → Travel), plus the pre-Paylocity migration snapshot unpivoted to one row per job and section-function (Employee Unknown, date 2025-01-31). Punches are loaded by replacing whole years, since they have no ID. **Total with `WHERE NOT superseded_by_snapshot`**: January 2025 punches on snapshot jobs are already inside the snapshot. See [HOURS-RULES.md](HOURS-RULES.md). `part_purchase`: one Total ETO purchase order line. `invoice`: one customer invoice line |
 
 **In medallion terms** (the same layering, different vocabulary):
 
@@ -82,8 +87,114 @@ join across databases in a query.
 The schemas keep their descriptive names rather than Bronze/Silver/Gold; this table is the translation.
 
 The loader refreshes dimensions and facts at the end of every run by calling
-`integration.refresh_warehouse()`, all or nothing. To refresh by hand:
+`integration.refresh_warehouse()`. To refresh by hand:
 `SELECT integration.refresh_warehouse();`
+
+The Paylocity side of the refresh (employees, job hours) is all or nothing. Each load that
+reads the Total ETO copy (customer, vendor, job, part purchases, invoices) is guarded: if
+one fails, that table keeps what it held, every other load still runs, and the run is
+recorded as failed with the reason, so `integration.job_health` shows it.
+
+## Jobs, customers, vendors and the Total ETO facts
+
+Built 2026-12-03 from `raw_total_eto`. All of it is rebuilt by the hourly refresh, a few
+seconds after the hourly Total ETO copy, so it is at most about an hour behind Total ETO.
+
+| Table | One row per | Notes |
+|---|---|---|
+| `dimension.customer` | Total ETO company that is a customer | Keyed to Total ETO's CompanyID. There is no customer id shared with Sage or the Scheduler yet. Carries the customer's default payment terms and their days |
+| `dimension.vendor` | Total ETO company that is a supplier, including ones that only appear on vendor invoices | A company that is both has a row in each. `default_terms` is as typed in Total ETO, so the same terms can be spelled two ways ("Net 30", "Net 30 days") |
+| `dimension.job` | Job | A Total ETO project, a Paylocity job code, or both. See below |
+| `fact.part_purchase` | Purchase order line, or extra cost (`cost_type`) | Ordered, received and invoiced, in dollars. **Sum `cost_amount` for part cost.** On a PO line it is Power BI's `Part Purchase[Total Price]`; on an extra cost it is the vendor invoice line, negative for a credit. `payment_terms` is the PO's own |
+| `fact.invoice` | Customer invoice line | Billing terms, parts and charges such as freight. Before tax. `payment_terms` and `due_date` are the invoice's own |
+| `dimension.lifecycle` | Stage a job can be in | Total ETO's own release events, in its order: Sales, Engineering, Manufacturing, Shipping Release. Plus `Not started` (0) and `Unknown` (-1) |
+| `dimension.milestone` | Kind of dated event on a job | 16 of them, each with how its date is worked out in `description`. `is_lifecycle` marks the four that move a job into a stage |
+| `fact.job_milestone` | Job, spec, milestone and version | The dates, one per row. `version` is `Actual`, `Planned` or `Revised`. `lifecycle_key` is filled on lifecycle milestones only |
+| `fact.job_summary` | Job | The job's customer, its current stage and the date of each stage, and hours, PO cost, extra cost and invoiced amount to date. Rebuilt from the other facts at the end of every refresh |
+
+**No dimension points at another; they meet in the facts.** A job has a customer and a
+stage, but neither is a column on `dimension.job`. Every fact with a job carries
+`customer_key`, the customer the job is for, and they all take it from one place
+(`total_eto.project()`), so one customer filter reaches hours, part cost, invoices and
+milestones, and there is only one path to filter by. "Which jobs does this customer have",
+including a job with no hours yet, is `fact.job_summary`: one row for every job, with its
+customer and its stage. `fact.invoice` has two customers: `customer_key` is who was
+**billed**, `job_customer_key` is who the job is for (they differ on 3 invoices today).
+Jobs from before Total ETO have no customer yet (key -1).
+
+**A job's stage is worked out from what happened, not typed by anyone.** A job is in the
+furthest stage whose milestone has an Actual date:
+
+| Stage | The job enters it on |
+|---|---|
+| Sales Release | the date of its sales order |
+| Engineering Release | its first BOM release |
+| Manufacturing Release | the first day parts were received against its purchase orders |
+| Shipping Release | its first packing slip shipped |
+
+Which milestone starts which stage is the table `integration.lifecycle_rule`; how a
+milestone's date is worked out is in `fact.load_job_milestone` and described on the
+`dimension.milestone` row. Known limits, as of 2026-12-03:
+
+- **Packing slips exist only for parts orders and only since 2026-02-26.** No project has
+  a Shipping Release date, so a shipped project still reads as Manufacturing Release.
+- **Nothing after shipping** (installed, accepted, closed) is in Total ETO's data.
+- **Planned dates are almost empty** (10 rows): Total ETO's spec date fields are rarely
+  filled. Planned dates are kept in the Scheduler, which is not copied yet.
+- Jobs that are not in Total ETO (the older, Paylocity-only jobs) have stage `Unknown`.
+- 17 jobs have a later stage dated before an earlier one or skip one (parts received
+  with no BOM release, for example). They are loaded as they are.
+
+**Total ETO staging is functions, not views** (`sql/12_total_eto_staging.sql`):
+`SELECT * FROM total_eto.project()`, `total_eto.job_event()`. A view over a raw table
+would stop the hourly copy replacing that table. The older loads (customer, vendor, job,
+part purchase, invoice) still read `raw_total_eto` directly and are to be moved onto
+staging.
+
+**Jobs come from two places.** Total ETO only holds jobs since it went live in late 2024.
+Older jobs exist in `dimension.job` from Paylocity alone (`in_total_eto` false): they have
+Paylocity's job name and no customer. `job_type` separates `Project`, `Parts order` (a
+Total ETO project with a parts order) and `Named category`.
+
+**Paylocity job cells that are not a number** follow the Reports app's rules
+(`apps/reports/src/lib/job-label.ts`), in order: "Not Defined" and blank are never a job
+(key -1); a name that matches exactly one numbered job's name is that job ("2025 SERVICE"
+is Total ETO project 2025500, "2025 Service"), matched on the whole name and never on the
+leading number; "1037-02" is machine 02 of job 1037; anything left ("2023_SER") is a named
+category with its own row. `fact.job_hours.job_key` holds the result; `job_code` still
+holds what Paylocity sent.
+
+**Extra costs** are vendor invoice lines entered with no purchase order line (freight, fees,
+a credit). Total ETO shows them through the view `vwCostingExtraCostsDetailed`; the copy
+takes tables, not views, so `fact.load_part_purchase()` applies the same rule to
+`tbl_ap_document_details`. Checked against the view on 2026-12-03: the same 656 lines and
+the same total.
+
+**What `fact.part_purchase` still leaves out:** part cost from before Total ETO (late 2024).
+Power BI takes it from a column of the Planner workbook, one figure per job; the Reports app
+keeps it on its own job list. It comes in with the Reports app copy.
+
+**Where every row came from.** Every table in `dimension` and `fact` has two columns:
+
+| Column | Holds | Example |
+|---|---|---|
+| `data_source` | The system the row came from | `total_eto`, `paylocity`, `generated` (the calendar), `warehouse` (the Unknown rows) |
+| `data_lineage` | The path it took, as a JSON array of steps in order. Each step lists the tables used at that step; the last step is the table itself | `[["raw_paylocity.file_row"], ["paylocity.job_hours"], ["fact.job_hours"]]` |
+
+Because it is JSON it can be asked questions. Every row built from the receiver log:
+`SELECT count(*) FROM fact.part_purchase WHERE data_lineage @> '[["raw_total_eto.tbl_receiver_log"]]';`
+
+A job can exist in two systems, so `dimension.job` says more: `data_source` is
+`total_eto`, `paylocity` or `total_eto + paylocity`, and `job_name_source` and
+`customer_source` say which system supplied that value. New tables must carry both columns,
+and a new source gets a new `data_source` value, never a reused one.
+
+**Access:** the Reports app's read-only login can read every table in `dimension` and
+`fact`, so it can now read purchase prices, invoice amounts and payment terms. No Reports page shows them
+until one is written to. `raw_total_eto` stays closed to it.
+
+**To apply** (safe to re-run): `03_dimensions.sql`, then `04_facts.sql`, as `dw_loader`, then
+`SELECT integration.refresh_warehouse();`, then `python catalog/load_catalog.py`.
 
 **Employee history** starts at the first roster in Paylocity's current report layout
 (2026-10-02 14:31 UTC), set in `integration.dimension_load`. Earlier rosters had a
@@ -389,7 +500,7 @@ run as the Windows account that stored them.
 | 2. Remote delete | Only if `delete_after_download` is on, and only after step 1 succeeded and the file still hasn't changed on the server. Reports in `keep_on_server` are never deleted |
 | 3. Load | Each spreadsheet goes into `raw_paylocity.file_row`, one `jsonb` row per sheet row. PDFs are `skipped`; a file whose exact bytes were already loaded is a `duplicate` |
 | 4. Archive | Loaded, skipped and duplicate files move from incoming to archive |
-| 5. Refresh | `integration.refresh_warehouse()` loads the dimensions and facts from staging, all or nothing |
+| 5. Refresh | `integration.refresh_warehouse()` loads the dimensions and facts from staging and from the Total ETO copy. A Total ETO load that fails does not stop the others; the run is then recorded as failed |
 | 6. Purge | Archived files older than `archive_days` (365) are deleted; their rows stay in the database. PDFs, which are never loaded, are kept forever (`unloaded_archive_days = 0`) |
 
 Every file is tracked in `integration.source_file` and every run in `integration.batch`. A
