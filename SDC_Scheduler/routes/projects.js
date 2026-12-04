@@ -386,7 +386,12 @@ module.exports = function createRouter(deps) {
   // The sales price (contract_value) is written through PUT but never sent
   // back to a browser: milestone dollars are computed from it server-side
   // (routes/financials.js), so the raw figure is not on the wire.
-  const hidePrice = (r) => { if (!r) return r; const { contract_value, ...rest } = r; return rest; };
+  // The Reports-synced pricing_* columns are the same dollars, so they go too.
+  const hidePrice = (r) => {
+    if (!r) return r;
+    const { contract_value, pricing_sales_price, pricing_change_quotes, pricing_total, pricing_net_terms, pricing_synced_at, ...rest } = r;
+    return rest;
+  };
 
   // ── SSE clients for projects_changed notifications ────────────────────────
   const _sseClients = new Set();

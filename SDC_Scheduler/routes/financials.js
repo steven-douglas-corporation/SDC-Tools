@@ -2,6 +2,7 @@
 const { customerScope } = require('../lib/customerScope');
 const { Router } = require('express');
 const PortalCalc = require('../public/portalCalc');
+const { livePrice } = require('../lib/livePrice');
 const { canSeeMoney, hideMoney } = require('../lib/moneyAccess');
 
 // 'machine' — per-machine payment terms on multi-machine projects (M1/M2/…);
@@ -97,16 +98,21 @@ module.exports = function createRouter(deps) {
     return n >= 2 && n <= 20 ? n : 0;
   }
 
-  // Percent × sales price, per PortalCalc.milestoneAmounts. Adds money_amount
+  // Percent × price, per PortalCalc.milestoneAmounts. Adds money_amount
   // and money_kind ('exact' | 'calc' | 'split' | 'dup' | null) to each row.
+  //
+  // The price is the one Reports pushes live (pricing_total — Sales Price plus
+  // Change Quote — when the job has one, else pricing_sales_price). The old
+  // hand-imported contract_value is deliberately NOT used: a job Reports has not
+  // synced shows percent only, never a stale dollar figure.
   async function attachMilestoneMoney(rows) {
     const names = [...new Set(rows.map(r => r.project))];
     if (!names.length) return;
-    const [prices] = await pool.query('SELECT name, contract_value FROM projects WHERE name IN (?)', [names]);
+    const [prices] = await pool.query('SELECT name, pricing_total, pricing_sales_price FROM projects WHERE name IN (?)', [names]);
     const [mach] = await pool.query(
       `SELECT project, COUNT(DISTINCT machine) AS n FROM tasks
         WHERE machine IS NOT NULL AND machine <> '' AND project IN (?) GROUP BY project`, [names]);
-    const priceOf = new Map(prices.map(p => [p.name, p.contract_value]));
+    const priceOf = new Map(prices.map(p => [p.name, livePrice(p)]));
     const taskMachines = new Map(mach.map(m => [m.project, Number(m.n)]));
     const byProject = new Map();
     rows.forEach(r => (byProject.get(r.project) || byProject.set(r.project, []).get(r.project)).push(r));
