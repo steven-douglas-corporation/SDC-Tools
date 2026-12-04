@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { permissionForPath, safeFallbackPath } from "@/lib/route-permissions";
+import { isServiceTokenRequest } from "@/modules/tracker/api-token";
 
 // Passing auth() a handler function (rather than re-exporting it bare, as
 // this used to) makes next-auth skip its own `authorized` callback entirely
@@ -32,6 +33,11 @@ function requestOrigin(req: { headers: Headers; nextUrl: URL }) {
 
 export const proxy = auth((req) => {
   if (!req.auth?.user) {
+    // A service (a CI workflow, an AI connector) calling the tracker's API with a bearer token
+    // has no browser session to check. It is let through to its route handler, which checks the
+    // token itself and refuses a wrong one (modules/tracker/api.ts). Only a GET for a path
+    // listed in modules/tracker/api-token.ts qualifies; everything else still goes to /login.
+    if (isServiceTokenRequest(req.method, req.nextUrl.pathname, req.headers.get("authorization"))) return;
     // callbackUrl is relative — an absolute one built from the rewritten
     // req.nextUrl.href would carry the wrong origin forward and strand the
     // user there after a successful login.
