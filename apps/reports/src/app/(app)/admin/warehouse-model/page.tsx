@@ -5,7 +5,7 @@ import { warehouseConfigured } from "@/lib/data-warehouse";
 import { readWarehouseModel } from "@/lib/warehouse-model";
 import { STATUS_LABEL, SUBJECT_AREA_LABEL, shortName, type ModelTable, type WarehouseModel } from "@/lib/warehouse-model-shape";
 import { WarehouseModelGraph } from "@/components/WarehouseModelGraph";
-import { BusinessFlow, BusinessLegend, ConceptualModel } from "@/components/BusinessModel";
+import { BusinessFlow, BusinessLegend, BusinessTerms, ConceptualModel } from "@/components/BusinessModel";
 
 // ── Warehouse Model (2026-12-02) ─────────────────────────────────────────────
 //
@@ -27,6 +27,8 @@ import { BusinessFlow, BusinessLegend, ConceptualModel } from "@/components/Busi
 //
 // Read-only, and behind the same permission as Data Management: it is about the data,
 // and it shows table names, never rows.
+const NARROW = "flex min-w-0 max-w-[1100px] flex-col gap-3";
+
 export default async function WarehouseModelPage() {
   await requirePagePermission("data-management:view");
 
@@ -58,19 +60,21 @@ export default async function WarehouseModelPage() {
       {problem && <p className="max-w-3xl rounded-md border border-sdc-border bg-sdc-yellow-bg px-4 py-3 text-sm text-sdc-yellow-text">{problem}</p>}
 
       {model && !problem && (
-        <div className="flex max-w-[1100px] flex-col gap-10">
-          <section className="flex min-w-0 flex-col gap-3">
+        <div className="flex flex-col gap-10">
+          {/* The flow is a time grid and reads better wide; the pictures below are drawn at a fixed width. The app draws at 80% zoom, so 2200 here is about 1760 on screen. */}
+          <section className="flex min-w-0 max-w-[2200px] flex-col gap-3">
             <SectionTitle>Business flow</SectionTitle>
             <p className="max-w-3xl text-sm text-sdc-gray-600">
               A job from quote to warranty, left to right. Select a stage to see who does it, the systems it runs in, the
               dates that mark it, the warehouse tables that hold its data and what the systems&apos; own records show. The stages are a
               draft, checked against Total ETO, hours and the Scheduler; nobody in the business has reviewed them yet.
             </p>
-            <BusinessLegend />
             <BusinessFlow model={model} />
+            <BusinessLegend />
+            <BusinessTerms />
           </section>
 
-          <section className="flex min-w-0 flex-col gap-3">
+          <section className={NARROW}>
             <SectionTitle>Conceptual model</SectionTitle>
             <p className="max-w-3xl text-sm text-sdc-gray-600">
               The business domains, the things in each and how they relate, with how many of each at the ends of every line.
@@ -80,7 +84,7 @@ export default async function WarehouseModelPage() {
             <ConceptualModel model={model} />
           </section>
 
-          <section className="flex min-w-0 flex-col gap-3">
+          <section className={NARROW}>
             <SectionTitle>Dimensional model</SectionTitle>
             <p className="max-w-3xl text-sm text-sdc-gray-600">
               Facts are on the outside, the dimensions they share are in the middle, and each line&apos;s ends say how many
@@ -89,7 +93,7 @@ export default async function WarehouseModelPage() {
             <WarehouseModelGraph model={model} />
           </section>
 
-          <section className="flex min-w-0 flex-col gap-3">
+          <section className={NARROW}>
             <SectionTitle>Bus matrix</SectionTitle>
             <p className="max-w-3xl text-sm text-sdc-gray-600">
               One row per fact, one column per dimension. ● means the fact is keyed to the dimension. ○ means it carries the
@@ -98,7 +102,9 @@ export default async function WarehouseModelPage() {
             <BusMatrix model={model} />
           </section>
 
-          <Drift model={model} />
+          <div className="max-w-[1100px]">
+            <Drift model={model} />
+          </div>
         </div>
       )}
     </div>
