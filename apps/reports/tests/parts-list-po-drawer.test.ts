@@ -38,6 +38,8 @@ import type { PartsCostLine } from "../src/lib/sync-totaleto";
 // the convention tests/parts-list-row-model.test.ts already uses.
 
 let seq = 0;
+// A fixed clock for scopePartToPo's status (DUE SOON / OVERDUE are relative to it).
+const NOW = Date.parse("2026-12-03T12:00:00Z");
 const line = (o: Partial<PartsCostLine>): PartsCostLine => ({
   lineId: `pod:${++seq}`,
   itemId: null,
@@ -234,7 +236,7 @@ test("scopePartToPo replaces the part's lifetime money with the one PO's own gro
   assert.equal(row.totalPrice, 300, "sanity: the row's lifetime total spans both POs");
   assert.equal(row.invoicedAmount, 100);
 
-  const onOld = scopePartToPo(row, "ACME", "100001");
+  const onOld = scopePartToPo(row, "ACME", "100001", NOW);
   assert.equal(onOld.totalPrice, 100);
   assert.equal(onOld.invoicedAmount, 100);
   assert.equal(onOld.leftToSpend, 0);
@@ -248,7 +250,7 @@ test("scopePartToPo replaces the part's lifetime money with the one PO's own gro
   assert.equal(onOld.invoicedDate, "2025-02-01");
   assert.equal(onOld.poBreakdown.length, 1);
 
-  const onNew = scopePartToPo(row, "ZETA", "105000");
+  const onNew = scopePartToPo(row, "ZETA", "105000", NOW);
   assert.equal(onNew.totalPrice, 200);
   assert.equal(onNew.invoicedAmount, 0);
   assert.equal(onNew.leftToSpend, 200);
@@ -264,8 +266,8 @@ test("scopePartToPo replaces the part's lifetime money with the one PO's own gro
 
 test("the two scoped views sum back to the row — no money invented, none lost", () => {
   const [row] = flattenBomParts(bomOf([PN_A]), [OLD_LINE, NEW_LINE]);
-  const a = scopePartToPo(row, "ACME", "100001");
-  const b = scopePartToPo(row, "ZETA", "105000");
+  const a = scopePartToPo(row, "ACME", "100001", NOW);
+  const b = scopePartToPo(row, "ZETA", "105000", NOW);
   assert.equal(a.totalPrice + b.totalPrice, row.totalPrice);
   assert.equal(a.invoicedAmount + b.invoicedAmount, row.invoicedAmount);
   assert.equal(a.purchasedQty + b.purchasedQty, row.purchasedQty);
@@ -274,9 +276,93 @@ test("the two scoped views sum back to the row — no money invented, none lost"
 test("scopePartToPo leaves a part untouched when it has no group for that PO, and for the no-PO bucket", () => {
   const [row] = flattenBomParts(bomOf([PN_A]), []);
   assert.equal(findPoGroup(row, "ACME", "100001"), undefined);
-  assert.equal(scopePartToPo(row, "ACME", "100001"), row, "nothing bought on it — the BOM estimate stands");
+  assert.equal(scopePartToPo(row, "ACME", "100001", NOW), row, "nothing bought on it — the BOM estimate stands");
   const [bought] = flattenBomParts(bomOf([PN_A]), [OLD_LINE, NEW_LINE]);
-  assert.equal(scopePartToPo(bought, "ACME", null), bought);
+  assert.equal(scopePartToPo(bought, "ACME", null, NOW), bought);
+});
+
+// ── The PO's own BOM row and receipts, not the job's (2026-12-03) ────────────
+//
+// Job 1101, PO 107664 (live Total ETO, read 2026-12-03): gripper 0305521 sits
+// under 1101-C-000 on spec 10 (and specs 11–14) and loose under the top of spec 40,
+// qty 3. PO 107664 buys spec 40's three and has received none; earlier POs on
+// specs 10–14 received 40. The panel showed spec 10's row, Qty 1, RECEIVED. The
+// job's Shipping row read 189 (its whole job) on a PO whose own line is 1.
+
+const GRIPPER_ID = 305521;
+// Job-wide BOM figures, as BOM_SQL returns them: receipts across every PO.
+const gripper = (qty: number) => part({ id: GRIPPER_ID, pn: "0305521", qty, poQty: 43, receivedQty: 40, status: "received", receivedDate: "2025-12-23", requiredDate: qty === 3 ? "2026-12-20" : "2025-06-01" });
+const sectionNode = (id: string, parts: BomPart[], children: BomNode[] = []): BomNode => ({ ...section(parts), key: id, id, children });
+const assembly = (pn: string, parts: BomPart[]): BomNode => ({ ...section(parts), key: pn, id: pn, depth: 1, pn, desc: "Loading EOAT", isAssembly: true });
+const BOM_1101: JobBom = {
+  ...bomOf([]),
+  roots: [sectionNode("S10", [], [assembly("1101-C-000", [gripper(1)])]), sectionNode("S40", [gripper(3)])],
+  vendors: [
+    {
+      name: "Lydey Automation",
+      pos: [
+        { poId: "101133", itemCount: 1, received: 1, pct: 100, lines: [{ lineId: "pod:1", partNumber: "0305521", desc: "", qty: 40, price: 900, orderedDate: "2025-05-01", expectedDate: "2025-06-20", receivedQty: 40, receivedDate: "2025-12-23", status: "received", specId: 10 }] },
+        { poId: "107664", itemCount: 1, received: 0, pct: 0, lines: [{ lineId: "pod:43427", partNumber: "0305521", desc: "", qty: 3, price: 900, orderedDate: "2026-11-20", expectedDate: "2026-12-09", receivedQty: 0, receivedDate: null, status: "ordered", specId: 40 }] },
+      ],
+    },
+  ],
+};
+const LINES_1101 = [
+  line({ lineId: "pod:1", itemId: GRIPPER_ID, partNumber: "0305521", poNumber: "101133", supplier: "Lydey Automation", purchaseDate: "2025-05-01", quantity: 40, totalPrice: 36000 }),
+  line({ lineId: "pod:43427", itemId: GRIPPER_ID, partNumber: "0305521", poNumber: "107664", supplier: "Lydey Automation", purchaseDate: "2026-11-20", quantity: 3, totalPrice: 2700 }),
+  line({ lineId: "pod:50", partNumber: "Shipping", poNumber: "107664", supplier: "Lydey Automation", purchaseDate: "2026-11-20", quantity: 1, unitPrice: 0, totalPrice: 0 }),
+  line({ lineId: "pod:51", partNumber: "Shipping", poNumber: "101133", supplier: "Lydey Automation", purchaseDate: "2025-05-01", quantity: 188, unitPrice: 0, totalPrice: 0 }),
+];
+
+test("a part on several BOM rows keeps its first row in the list, and carries every row for the PO panel", () => {
+  const rows = flattenBomParts(BOM_1101, LINES_1101);
+  const g = rows.find((r) => r.id === GRIPPER_ID)!;
+  assert.equal(rows.filter((r) => r.id === GRIPPER_ID).length, 1, "still one row per part");
+  assert.equal(g.qty, 1, "the Parts List row is unchanged: spec 10's, first walked");
+  assert.equal(g.parentPN, "1101-C-000");
+  assert.deepEqual(g.placements?.map((pl) => [pl.sectionId, pl.parentPN, pl.part.qty]), [["S10", "1101-C-000", 1], ["S40", "", 3]]);
+  const [single] = flattenBomParts(bomOf([PN_A]), [OLD_LINE]);
+  assert.equal(single.placements, undefined, "a part on one row carries none");
+});
+
+test("on PO 107664 the gripper shows spec 40's row and this PO's receipts: Qty 3, loose, not received", () => {
+  const g = flattenBomParts(BOM_1101, LINES_1101).find((r) => r.id === GRIPPER_ID)!;
+  const on = scopePartToPo(g, "Lydey Automation", "107664", NOW);
+  assert.equal(on.qty, 3);
+  assert.equal(on.sectionId, "S40");
+  assert.equal(on.parentPN, "", "loose under spec 40's top");
+  assert.equal(on.requiredDate, "2026-12-20", "spec 40's own required date");
+  assert.equal(on.receivedQty, 0, "this PO's line, not the job's 40");
+  assert.equal(on.receivedDate, null);
+  assert.equal(on.expectedDate, "2026-12-09");
+  assert.equal(on.status, "ordered");
+  assert.equal(on.st.key, "soon", "due Dec 9, six days out");
+
+  const old = scopePartToPo(g, "Lydey Automation", "101133", NOW);
+  assert.equal(old.qty, 1, "spec 10's row on the PO bought for spec 10");
+  assert.equal(old.parentPN, "1101-C-000");
+  assert.equal(old.receivedQty, 40);
+  assert.equal(old.st.key, "received");
+  assert.equal(g.receivedQty, 40, "the unscoped row keeps the job-wide receipts readiness reads");
+  assert.equal(g.st.key, "received");
+});
+
+test("with no spec on the PO line, the panel falls back to the part's first BOM row", () => {
+  const noSpec: JobBom = { ...BOM_1101, vendors: BOM_1101.vendors.map((v) => ({ ...v, pos: v.pos.map((po) => ({ ...po, lines: po.lines.map((l) => ({ ...l, specId: null })) })) })) };
+  const g = flattenBomParts(noSpec, LINES_1101).find((r) => r.id === GRIPPER_ID)!;
+  const on = scopePartToPo(g, "Lydey Automation", "107664", NOW);
+  assert.equal(on.qty, 1);
+  assert.equal(on.parentPN, "1101-C-000");
+  assert.equal(on.receivedQty, 0, "receipts are still this PO's");
+});
+
+test("the Shipping row shows this PO's own quantity, not the job's", () => {
+  const ship = flattenBomParts(BOM_1101, LINES_1101).find((r) => r.nonBom && r.pn === "Shipping")!;
+  assert.equal(ship.qty, 189, "sanity: the Parts List row is every Shipping line on the job");
+  const on = scopePartToPo(ship, "Lydey Automation", "107664", NOW);
+  assert.equal(on.qty, 1);
+  assert.equal(on.poQty, 1);
+  assert.equal(on.unitPrice, 0);
 });
 
 // ── Finding 13: the supplier card's authoritative rollup matches SDC under any spelling ──
@@ -368,7 +454,7 @@ test("the PO drawer scopes every row to its own PO and totals the scoped rows", 
   const src = strip(read("components/procurement/PoDetailPanel.tsx"));
   const start = src.indexOf("export function PoPanel(");
   const body = src.slice(start, src.indexOf("function PanelBar(", start));
-  assert.match(body, /const scopedParts = useMemo\(\(\) => po\.parts\.map\(\(p\) => scopePartToPo\(p, supplier, po\.poNumber\)\)/);
+  assert.match(body, /const scopedParts = useMemo\(\(\) => po\.parts\.map\(\(p\) => scopePartToPo\(p, supplier, po\.poNumber, nowMs\)\)/);
   assert.match(body, /sortRows\(scopedParts, lineSort\.sort, sortColumns\)/, "the table draws the scoped rows");
   assert.match(body, /for \(const p of scopedParts\) \{/, "the header sums the scoped rows");
   assert.match(body, /value \+= p\.totalPrice \|\| 0;/, "PO Value is this PO's purchased value, not BOM unitPrice x qty");

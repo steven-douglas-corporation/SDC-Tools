@@ -59,6 +59,8 @@ export function fakeBomRecordsets(jobId: number): JobBomRecordsets {
       Supplier: l.supplier,
       // The parts feed's own line id (`pod:<PurchaseDetailID>`), so the two fakes join like the real ones.
       PurchaseDetailID: Number(l.lineId.slice(4)),
+      // Set below to the section its BOM row lands in; null for a line with no BOM row.
+      SpecID: null,
       ItemID: itemId(l.partNumber!),
       PartNumber: l.partNumber,
       PartDesc: l.description,
@@ -111,6 +113,7 @@ export function fakeBomRecordsets(jobId: number): JobBomRecordsets {
   bomParts.forEach((pn, i) => {
     const sub = subs[i % subs.length];
     const its = poRows.filter((p) => p.PartNumber === pn);
+    for (const p of its) p.SpecID = sub.spec;
     const first = lines.find((l) => l.partNumber === pn)!;
     const received = its.reduce((s, p) => s + (p.ReceivedQty ?? 0), 0);
     const lastReceived = its.map((p) => p.LastReceivedDate).filter((d): d is Date => !!d).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;

@@ -279,6 +279,23 @@ export type PartPoGroup = {
   /** From the BOM's own PO lines, joined by lineId — null when unmatched. */
   expectedDate: string | null;
   deliveredDate: string | null;
+  /**
+   * Received on THIS PO's lines (tblReceiverLog by PurchaseDetailID), same weighting as
+   * `qty`. Null when no line matched the BOM's PO lines, so "0" always means a real zero.
+   * The BOM part's own `receivedQty` is job-wide (every PO for the item), which is right
+   * for readiness and wrong under one PO's heading.
+   */
+  receivedQty: number | null;
+  /** The section (POD.SpecID) of the first matched line; null when unknown. */
+  specId: number | null;
+};
+
+/** What the BOM's own PO lines say about one purchase line, keyed by lineId. */
+export type PoLineFacts = {
+  expectedDate: string | null;
+  receivedDate: string | null;
+  receivedQty?: number;
+  specId?: number | null;
 };
 
 export type FlatPart = BomPart & {
@@ -374,7 +391,30 @@ export type FlatPart = BomPart & {
   // anti-pattern sync-totaleto.ts's own comments repeatedly call out).
   pctInvoiced: number | null; // round(invoiced / total * 100)
   leftToSpend: number | null; // totalPrice - invoicedAmount
+  /**
+   * Every BOM row this part sits on, in walk order, when there is more than one
+   * (2026-12-03). The row itself is the FIRST of them (one row per part, `seen` in
+   * flattenBomParts); the PO panel uses these to show the row of the section the PO
+   * line was bought for (`scopePartToPo`). Display only: readiness never reads it.
+   */
+  placements?: BomPlacement[];
 };
+
+/** One BOM row of a part: where it sits and that row's own requirement. */
+export type BomPlacement = {
+  sectionId: string;
+  sectionLabel: string;
+  parentPN: string;
+  parentDesc: string;
+  part: BomPart;
+};
+
+/** Total ETO's SpecID behind a section id ("S40" → 40); null for the non-BOM section. */
+export function specIdOfSection(sectionId: string): number | null {
+  if (sectionId === NON_BOM_SECTION_ID) return null;
+  const n = Number(sectionId.replace(/\D/g, ""));
+  return sectionId && Number.isFinite(n) ? n : null;
+}
 
 // The Parts List "Parent Assembly" cell's own text, shared with its sort
 // accessor (partsListSortColumns in PoDetailPanel.tsx) so the two can never
@@ -408,7 +448,7 @@ export function groupLinesByPo(
   exact: PartsCostLine[],
   alt: PartsCostLine[],
   divide: number,
-  dateIndex: Map<string, { expectedDate: string | null; receivedDate: string | null }>,
+  dateIndex: Map<string, PoLineFacts>,
 ): PartPoGroup[] {
   // Keyed by supplier + PO number, NOT by part number: a part bought twice on one
   // PO is one row in this panel, summing both lines, and `lineCount` says so. A
@@ -449,8 +489,16 @@ export function groupLinesByPo(
       }, null);
     // Dates come from the BOM's PO lines, matched on the stable line id. A group
     // is "delivered" on the newest receipt any of its lines has.
-    const dated = b.lines.map((l) => dateIndex.get(l.lineId)).filter(Boolean) as { expectedDate: string | null; receivedDate: string | null }[];
-    const newestOf = (pick: (d: { expectedDate: string | null; receivedDate: string | null }) => string | null) =>
+    const dated = b.lines.map((l) => dateIndex.get(l.lineId)).filter(Boolean) as PoLineFacts[];
+    // Receipts on these lines, weighted like `qty` so the two compare.
+    let receivedQty: number | null = null;
+    let specId: number | null = null;
+    for (let i = 0; i < b.lines.length; i++) {
+      const f = dateIndex.get(b.lines[i].lineId);
+      if (f?.receivedQty != null) receivedQty = (receivedQty ?? 0) + f.receivedQty * b.weight[i];
+      if (specId == null && f?.specId != null) specId = f.specId;
+    }
+    const newestOf = (pick: (d: PoLineFacts) => string | null) =>
       dated.reduce<string | null>((best, d) => {
         const v = pick(d);
         return v && (!best || v > best) ? v : best;
@@ -479,6 +527,8 @@ export function groupLinesByPo(
       invoicedDate: newest((l) => l.invoicedDate),
       expectedDate: newestOf((d) => d.expectedDate),
       deliveredDate: newestOf((d) => d.receivedDate),
+      receivedQty,
+      specId,
     });
   }
   // Newest purchase first; a group with no date sorts last rather than first,
@@ -490,11 +540,11 @@ export function groupLinesByPo(
 export function flattenBomParts(bom: JobBom, partsLines: PartsCostLine[], activeAttribution: WindowAttribution | null = null): FlatPart[] {
   // Expected / received date per purchase line, keyed by the stable id both
   // queries build from POD.PurchaseDetailID. Built once for the whole job.
-  const poLineDates = new Map<string, { expectedDate: string | null; receivedDate: string | null }>();
+  const poLineDates = new Map<string, PoLineFacts>();
   for (const v of bom.vendors ?? []) {
     for (const po of v.pos) {
       for (const l of po.lines) {
-        if (l.lineId) poLineDates.set(l.lineId, { expectedDate: l.expectedDate, receivedDate: l.receivedDate });
+        if (l.lineId) poLineDates.set(l.lineId, { expectedDate: l.expectedDate, receivedDate: l.receivedDate, receivedQty: l.receivedQty, specId: l.specId ?? null });
       }
     }
   }
@@ -573,6 +623,8 @@ export function flattenBomParts(bom: JobBom, partsLines: PartsCostLine[], active
 
   const out: FlatPart[] = [];
   const seen = new Set<number>();
+  // Every BOM row of each part, including the ones `seen` drops (see FlatPart.placements).
+  const placementsById = new Map<number, BomPlacement[]>();
   const now = Date.now();
 
   const sumLines = (lines: PartsCostLine[], f: (l: PartsCostLine) => number) => {
@@ -630,6 +682,10 @@ export function flattenBomParts(bom: JobBom, partsLines: PartsCostLine[], active
   }
 
   const enrich = (p: BomPart, parentPN: string, parentDesc: string, sectionId: string, sectionLabel: string) => {
+    const placement: BomPlacement = { sectionId, sectionLabel, parentPN, parentDesc, part: p };
+    const placed = placementsById.get(p.id);
+    if (placed) placed.push(placement);
+    else placementsById.set(p.id, [placement]);
     if (seen.has(p.id)) return;
     seen.add(p.id);
     // ── Exact lines AND differently-spelled ones, together ──────────────────
@@ -886,6 +942,10 @@ export function flattenBomParts(bom: JobBom, partsLines: PartsCostLine[], active
     for (const p of section.parts) enrich(p, "", "", sectionId, sectionLabel);
     for (const c of section.children) walk(c, sectionId, sectionLabel);
   }
+  for (const flat of out) {
+    const placed = placementsById.get(flat.id);
+    if (placed && placed.length > 1) flat.placements = placed;
+  }
 
   // ── Every remaining purchase line becomes a real row (2026-09-02) ─────────
   //
@@ -1130,13 +1190,26 @@ export function partsOnPo(parts: readonly FlatPart[], supplier: string | null, p
  * Unchanged when the part has no group for the PO (nothing bought on it — its
  * figures are already the BOM estimate) and for the no-PO bucket, whose groups
  * are per-line extra costs with no single PO to scope to.
+ *
+ * And the PO's own line, not the job's (2026-12-03, display only). Job 1101's
+ * gripper 0305521 sits on specs 10–14 and on spec 40; PO 107664 buys spec 40's
+ * three and has received none. The panel showed spec 10's row (Qty 1, parent
+ * 1101-C-000) because a part keeps its first BOM row, and RECEIVED because the
+ * part's receipts add up every PO on the job (the earlier POs brought 40). So:
+ *   • the BOM row is the one in the section the PO line was bought for
+ *     (`placements`, matched on POD.SpecID), else the part's first row;
+ *   • received, delivered, expected and the status are this PO's lines';
+ *   • a non-BOM row (Shipping: 189 across 194 lines on the job) shows this PO's
+ *     quantity and price, not the job's.
+ * Readiness never reads a scoped part: it stays job-wide, as Build Readiness has it.
  */
-export function scopePartToPo(p: FlatPart, supplier: string | null, poNumber: string | null): FlatPart {
+export function scopePartToPo(p: FlatPart, supplier: string | null, poNumber: string | null, now: number): FlatPart {
   if (poNumber == null) return p;
   const g = findPoGroup(p, supplier, poNumber);
   if (!g) return p;
   return {
     ...p,
+    ...(p.nonBom ? { qty: g.qty, poQty: g.qty, unitPrice: g.unitPrice ?? p.unitPrice } : onThisPoLine(p, g, now)),
     poNumber: g.poNumber,
     supplier: g.supplier,
     purchasedDate: g.purchaseDate,
@@ -1150,6 +1223,38 @@ export function scopePartToPo(p: FlatPart, supplier: string | null, poNumber: st
     purchasedQty: g.qty,
     effectiveUnitPrice: g.unitPrice,
   };
+}
+
+/** A BOM part's row and receipt fields as they stand on one PO's lines (see scopePartToPo). */
+function onThisPoLine(p: FlatPart, g: PartPoGroup, now: number): Partial<FlatPart> {
+  const here = g.specId == null ? undefined : p.placements?.find((pl) => specIdOfSection(pl.sectionId) === g.specId);
+  const row: Partial<FlatPart> = here
+    ? {
+        qty: here.part.qty,
+        release: here.part.release,
+        isAssembly: here.part.isAssembly,
+        requiredDate: here.part.requiredDate,
+        hold: here.part.hold,
+        packetId: here.part.packetId,
+        packetLabel: here.part.packetLabel,
+        parentPN: here.parentPN,
+        parentDesc: here.parentDesc,
+        sectionId: here.sectionId,
+        sectionLabel: here.sectionLabel,
+      }
+    : {};
+  // No PO line matched (the BOM's PO query failed or missed it): keep the job-wide receipts.
+  const line: Partial<FlatPart> =
+    g.receivedQty == null
+      ? {}
+      : {
+          receivedQty: g.receivedQty,
+          receivedDate: g.receivedQty > 0 ? g.deliveredDate : null,
+          expectedDate: g.expectedDate ?? p.expectedDate,
+          status: g.qty > 0 && g.receivedQty >= g.qty ? "received" : g.qty > 0 ? "ordered" : p.status,
+        };
+  const next = { ...p, ...row, ...line };
+  return { ...row, ...line, st: partStatus(next, now) };
 }
 
 // Matches a real PO ("PO 1234") against a bare int and a zero-padded string

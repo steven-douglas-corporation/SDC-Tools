@@ -71,6 +71,12 @@ export type PoLineDetail = {
   receivedQty: number;
   receivedDate: string | null;
   status: "received" | "ordered"; // received when receivedQty >= qty
+  /**
+   * The section (POD.SpecID) this line was bought for. A part can sit in several
+   * sections; the PO panel shows the BOM row of this one (2026-12-03: job 1101's
+   * gripper is on specs 10–14 and 40, and PO 107664 buys spec 40's three).
+   */
+  specId: number | null;
 };
 
 export type PoLineGroup = {
@@ -270,6 +276,7 @@ const PO_SQL = `
     poh.PurchaseDateRequired,
     c.CName AS Supplier,
     pod.PurchaseDetailID,
+    pod.SpecID,
     pod.ItemID,
     eim.ItemCompanyID AS PartNumber,
     eim.ItemDescription AS PartDesc,
@@ -323,6 +330,7 @@ type PoRow = {
   PurchaseDateRequired: Date | null;
   Supplier: string | null;
   PurchaseDetailID: number | null;
+  SpecID: number | null;
   ItemID: number;
   PartNumber: string | null;
   PartDesc: string | null;
@@ -396,6 +404,7 @@ function buildVendors(rows: PoRow[]): Vendor[] {
         receivedQty,
         receivedDate: iso(r.LastReceivedDate),
         status: receivedQty >= qty ? "received" : "ordered",
+        specId: r.SpecID != null ? Number(r.SpecID) : null,
       };
       let pos = byVendor.get(name);
       if (!pos) byVendor.set(name, (pos = new Map()));
