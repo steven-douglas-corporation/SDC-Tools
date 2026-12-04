@@ -137,6 +137,9 @@ export interface PullRequestSize {
 export function sizeLabel(size: PullRequestSize): string {
   const count = (n: number) => Math.max(0, Math.round(n) || 0);
   const files = count(size.files);
+  // Nothing but binary files (an icon, a spreadsheet): GitHub counts no lines, and "+0 −0" reads as "nothing changed".
+  if (files > 0 && count(size.added) === 0 && count(size.deleted) === 0)
+    return `${files.toLocaleString("en-US")} file${files === 1 ? "" : "s"}`;
   return `+${count(size.added).toLocaleString("en-US")} −${count(size.deleted).toLocaleString("en-US")} · ${files.toLocaleString("en-US")} file${files === 1 ? "" : "s"}`;
 }
 

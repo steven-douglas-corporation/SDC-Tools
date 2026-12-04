@@ -128,6 +128,7 @@ test("a deploy worked out from git history is not called Deployed", () => {
 test("a pull request's size reads as lines added, lines removed and files", () => {
   assert.equal(sizeLabel({ added: 412, deleted: 38, files: 12 }), "+412 −38 · 12 files");
   assert.equal(sizeLabel({ added: 1, deleted: 0, files: 1 }), "+1 −0 · 1 file", "one file is not 'files'");
+  assert.equal(sizeLabel({ added: 0, deleted: 0, files: 2 }), "2 files", "binary files only: no '+0 −0'");
   assert.equal(sizeLabel({ added: 12345, deleted: 1000, files: 80 }), "+12,345 −1,000 · 80 files");
   assert.equal(sizeLabel({ added: -5, deleted: Number.NaN, files: 0 }), "+0 −0 · 0 files", "never a negative or NaN");
 });

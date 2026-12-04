@@ -7,6 +7,11 @@ import type { Topic } from "../service/topics";
 
 // The company's list of topics, on the Topics tab: add one, reword one, retire one. A topic is
 // never deleted, because projects and past pull requests keep the one they were given.
+//
+// A new name is saved only when asked: Save and Cancel appear once the text differs from the
+// saved name (Enter saves, Escape cancels), and "Saved" shows afterwards. It used to save on
+// leaving the field, with nothing to say it had; a rename shows on every project and pull
+// request under the topic, so it should be meant.
 
 const SMALL_INPUT =
   "rounded-md border border-sdc-border bg-white px-2 py-1.5 text-sm text-sdc-navy focus:border-sdc-blue focus:outline-none";
@@ -25,15 +30,28 @@ function useRun() {
   return { error, pending, run };
 }
 
-function TopicRow({ topic, canEdit }: { topic: Topic; canEdit: boolean }) {
+function TopicRow({
+  topic,
+  canEdit,
+  saved,
+  onSaved,
+}: {
+  topic: Topic;
+  canEdit: boolean;
+  /** True when this topic's name is the one just saved. */
+  saved: boolean;
+  onSaved: () => void;
+}) {
   const [name, setName] = useState(topic.name);
   const { error, pending, run } = useRun();
   const uses = `${topic.projects} project${topic.projects === 1 ? "" : "s"}`;
+  const changed = name.trim() !== topic.name;
 
   function save() {
-    if (name.trim() === topic.name) return setName(topic.name);
-    run(() => renameTopicAction(topic.id, name));
+    if (!changed || !name.trim()) return;
+    run(() => renameTopicAction(topic.id, name), onSaved);
   }
+  const cancel = () => setName(topic.name);
 
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
@@ -44,13 +62,35 @@ function TopicRow({ topic, canEdit }: { topic: Topic; canEdit: boolean }) {
           maxLength={80}
           disabled={pending}
           onChange={(e) => setName(e.target.value)}
-          onBlur={save}
-          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") save();
+            if (e.key === "Escape") cancel();
+          }}
           className={`${SMALL_INPUT} min-w-[14rem] flex-1 ${topic.active ? "" : "text-sdc-gray-600"}`}
         />
       ) : (
         <span className={`min-w-[14rem] flex-1 text-sm ${topic.active ? "text-sdc-navy" : "text-sdc-gray-600"}`}>
           {topic.name}
+        </span>
+      )}
+      {canEdit && changed && (
+        <>
+          <button
+            type="button"
+            disabled={pending || !name.trim()}
+            className={`${BUTTON_COMPACT} border-sdc-blue bg-sdc-blue-light font-semibold text-sdc-navy`}
+            onClick={save}
+          >
+            {pending ? "Saving…" : "Save"}
+          </button>
+          <button type="button" disabled={pending} className={BUTTON_COMPACT} onClick={cancel}>
+            Cancel
+          </button>
+        </>
+      )}
+      {saved && !changed && (
+        <span role="status" className="text-xs font-semibold text-sdc-green-text">
+          Saved
         </span>
       )}
       <span className="w-24 text-xs text-sdc-gray-600 tabular-nums">{uses}</span>
@@ -77,6 +117,8 @@ function TopicRow({ topic, canEdit }: { topic: Topic; canEdit: boolean }) {
 export function Topics({ topics, canEdit }: { topics: Topic[]; canEdit: boolean }) {
   const [name, setName] = useState("");
   const { error, pending, run } = useRun();
+  /** The topic whose new name was saved last, so its row can say so after it is redrawn. */
+  const [savedId, setSavedId] = useState<number | null>(null);
 
   return (
     <section className={`${CARD_BASE} max-w-3xl p-4`}>
@@ -87,7 +129,13 @@ export function Topics({ topics, canEdit }: { topics: Topic[]; canEdit: boolean 
         <ul className="mt-2 divide-y divide-sdc-border-soft">
           {topics.map((t) => (
             // Remounted when its saved name changes, so the field shows what was saved.
-            <TopicRow key={`${t.id}:${t.name}`} topic={t} canEdit={canEdit} />
+            <TopicRow
+              key={`${t.id}:${t.name}`}
+              topic={t}
+              canEdit={canEdit}
+              saved={savedId === t.id}
+              onSaved={() => setSavedId(t.id)}
+            />
           ))}
         </ul>
       )}
