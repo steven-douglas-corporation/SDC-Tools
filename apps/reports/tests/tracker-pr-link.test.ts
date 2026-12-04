@@ -1,0 +1,161 @@
+// Which card a pull request belongs to, and what happens to a card when its pull request is
+// merged (src/modules/tracker/pr-link.ts). The model is replaced by a canned answer throughout.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  SMALL_CHANGE_LINES,
+  linkPromptFor,
+  matchCard,
+  mergedPlan,
+  readMatch,
+  trackerLine,
+  type AskLink,
+  type CardChoice,
+  type ProjectChoice,
+  type PullRequestToLink,
+} from "../src/modules/tracker/pr-link";
+import { cardKeysIn, type PrCheckResult } from "../src/modules/tracker/pr-check";
+
+const CARDS: CardChoice[] = [
+  { key: "SCHED-4", title: "Show the carrier beside a tracking number", description: null, projectKey: "SCHED" },
+  { key: "DW-9", title: "Load temp punches", description: "From the Paylocity report", projectKey: "DW" },
+];
+const PROJECTS: ProjectChoice[] = [
+  { key: "SCHED", name: "Scheduler", topicName: "Scheduler" },
+  { key: "DW", name: "Data warehouse", topicName: null },
+];
+const pr = (over: Partial<PullRequestToLink> = {}): PullRequestToLink => ({
+  number: 400,
+  title: "Fix the carrier name",
+  body: "It showed twice.",
+  author: "someone",
+  lines: 40,
+  files: ["SDC_Scheduler/public/app.js"],
+  ...over,
+});
+const answer = (a: Record<string, string>) =>
+  JSON.stringify({
+    decision: "none",
+    card_key: "",
+    project_key: "",
+    title: "",
+    description: "",
+    why: "Because.",
+    ...a,
+  });
+const says =
+  (text: string | null): AskLink =>
+  async () =>
+    text;
+
+test("an existing card is taken only when it is one of the open cards shown", async () => {
+  assert.deepEqual(
+    await matchCard(pr(), CARDS, PROJECTS, says(answer({ decision: "existing", card_key: "sched-4" }))),
+    {
+      kind: "existing",
+      cardKey: "SCHED-4",
+      why: "Because.",
+    },
+  );
+  const made = await matchCard(pr(), CARDS, PROJECTS, says(answer({ decision: "existing", card_key: "SCHED-99" })));
+  assert.equal(made.kind, "ask", "a card it invented is not linked");
+});
+
+test("a new card is proposed for a small change, in a project that exists", async () => {
+  const fresh = answer({
+    decision: "new",
+    project_key: "sched",
+    title: "  Show a carrier's name   once ",
+    description: "D.",
+  });
+  assert.deepEqual(await matchCard(pr(), CARDS, PROJECTS, says(fresh)), {
+    kind: "new",
+    projectKey: "SCHED",
+    title: "Show a carrier's name once",
+    description: "D.",
+    why: "Because.",
+  });
+  const elsewhere = answer({ decision: "new", project_key: "NOPE", title: "T" });
+  assert.equal((await matchCard(pr(), CARDS, PROJECTS, says(elsewhere))).kind, "ask");
+  const untitled = answer({ decision: "new", project_key: "SCHED", title: "  " });
+  assert.equal((await matchCard(pr(), CARDS, PROJECTS, says(untitled))).kind, "ask");
+});
+
+test("a large change with no card is never filed automatically: a person is asked", async () => {
+  const fresh = answer({ decision: "new", project_key: "SCHED", title: "A rewrite" });
+  const atLimit = await matchCard(pr({ lines: SMALL_CHANGE_LINES }), CARDS, PROJECTS, says(fresh));
+  assert.equal(atLimit.kind, "new");
+  const over = await matchCard(pr({ lines: SMALL_CHANGE_LINES + 1 }), CARDS, PROJECTS, says(fresh));
+  assert.equal(over.kind, "ask");
+  assert.match(over.why, /too large to file automatically/);
+  // Size does not stop a link to a card that already asks for the work.
+  const big = await matchCard(
+    pr({ lines: 9000 }),
+    CARDS,
+    PROJECTS,
+    says(answer({ decision: "existing", card_key: "DW-9" })),
+  );
+  assert.equal(big.kind, "existing");
+});
+
+test("no answer, a broken answer or an error links and creates nothing", async () => {
+  assert.equal((await matchCard(pr(), CARDS, PROJECTS, says(null))).kind, "ask");
+  assert.equal((await matchCard(pr(), CARDS, PROJECTS, says("not json"))).kind, "ask");
+  assert.equal((await matchCard(pr(), CARDS, PROJECTS, says(answer({ decision: "maybe" })))).kind, "ask");
+  assert.equal((await matchCard(pr(), CARDS, PROJECTS, says(answer({ decision: "none" })))).kind, "ask");
+  const thrown = await matchCard(pr(), CARDS, PROJECTS, async () => {
+    throw new Error("timed out\nsecond line");
+  });
+  assert.deepEqual(thrown, { kind: "ask", why: "Not matched: the model could not be asked (timed out)." });
+  assert.equal(
+    (await matchCard(pr(), CARDS, [], says(answer({ decision: "new" })))).kind,
+    "ask",
+    "no project to file in",
+  );
+  assert.equal(readMatch("[]", pr(), CARDS, PROJECTS), null);
+});
+
+test("the pull request is shown to the model as material, with its long parts cut", () => {
+  const prompt = linkPromptFor(
+    pr({ body: "x".repeat(20_000), files: Array.from({ length: 100 }, (_, i) => `f${i}`) }),
+    CARDS,
+    PROJECTS,
+  );
+  assert.ok(prompt.includes("SCHED: Scheduler (topic: Scheduler)"));
+  assert.ok(prompt.includes("DW-9: Load temp punches | From the Paylocity report"));
+  assert.ok(prompt.includes("and 20 more"));
+  assert.ok(prompt.length < 12_000);
+  assert.ok(prompt.indexOf("<pull_request>") < prompt.indexOf("Description:"));
+});
+
+const result = (verdict: PrCheckResult["verdict"], met: ("yes" | "no" | "unclear")[] = []): PrCheckResult => ({
+  cardKey: "SCHED-4",
+  verdict,
+  summary: "Summary.",
+  requirements: met.map((m, i) => ({ requirement: `Requirement ${i + 1}`, met: m, evidence: `Evidence ${i + 1}` })),
+});
+
+test("a card is closed only when every requirement is met", () => {
+  const done = mergedPlan(400, result("satisfied", ["yes", "yes"]), "in_progress");
+  assert.equal(done.close, true);
+  assert.match(done.comment!, /Pull request 400 was merged.*the card was closed/);
+
+  const part = mergedPlan(400, result("partly", ["yes", "no", "unclear"]), "todo");
+  assert.equal(part.close, false);
+  assert.match(part.comment!, /left open/);
+  assert.match(part.comment!, /- Requirement 2 \(not done\): Evidence 2\n- Requirement 3 \(unclear\): Evidence 3$/);
+  assert.ok(!part.comment!.includes("Requirement 1"), "what is done is not listed as still to do");
+
+  assert.equal(mergedPlan(400, result("not_addressed", ["no"]), "todo").close, false);
+  const unsure = mergedPlan(400, result("cant_tell"), "todo");
+  assert.deepEqual([unsure.close, /could not be judged/.test(unsure.comment!)], [false, true]);
+});
+
+test("a card that is already closed is left alone", () => {
+  assert.deepEqual(mergedPlan(400, result("satisfied", ["yes"]), "done"), { close: false, comment: null });
+  assert.deepEqual(mergedPlan(400, result("partly", ["no"]), "cancelled"), { close: false, comment: null });
+});
+
+test("the line written on a pull request is one the tracker check reads", () => {
+  assert.deepEqual(cardKeysIn(`Some text\n\n${trackerLine("SCHED-4")}\n`), ["SCHED-4"]);
+});

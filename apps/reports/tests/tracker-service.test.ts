@@ -36,6 +36,15 @@ import {
 } from "../src/modules/tracker/service/topics";
 import { getBoard as boardOf } from "../src/modules/tracker/service/queries";
 import {
+  doneStatusOf,
+  linkPullRequest,
+  linksOfPullRequest,
+  listLinkableCards,
+  listProjectsForNewCards,
+  personIdByEmail,
+  type PullRequestRef,
+} from "../src/modules/tracker/service/pull-request-links";
+import {
   departmentScope,
   listDepartments,
   syncDepartments,
@@ -2562,4 +2571,75 @@ test("topics: pull requests are given a topic by number, changed, and cleared", 
     { pullRequest: 13, topicId: null },
   ]);
   assert.deepEqual([...(await pullRequestTopics(db))], [[12, "Data warehouse"]]);
+});
+
+test("pull request links: a card is linked once, brought up to date, and gives the pull request its topic", async () => {
+  const REPO = "steven-douglas-corporation/SDC-Tools";
+  const topics = await listTopics(db);
+  const scheduler = topics.find((t) => t.name === "Scheduler")!.id;
+  const p = await createProject(db, ana, { key: "LINK", name: "Links", topicId: scheduler });
+  const bare = await createProject(db, ana, { key: "LINK2", name: "Links with no topic" });
+  const card = await createTask(db, ana, { projectId: p.id, title: "Do the thing" });
+  const other = await createTask(db, ana, { projectId: bare.id, title: "Another thing" });
+  const epic = await createTask(db, ana, { projectId: p.id, title: "A big thing", kind: "epic" });
+  const ref = (over: Partial<PullRequestRef> = {}): PullRequestRef => ({
+    repo: REPO,
+    number: 900,
+    url: "https://github.com/steven-douglas-corporation/SDC-Tools/pull/900",
+    title: "Do it",
+    author: "someone",
+    state: "open",
+    mergedAt: null,
+    ...over,
+  });
+
+  const open = await listLinkableCards(db);
+  assert.ok(open.some((c) => c.key === card.key && c.projectKey === "LINK"));
+  assert.ok(!open.some((c) => c.key === epic.key), "an epic is not something a pull request is linked to");
+  assert.deepEqual(
+    (await listProjectsForNewCards(db)).filter((x) => x.key.startsWith("LINK")).map((x) => [x.key, x.topicName]),
+    [
+      ["LINK", "Scheduler"],
+      ["LINK2", null],
+    ],
+  );
+
+  await refuses(() => linkPullRequest(db, ben, card.id, ref()), "forbidden");
+  await refuses(() => linkPullRequest(db, ana, epic.id, ref()), "invalid", /not to an Epic or a Feature/);
+  await refuses(() => linkPullRequest(db, ana, card.id, ref({ repo: "nonsense" })), "invalid");
+  await refuses(() => linkPullRequest(db, ana, card.id, ref({ number: 0 })), "invalid");
+
+  await linkPullRequest(db, ana, card.id, ref(), { source: "auto" });
+  await linkPullRequest(db, ana, other.id, ref());
+  let links = await linksOfPullRequest(db, REPO, 900);
+  assert.deepEqual(
+    links.map((l) => [l.cardKey, l.state, l.source, l.lastSyncedAt]),
+    [
+      [card.key, "open", "auto", null],
+      [other.key, "open", "manual", null],
+    ],
+  );
+
+  // Merged and dealt with: the same link, now up to date. How it was first made is kept.
+  await linkPullRequest(db, ana, card.id, ref({ state: "merged", mergedAt: "2026-12-04T15:00:00Z" }), { synced: true });
+  links = await linksOfPullRequest(db, REPO, 900);
+  assert.equal(links.length, 2, "still one link per card");
+  assert.deepEqual([links[0]!.state, links[0]!.source, links[0]!.lastSyncedAt !== null], ["merged", "auto", true]);
+  // A later look at it does not undo "dealt with".
+  await linkPullRequest(db, ana, card.id, ref({ state: "merged", mergedAt: "2026-12-04T15:00:00Z" }));
+  assert.ok((await linksOfPullRequest(db, REPO, 900))[0]!.lastSyncedAt !== null);
+
+  // The pull request's topic is its card's project's; a topic given by hand wins over that.
+  assert.equal((await pullRequestTopics(db)).get(900), "Scheduler");
+  assert.equal((await pullRequestTopics(db, "someone/else")).get(900), undefined);
+  const warehouse = topics.find((t) => t.name === "Data warehouse")!.id;
+  await setPullRequestTopics(db, boss, [{ pullRequest: 900, topicId: warehouse }]);
+  assert.equal((await pullRequestTopics(db)).get(900), "Data warehouse");
+  await setPullRequestTopics(db, boss, [{ pullRequest: 900, topicId: null }]);
+  assert.equal((await pullRequestTopics(db)).get(900), "Scheduler");
+
+  const done = await doneStatusOf(db, card.id);
+  assert.equal(done, await statusId(p.id, "Done"));
+  assert.equal(await personIdByEmail(db, "ANA@example.test"), ana.personId);
+  assert.equal(await personIdByEmail(db, "nobody@example.test"), null);
 });

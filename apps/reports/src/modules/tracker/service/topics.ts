@@ -103,19 +103,37 @@ export async function mayEditTopics(db: Database, actor: Actor): Promise<boolean
   return db.transaction((tx) => hasGlobalRole(tx, actor, "portfolio_owner"));
 }
 
+/** The repository whose pull requests are counted on Version History. */
+export const APP_REPOSITORY = "steven-douglas-corporation/SDC-Tools";
+
 /**
- * The topic of every pull request that was given one directly (tracker.pull_request_topic), by
- * its number. A retired topic is still named: the work was on that subject whatever became of it.
+ * The topic of every pull request that has one, by its number. Two ways to have one:
+ *
+ *   given directly (tracker.pull_request_topic): a person chose it, so it wins;
+ *   through its card (tracker.github_pr_link): the topic of the project the card is in. A pull
+ *   request linked to cards on more than one topic takes that of the card linked first.
+ *
+ * A retired topic is still named: the work was on that subject whatever became of it.
  */
-export async function pullRequestTopics(db: Database): Promise<Map<number, string>> {
+export async function pullRequestTopics(db: Database, repo: string = APP_REPOSITORY): Promise<Map<number, string>> {
   return db.transaction(async (tx) => {
-    const { rows } = await tx.query<{ number: number; name: string }>(
+    const linked = await tx.query<{ number: number; name: string }>(
+      `SELECT DISTINCT ON (l.pr_number) l.pr_number AS number, t.name
+         FROM tracker.github_pr_link l
+         JOIN tracker.task c ON c.id = l.task_id
+         JOIN tracker.project p ON p.id = c.project_id
+         JOIN tracker.topic t ON t.id = p.topic_id
+        WHERE l.repo_full_name = $1
+        ORDER BY l.pr_number, l.id`,
+      [repo],
+    );
+    const direct = await tx.query<{ number: number; name: string }>(
       `SELECT pt.pull_request_number AS number, t.name
          FROM tracker.pull_request_topic pt
          JOIN tracker.topic t ON t.id = pt.topic_id`,
       [],
     );
-    return new Map(rows.map((r) => [Number(r.number), r.name]));
+    return new Map([...linked.rows, ...direct.rows].map((r) => [Number(r.number), r.name]));
   });
 }
 
