@@ -1126,9 +1126,9 @@ table[data-grid] textarea:disabled {
 /* ── Open POs timeline marks sliding when the weeks change (2026-11-13) ───── */
 /* The third enumerated exception to §36.15: the dots, diamonds and lines on the
  * timeline are absolutely positioned, so `left` / `width` moves them without
- * reflowing anything beside them, and the move IS the state change (zoom, pan, a
- * drag a week at a time). Without it a pan jumps, and the eye loses which dot is
- * which. Off for reduced motion. */
+ * reflowing anything beside them, and the move IS the state change (zoom, ◂ ▸,
+ * Today, Fit). Without it a pan jumps, and the eye loses which dot is which. Off
+ * for reduced motion, and while the timeline is dragged (below). */
 .motion-timeline-move {
   transition-property: left, width, opacity, background-color;
   transition-duration: var(--motion-panel);
@@ -1138,6 +1138,11 @@ table[data-grid] textarea:disabled {
   .motion-timeline-move {
     transition-duration: 0ms;
   }
+}
+/* While the timeline is dragged or gliding (PoTimeline, 2026-12-04), positions follow the pointer
+ * frame by frame: no easing on top of that, or the marks lag behind. Hover fades stay. */
+[data-timeline-panning] .motion-timeline-move {
+  transition-property: opacity, background-color;
 }
 
 /* ── Per-link navigation hint (§36.4) ────────────────────────────────────── */

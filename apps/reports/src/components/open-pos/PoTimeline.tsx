@@ -1,9 +1,10 @@
 "use client";
 
-import { Fragment, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { card, TOOLBAR_BTN_ACTIVE, TOOLBAR_BTN_COMPACT, TOOLBAR_BTN_NEUTRAL } from "@/components/ui/classnames";
 import { usd, usdExact } from "@/components/ui/format";
 import { fmtDate } from "@/lib/po-detail";
+import { assemblyReadiness, incomingByItem, type ReadinessBase } from "@/lib/open-pos-assemblies";
 import { addDays, daysBetween, fitWeeks, TIMELINE_ZOOMS, isChargeLine, lineState, mondayOf, stackLines, timelinePoOrder, timelineSlot, vsRequired, type OpenPoLine, type OpenPoMoney, type OpenPoRow, type PoDates, type TimelineSlot } from "@/lib/open-pos-rules";
 
 // ── Open POs timeline: when each PO is expected, against when the BOM needs it ─────────────
@@ -145,7 +146,20 @@ export function PoTimeline({
   focus = null,
   notice,
   poOrder = "expected",
+  assemblyTree,
+  foldDefault,
 }: {
+  /**
+   * The page's Collapse all / Expand all (2026-12-04, moved from the timeline's bar to the left
+   * column, by request): a new `reset` folds every group to its row of dots (`collapsed`), or opens
+   * every group and every heading of its assembly tree.
+   */
+  foldDefault?: { collapsed: boolean; reset: number };
+  /**
+   * Split by assembly on the project timeline (2026-12-04, by request): each job's BOM tree, its
+   * POs under their section and assembly headings (see AssemblyTreeSource).
+   */
+  assemblyTree?: AssemblyTreeSource;
   /** The POs inside each group: soonest required first ("needed"), or soonest expected. */
   poOrder?: "needed" | "expected";
   /**
@@ -177,6 +191,25 @@ export function PoTimeline({
   subgroups?: boolean;
 }) {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  // The assembly tree (2026-12-04): every heading folded to start (each project opens on its
+  // sections, as the cards do); Expand all opens them all. Heading keys: `group::path`.
+  const [treeAll, setTreeAll] = useState(false);
+  const [treeToggled, setTreeToggled] = useState<ReadonlySet<string>>(new Set());
+  // A new Collapse all / Expand all: adjusted while rendering, React's pattern for a change of input.
+  const [seenReset, setSeenReset] = useState(foldDefault?.reset);
+  if (foldDefault && foldDefault.reset !== seenReset) {
+    setSeenReset(foldDefault.reset);
+    setCollapsed(foldDefault.collapsed ? new Set(rows.map((r) => r.key)) : new Set());
+    setTreeAll(!foldDefault.collapsed);
+    setTreeToggled(new Set());
+  }
+  const toggleTree = (k: string) =>
+    setTreeToggled((s) => {
+      const n = new Set(s);
+      if (n.has(k)) n.delete(k);
+      else n.add(k);
+      return n;
+    });
   // Zoom (weeks shown) and pan (weeks from this Monday). Calendar weeks either way.
   // "Today" starts a third of the weeks shown in the past (2026-11-16): most open POs are
   // late, and starting at this Monday put every one of them in the narrow Earlier column with
@@ -243,11 +276,36 @@ export function PoTimeline({
     setOffset(win.offset);
   }
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Each project's assembly tree (Split by assembly), worked out once per change of rows or
+  // readiness, not on every render; with the job's readiness now and once its POs arrive.
+  const treeByKey = useMemo(() => {
+    if (!assemblyTree) return null;
+    const out = new Map<string, { nodes: AsmNode[]; now: number | null; reach: number | null }>();
+    for (const r of rows) {
+      const jobId = r.pos[0]?.jobId ?? r.key;
+      const tree = assemblyTree.treeFor(jobId);
+      if (!tree) continue;
+      const unit = assemblyTree.unitFor(jobId);
+      const job = unit
+        ? assemblyReadiness(
+            unit,
+            incomingByItem(
+              r.pos.map((p) => p.row),
+              jobId,
+            ),
+          )
+        : null;
+      out.set(r.key, { nodes: timelineTree(r.pos, jobId, tree), now: job?.now ?? null, reach: job?.after ?? null });
+    }
+    return out;
+  }, [assemblyTree, rows]);
 
   const start = addDays(thisMonday, offset * 7);
   const end = addDays(start, weeks * 7 - 1);
   const slot = (day: string | null) => timelineSlot(day, start, weeks);
-  const weekStarts = Array.from({ length: weeks }, (_, i) => addDays(start, i * 7));
+  // The header's labels reach a full span either side of the weeks shown, clipped until a drag
+  // slides them in (the drag below moves the drawing, not the weeks, until it lets go).
+  const labelStarts = Array.from({ length: weeks * 3 }, (_, i) => addDays(start, (i - weeks) * 7));
   const todaySlot = slot(asOf);
   const todayPct = todaySlot.pct;
   const todayShown = todaySlot.lane === "track";
@@ -255,13 +313,23 @@ export function PoTimeline({
   const labelEvery = weeks > 16 ? 2 : 1;
   // Room in the label column for the PO's lateness and value beside its number.
   const grid = `minmax(240px, 300px) ${SIDE}px minmax(0, 1fr) ${SIDE}px`;
-  // A faint line at each week boundary, drawn as the track's background.
-  const weekLines = {
+  // A faint line at each week boundary, drawn as the track's background. It tiles, a whole number
+  // of weeks per tile, so sliding it (data-tl-bg, by the drag) keeps a line every week; the cell
+  // clips whatever the drag slides past its edges.
+  const weekLines: CSSProperties = {
     backgroundImage: `repeating-linear-gradient(to right, transparent 0, transparent calc(100% / ${weeks} - 1px), rgb(226 232 240) calc(100% / ${weeks} - 1px), rgb(226 232 240) calc(100% / ${weeks}))`,
+    overflow: "hidden",
   };
-  const todayLine = todayShown ? (
-    <div aria-hidden className="pointer-events-none absolute inset-y-0 z-[1] border-l border-dashed border-sdc-navy motion-timeline-move" style={{ left: `${todayPct}%` }} />
-  ) : null;
+  const todayAt = (slides: boolean) =>
+    todayShown ? (
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-y-0 z-[1] border-l border-dashed border-sdc-navy motion-timeline-move"
+        style={{ left: `${todayPct}%` }}
+        data-tl-pan={slides ? "" : undefined}
+      />
+    ) : null;
+  const todayLine = todayAt(true);
   // The "Today" tag sits centred on the line, but never past the track's edge (it was cut to
   // "day" when today fell at the very start of the weeks).
   const todayTagShift = todayPct < 5 ? "0%" : todayPct > 95 ? "-100%" : "-50%";
@@ -272,36 +340,187 @@ export function PoTimeline({
   };
 
   // ── Drag to pan ─────────────────────────────────────────────────────────────────
-  // Press anywhere on the timeline and drag sideways: it moves a whole week at a time, by
-  // the width of one week on screen. A press that doesn't move is still a click (a dot, a
-  // PO, an arrow); one that did move swallows the click that follows, so letting go over a
-  // dot doesn't also open it. No wheel / trackpad panning: wheel handling belongs to
+  // Press anywhere on the timeline and drag: the weeks and rows follow the pointer (below). A
+  // press that doesn't move is still a click (a dot, a PO, an arrow); one that did move swallows
+  // the click that follows, so letting go over a dot doesn't also open it. No wheel / trackpad panning: wheel handling belongs to
   // ScrollHandoff alone (tests/scroll-handoff.test.ts), and drag plus ◂ ▸ cover it.
+  // Up and down as well (2026-12-04, by request): the drag scrolls the rows with the pointer.
+  // The glide (2026-12-04, by request, in place of a week's jump at a time): on letting go, the
+  // weeks ease (220ms) to the nearest whole week and, after a drag that moved up or down, the
+  // rows to the nearest row's top. Reduced motion: no easing, straight there.
+  //
+  // Smooth, and still true (2026-12-04): a pointer move only notes where the pointer is. Once a
+  // frame, the drawing slides by the part of a week the drag is into: each layer marked
+  // data-tl-pan (the marks, Today lines, header labels) and each week-line background
+  // (data-tl-bg), moved one by one (a CSS variable on the section restyled every element inside
+  // it, ~60ms a frame). Each time the drag passes half a week, the weeks themselves move by one,
+  // a single re-render, and the slide takes a week off in that same paint, so nothing jumps and a
+  // PO coming into view lands at its real date then (by request: sliding alone left POs in
+  // Earlier and Later until letting go). The same re-renders as the old week-at-a-time drag.
   const trackRef = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ x: number; offset: number; moved: boolean } | null>(null);
+  const drag = useRef<{
+    x: number;
+    y: number;
+    top: number;
+    dx: number;
+    dy: number;
+    moved: boolean;
+    vertical: boolean;
+    /** The weeks shown when it started, and the slide then (a press mid-glide). */
+    startOffset: number;
+    startPan: number;
+    /** Whole weeks moved so far in this drag: rendered once their re-render is in. */
+    weeks: number;
+  } | null>(null);
+  const frame = useRef<number | null>(null);
+  const pan = useRef(0);
+  // Run in the paint the weeks move (the layout effect below): the slide to match them.
+  const afterMove = useRef<(() => void) | null>(null);
   const swallowClick = useRef(false);
-  const [dragging, setDragging] = useState(false);
+  // Dragging or gliding: an attribute on the section (the grabbing cursor, and no CSS easing on
+  // the marks meanwhile), set on the element itself so neither re-renders the timeline.
+  const setPanning = (on: boolean) => sectionRef.current?.toggleAttribute("data-timeline-panning", on);
   const weekPx = () => (trackRef.current?.clientWidth ?? 600) / weeks;
+  const layers = useRef<{ pan: HTMLElement[]; bg: HTMLElement[] }>({ pan: [], bg: [] });
+  const collectLayers = () => {
+    const sec = sectionRef.current;
+    layers.current = sec
+      ? { pan: [...sec.querySelectorAll<HTMLElement>("[data-tl-pan]")], bg: [...sec.querySelectorAll<HTMLElement>("[data-tl-bg]")] }
+      : { pan: [], bg: [] };
+  };
+  const setPan = (px: number) => {
+    pan.current = px;
+    const t = px ? `${px}px 0` : "";
+    for (const el of layers.current.pan) el.style.translate = t;
+    for (const el of layers.current.bg) el.style.backgroundPosition = t;
+  };
+  const stopFrame = () => {
+    if (frame.current != null) cancelAnimationFrame(frame.current);
+    frame.current = null;
+  };
+  useEffect(() => () => stopFrame(), []);
+  useLayoutEffect(() => {
+    const run = afterMove.current;
+    if (!run) return;
+    afterMove.current = null;
+    run();
+  }, [offset]);
+  // Move the weeks to `weeksMoved` from where the drag started; `then` in that same paint.
+  const moveWeeks = (d: NonNullable<typeof drag.current>, weeksMoved: number, then: () => void) => {
+    afterMove.current = () => {
+      d.weeks = weeksMoved;
+      collectLayers();
+      then();
+    };
+    setOffset(d.startOffset - weeksMoved);
+  };
+  // Where the drawing is, in px from where it started, and the slide that shows it now.
+  const rawPx = (d: NonNullable<typeof drag.current>) => d.startPan + d.dx;
+  const showDrag = (d: NonNullable<typeof drag.current>) => {
+    setPan(rawPx(d) - d.weeks * weekPx());
+    if (scrollRef.current) scrollRef.current.scrollTop = d.top - d.dy;
+  };
+  const glideOut = (d: NonNullable<typeof drag.current>) => {
+    const raw = rawPx(d);
+    const final = Math.round(raw / weekPx());
+    const fromPx = raw - d.weeks * weekPx();
+    const toPx = (final - d.weeks) * weekPx();
+    const box = scrollRef.current;
+    const top0 = box?.scrollTop ?? 0;
+    const top1 = d.vertical && box ? nearestRowTop(box) : top0;
+    const finish = () => {
+      if (box) box.scrollTop = top1;
+      if (final !== d.weeks)
+        moveWeeks(d, final, () => {
+          setPan(0);
+          // A frame on, the marks' CSS easing back (it would otherwise ease this very move).
+          requestAnimationFrame(() => setPanning(false));
+        });
+      else {
+        setPan(0);
+        setPanning(false);
+      }
+    };
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setPan(toPx);
+      finish();
+      return;
+    }
+    const t0 = performance.now();
+    const step = (t: number) => {
+      const k = Math.max(0, Math.min(1, (t - t0) / 220));
+      const e = 1 - Math.pow(1 - k, 3);
+      setPan(fromPx + (toPx - fromPx) * e);
+      if (box) box.scrollTop = top0 + (top1 - top0) * e;
+      if (k < 1) frame.current = requestAnimationFrame(step);
+      else {
+        frame.current = null;
+        finish();
+      }
+    };
+    frame.current = requestAnimationFrame(step);
+  };
   const onPointerDown = (e: PointerEvent<HTMLElement>) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest("[data-no-pan]")) return;
-    drag.current = { x: e.clientX, offset, moved: false };
+    // A press mid-glide picks the drawing up where it is.
+    stopFrame();
+    drag.current = {
+      x: e.clientX,
+      y: e.clientY,
+      top: scrollRef.current?.scrollTop ?? 0,
+      dx: 0,
+      dy: 0,
+      moved: false,
+      vertical: false,
+      startOffset: offset,
+      startPan: pan.current,
+      weeks: 0,
+    };
   };
   const onPointerMove = (e: PointerEvent<HTMLElement>) => {
     const d = drag.current;
     if (!d) return;
-    const dx = e.clientX - d.x;
-    if (!d.moved && Math.abs(dx) < 5) return;
+    d.dx = e.clientX - d.x;
+    d.dy = e.clientY - d.y;
+    if (!d.moved && Math.abs(d.dx) < 5 && Math.abs(d.dy) < 5) return;
     if (!d.moved) {
       d.moved = true;
-      setDragging(true);
+      collectLayers();
+      setPanning(true);
       e.currentTarget.setPointerCapture(e.pointerId);
     }
-    setOffset(d.offset - Math.round(dx / weekPx()));
+    if (Math.abs(d.dy) >= 5) d.vertical = true;
+    if (frame.current != null) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = null;
+      if (drag.current !== d) return;
+      // Past half a week: the weeks move (one re-render), the slide catching up in that paint.
+      const k = Math.round(rawPx(d) / weekPx());
+      if (k !== d.weeks && !afterMove.current) moveWeeks(d, k, () => showDrag(d));
+      showDrag(d);
+    });
   };
   const onPointerUp = () => {
-    if (drag.current?.moved) swallowClick.current = true;
+    const d = drag.current;
     drag.current = null;
-    setDragging(false);
+    stopFrame();
+    if (!d?.moved) return;
+    swallowClick.current = true;
+    showDrag(d);
+    // A move of the weeks still on its way: glide once it's in.
+    if (afterMove.current) {
+      const pending = afterMove.current;
+      afterMove.current = () => {
+        pending();
+        glideOut(d);
+      };
+    } else glideOut(d);
+  };
+  // Hover picks a PO out by re-rendering the timeline: not while it is dragged or gliding, when
+  // rows pass under the pointer every frame (each re-render stalled the glide, 2026-12-04).
+  const hoverOn = (po: string | null) => {
+    if (drag.current?.moved || frame.current != null || pan.current || afterMove.current) return;
+    setHoverPo(po);
   };
   const onClickCapture = (e: MouseEvent<HTMLElement>) => {
     if (!swallowClick.current) return;
@@ -365,7 +584,7 @@ export function PoTimeline({
   return (
     <section
       ref={sectionRef}
-      className={card(`flex flex-col p-0 overflow-hidden select-none ${dragging ? "cursor-grabbing" : "cursor-grab"}`)}
+      className={card("flex flex-col p-0 overflow-hidden select-none cursor-grab data-[timeline-panning]:cursor-grabbing")}
       style={{ height: fillHeight ?? undefined }}
       aria-label="Timeline"
       onPointerDown={onPointerDown}
@@ -383,12 +602,6 @@ export function PoTimeline({
         <span className="tabular-nums" title="Value not yet received on the POs shown, at PO price">
           · <span className="font-semibold text-sdc-navy">{usd(stillToArrive)}</span> still to arrive
         </span>
-        <button type="button" onClick={() => setCollapsed(new Set())} title="Show every PO's own row" className={`${ctl} ${TOOLBAR_BTN_NEUTRAL}`}>
-          Expand all
-        </button>
-        <button type="button" onClick={() => setCollapsed(new Set(rows.map((r) => r.key)))} title="One row of dots per group" className={`${ctl} ${TOOLBAR_BTN_NEUTRAL}`}>
-          Collapse all
-        </button>
         {controls && (
           <>
             <span aria-hidden className="hidden h-6 w-px bg-sdc-border sm:block" />
@@ -475,38 +688,43 @@ export function PoTimeline({
         >
           Earlier
         </span>
-        {/* Three tiers so nothing overlaps: month, the day each week starts, Today. */}
-        <div ref={trackRef} className="relative h-[3.25rem] overflow-hidden" style={weekLines}>
-          {weekStarts.map((w, i) =>
-            i === 0 || w.slice(8, 10) <= "07" ? (
-              <span key={`m${w}`} className="absolute top-1 whitespace-nowrap font-semibold text-sdc-navy" style={{ left: `calc(${(i / weeks) * 100}% + 4px)` }}>
-                {MONTHS[Number(w.slice(5, 7)) - 1]}
-                {w.slice(5, 7) === "01" || i === 0 ? ` '${w.slice(2, 4)}` : ""}
-              </span>
-            ) : null,
-          )}
-          {weekStarts.map((w, i) =>
-            i % labelEvery === 0 ? (
+        {/* Three tiers so nothing overlaps: month, the day each week starts, Today. The labels and
+            Today ride a layer that slides with a drag (data-tl-pan); they reach a span either side. */}
+        <div ref={trackRef} className="relative h-[3.25rem] overflow-hidden" data-tl-bg="" style={weekLines}>
+          <div className="absolute inset-0" data-tl-pan="">
+            {labelStarts.map((w, j) => {
+              const i = j - weeks;
+              return i === 0 || w.slice(8, 10) <= "07" ? (
+                <span key={`m${w}`} className="absolute top-1 whitespace-nowrap font-semibold text-sdc-navy" style={{ left: `calc(${(i / weeks) * 100}% + 4px)` }}>
+                  {MONTHS[Number(w.slice(5, 7)) - 1]}
+                  {w.slice(5, 7) === "01" || i === 0 ? ` '${w.slice(2, 4)}` : ""}
+                </span>
+              ) : null;
+            })}
+            {labelStarts.map((w, j) => {
+              const i = j - weeks;
+              return ((i % labelEvery) + labelEvery) % labelEvery === 0 ? (
+                <span
+                  key={w}
+                  className="absolute top-[1.15rem] text-label text-sdc-gray-400"
+                  style={{ left: `calc(${(i / weeks) * 100}% + 4px)` }}
+                  title={`Week of ${md(w)} to ${md(addDays(w, 6))}`}
+                >
+                  {Number(w.slice(8, 10))}
+                </span>
+              ) : null;
+            })}
+            {todayAt(false)}
+            {todayShown && (
               <span
-                key={w}
-                className="absolute top-[1.15rem] text-label text-sdc-gray-400"
-                style={{ left: `calc(${(i / weeks) * 100}% + 4px)` }}
-                title={`Week of ${md(w)} to ${md(addDays(w, 6))}`}
+                className="absolute bottom-0.5 z-[1] rounded bg-sdc-navy px-1 text-micro font-bold text-white"
+                style={{ left: `${todayPct}%`, transform: `translateX(${todayTagShift})` }}
+                title={`Today, ${md(asOf)}`}
               >
-                {Number(w.slice(8, 10))}
+                Today
               </span>
-            ) : null,
-          )}
-          {todayLine}
-          {todayShown && (
-            <span
-              className="absolute bottom-0.5 z-[1] rounded bg-sdc-navy px-1 text-micro font-bold text-white"
-              style={{ left: `${todayPct}%`, transform: `translateX(${todayTagShift})` }}
-              title={`Today, ${md(asOf)}`}
-            >
-              Today
-            </span>
-          )}
+            )}
+          </div>
         </div>
         <span className="self-center text-center font-semibold" title={`Expected after ${md(end)}, or no date (hollow)`}>
           Later
@@ -532,13 +750,116 @@ export function PoTimeline({
           </button>
         );
 
+        // Split by assembly (2026-12-04): the project's POs in its BOM tree, the group heading
+        // saying where the job is and where these POs take it.
+        const tg = open ? treeByKey?.get(r.key) : undefined;
+        if (tg) {
+          const { nodes, now, reach } = tg;
+          const drawNode = (n: AsmNode, depth: number): ReactNode => {
+            const fk = `${r.key}::${n.path.join("\u0000")}`;
+            const nodeOpen = treeAll !== treeToggled.has(fk);
+            return (
+              <Fragment key={fk}>
+                <TreeHead
+                  node={n}
+                  depth={depth}
+                  open={nodeOpen}
+                  onToggle={() => toggleTree(fk)}
+                  slot={slot}
+                  grid={grid}
+                  weekLines={weekLines}
+                  todayLine={todayLine}
+                  sideCell={sideCell}
+                  onHover={hoverOn}
+                />
+                {nodeOpen &&
+                  [...n.pos].sort(poInOrder).map((p) => {
+                    const poKey = `${r.key}::${p.row.poNumber}`;
+                    const poOpen = openPos.has(poKey);
+                    const hover = hoverPo == null ? null : hoverPo === p.row.poNumber;
+                    return (
+                      <Fragment key={`po:${p.row.poNumber}`}>
+                        <PoRow
+                          mark={poKey}
+                          p={p}
+                          asOf={asOf}
+                          slot={slot}
+                          grid={grid}
+                          weekLines={weekLines}
+                          todayLine={todayLine}
+                          sideCell={sideCell}
+                          dotsBy={dotsBy}
+                          requiredState={requiredState}
+                          onOpenPo={onOpenPo}
+                          hover={hover}
+                          onHover={hoverOn}
+                          depth={depth + 1}
+                          open={poOpen}
+                          onToggle={() => togglePo(poKey)}
+                        />
+                        {poOpen &&
+                          partsOf(p, asOf).map((l) => (
+                            <PartRow
+                              key={l.lineId}
+                              l={l}
+                              asOf={asOf}
+                              slot={slot}
+                              grid={grid}
+                              weekLines={weekLines}
+                              todayLine={todayLine}
+                              sideCell={sideCell}
+                              dotsBy={dotsBy}
+                              required={requiredByLine.get(l.lineId) ?? null}
+                              received={receivedByLine.get(l.lineId) ?? null}
+                              hover={hover}
+                              onHover={hoverOn}
+                              poNumber={p.row.poNumber}
+                              depth={depth + 1}
+                            />
+                          ))}
+                      </Fragment>
+                    );
+                  })}
+                {nodeOpen && n.kids.map((k) => drawNode(k, depth + 1))}
+              </Fragment>
+            );
+          };
+          return (
+            <div key={r.key} data-timeline-group={r.key} className="border-b border-sdc-border last:border-b-0">
+              <div className="grid bg-slate-50" style={{ gridTemplateColumns: grid }} onMouseEnter={() => hoverOn(null)}>
+                {groupLabel}
+                <div className={sideCell} />
+                <div className="relative" data-tl-bg="" style={weekLines}>
+                  {todayLine}
+                  {now != null && (
+                    <span
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded bg-white/85 px-1 text-label tabular-nums text-sdc-gray-600"
+                      title="The job's readiness now, and once the POs below have arrived."
+                    >
+                      Ready <span className="font-semibold text-sdc-navy">{now}%</span>
+                      {reach != null && reach > now && (
+                        <>
+                          {" → "}
+                          <span className="font-semibold text-sdc-navy">{reach}%</span>
+                        </>
+                      )}
+                    </span>
+                  )}
+                </div>
+                <div className={sideCell} />
+              </div>
+              {nodes.map((n) => drawNode(n, 0))}
+            </div>
+          );
+        }
+
         if (open) {
           return (
             <div key={r.key} data-timeline-group={r.key} className="border-b border-sdc-border last:border-b-0">
-              <div className="grid bg-slate-50" style={{ gridTemplateColumns: grid }} onMouseEnter={() => setHoverPo(null)}>
+              <div className="grid bg-slate-50" style={{ gridTemplateColumns: grid }} onMouseEnter={() => hoverOn(null)}>
                 {groupLabel}
                 <div className={sideCell} />
-                <div className="relative" style={weekLines}>
+                <div className="relative" data-tl-bg="" style={weekLines}>
                   {todayLine}
                 </div>
                 <div className={sideCell} />
@@ -546,13 +867,13 @@ export function PoTimeline({
               {subgroupsOf([...r.pos].sort(poInOrder), subgroups).map((g) => (
                 <Fragment key={`g:${g.key}`}>
                   {g.key != null && (
-                    <div className="grid border-t border-sdc-border-soft/60 bg-white" style={{ gridTemplateColumns: grid }} onMouseEnter={() => setHoverPo(null)}>
+                    <div className="grid border-t border-sdc-border-soft/60 bg-white" style={{ gridTemplateColumns: grid }} onMouseEnter={() => hoverOn(null)}>
                       <span className="truncate py-1 pl-7 pr-2 text-label font-semibold text-sdc-gray-600" title={`${g.key}: ${g.pos.length} ${g.pos.length === 1 ? "PO" : "POs"} still to arrive`}>
                         {g.key}
                         <span className="font-normal text-sdc-gray-400"> · {g.pos.length} {g.pos.length === 1 ? "PO" : "POs"}</span>
                       </span>
                       <div className={sideCell} />
-                      <div className="relative" style={weekLines}>
+                      <div className="relative" data-tl-bg="" style={weekLines}>
                         {todayLine}
                       </div>
                       <div className={sideCell} />
@@ -577,7 +898,7 @@ export function PoTimeline({
                           requiredState={requiredState}
                           onOpenPo={onOpenPo}
                           hover={hover}
-                          onHover={setHoverPo}
+                          onHover={hoverOn}
                           indent={g.key != null}
                           open={poOpen}
                           onToggle={() => togglePo(poKey)}
@@ -597,7 +918,7 @@ export function PoTimeline({
                               required={requiredByLine.get(l.lineId) ?? null}
                               received={receivedByLine.get(l.lineId) ?? null}
                               hover={hover}
-                              onHover={setHoverPo}
+                              onHover={hoverOn}
                               poNumber={p.row.poNumber}
                               indent={g.key != null}
                             />
@@ -633,12 +954,13 @@ export function PoTimeline({
             data-timeline-group={r.key}
             className="grid border-b border-sdc-border last:border-b-0"
             style={{ gridTemplateColumns: grid }}
-            onMouseEnter={() => setHoverPo(null)}
+            onMouseEnter={() => hoverOn(null)}
           >
             {groupLabel}
             {side(late)}
-            <div className="relative" style={{ ...weekLines, height }}>
+            <div className="relative" data-tl-bg="" style={{ ...weekLines, height }}>
               {todayLine}
+              <div className="absolute inset-0" data-tl-pan="">
               {onTrack.map((p, i) => (
                 <Dot
                   key={p.row.poNumber}
@@ -650,6 +972,7 @@ export function PoTimeline({
                   style={{ position: "absolute", left: `${slots[i]}%`, top: 6 + lines[i] * LINE, transform: "translateX(-50%)" }}
                 />
               ))}
+              </div>
             </div>
             {side(later)}
           </div>
@@ -731,8 +1054,16 @@ export function PoTimeline({
               </span>
             )}
           </KeyGroup>
+          {assemblyTree && (
+            <KeyGroup title="Section and assembly rows" tip="With Split by assembly on.">
+              <span className="inline-flex items-center gap-1.5">
+                <span aria-hidden className="inline-block h-1 w-6 shrink-0 rounded-full bg-sdc-navy/35" />
+                Folded: the dates of the POs below it
+              </span>
+            </KeyGroup>
+          )}
           <KeyGroup title="Using it" tip="How to move around the timeline">
-            <span>Drag sideways to move through the weeks</span>
+            <span>Drag to move through the weeks and up or down the rows</span>
             <span>Fit shows every PO at its dates again</span>
             <span>Hover a PO to pick it out</span>
             <span>Click a PO&apos;s row to show its parts, one row each</span>
@@ -743,6 +1074,30 @@ export function PoTimeline({
       </div>
     </section>
   );
+}
+
+/**
+ * The scroll position that puts the row nearest the current one at the top, under the sticky week
+ * header (the vertical glide, 2026-12-04): a group's heading, an assembly tree's heading or a PO
+ * row. Measured on screen and
+ * scaled to CSS px (the app's zoom makes them differ), clamped to what the box can scroll.
+ */
+function nearestRowTop(box: HTMLElement): number {
+  const scale = box.getBoundingClientRect().height / (box.offsetHeight || 1) || 1;
+  const header = box.querySelector<HTMLElement>(":scope > .sticky");
+  const headerH = header ? header.offsetHeight : 0;
+  const boxTop = box.getBoundingClientRect().top;
+  let best = box.scrollTop;
+  let bestGap = Infinity;
+  for (const el of box.querySelectorAll<HTMLElement>("[data-timeline-group], [data-timeline-head], [data-timeline-po]")) {
+    const top = (el.getBoundingClientRect().top - boxTop) / scale + box.scrollTop - headerH;
+    const gap = Math.abs(top - box.scrollTop);
+    if (gap < bestGap) {
+      best = top;
+      bestGap = gap;
+    }
+  }
+  return Math.max(0, Math.min(box.scrollHeight - box.clientHeight, best));
 }
 
 // Where a row's marks go across Earlier, the track and Later: the dot (expected), the diamond
@@ -851,6 +1206,7 @@ function PoRow({
   hover,
   onHover,
   indent,
+  depth,
   open,
   onToggle,
 }: {
@@ -858,6 +1214,8 @@ function PoRow({
   mark: string;
   /** Under a supplier heading: one step further in. */
   indent?: boolean;
+  /** Levels under the assembly tree's headings, in place of `indent`. */
+  depth?: number;
   p: TimelinePo;
   asOf: string;
   slot: (day: string | null) => TimelineSlot;
@@ -893,8 +1251,8 @@ function PoRow({
       <div
         onClick={onToggle}
         title={`${tip(p, asOf, requiredState)}\nClick the row to ${open ? "hide" : "show"} its parts; the PO number opens the PO`}
-        className={`flex min-w-0 cursor-pointer items-center gap-2 pr-2 text-left ${indent ? "pl-7" : "pl-4"}`}
-        style={{ gridRow: 1, gridColumn: 1 }}
+        className={`flex min-w-0 cursor-pointer items-center gap-2 pr-2 text-left ${depth != null ? "" : indent ? "pl-7" : "pl-4"}`}
+        style={{ gridRow: 1, gridColumn: 1, paddingLeft: depth != null ? 16 + depth * TREE_STEP : undefined }}
       >
         <button
           type="button"
@@ -929,11 +1287,12 @@ function PoRow({
         </span>
       </div>
       <div className={sideCell} style={{ gridRow: 1, gridColumn: 2 }} />
-      <div className="relative" style={{ ...weekLines, gridRow: 1, gridColumn: 3 }}>
+      <div className="relative" data-tl-bg="" style={{ ...weekLines, gridRow: 1, gridColumn: 3 }}>
         {todayLine}
       </div>
       <div className={sideCell} style={{ gridRow: 1, gridColumn: 4 }} />
-      <div className="pointer-events-none relative" style={{ gridRow: 1, gridColumn: "2 / 5" }}>
+      <div className="pointer-events-none relative overflow-hidden" style={{ gridRow: 1, gridColumn: "2 / 5" }}>
+        <div className="absolute inset-0" data-tl-pan="">
         <RowMarks
           m={m}
           expected={expected}
@@ -953,10 +1312,149 @@ function PoRow({
             style={{ position: "absolute", left: m.xE, top: "50%", transform: "translate(-50%, -50%)", pointerEvents: "auto" }}
           />
         )}
+        </div>
       </div>
     </div>
   );
 }
+
+// ── The timeline by assembly (2026-12-04, by request: the cards' Split by assembly) ─────────
+// With the switch on, a project's POs sit in its BOM tree (section, assembly, sub-assembly), as on
+// the cards: each heading with its POs and its readiness now → once they arrive, folded to the
+// sections to start; a folded heading draws a bar over its POs' dates. The PO rows are the
+// timeline's own (expected circle, required diamond), each from its own dates. (A Gantt chaining
+// each PO's bar from the one before was tried the same day and taken back, by request: POs are
+// too independent to read as a chronology.)
+
+/** One job's tree as the page knows it (OpenPosClient): where each PO goes, and each heading. */
+export type AssemblyTree = {
+  keysOf: (row: OpenPoRow) => string[];
+  pathOf: (key: string) => string[];
+  nameOf: (key: string) => string;
+  order: (key: string) => number;
+  baseOf: (key: string) => ReadinessBase | null;
+};
+/** What the timeline reads with Split by assembly on: a job's readiness, and its tree. */
+export type AssemblyTreeSource = { unitFor: (jobId: string) => ReadinessBase | null; treeFor: (jobId: string) => AssemblyTree | null };
+
+type AsmNode = {
+  key: string;
+  path: string[];
+  name: string;
+  /** Its own POs. */
+  pos: TimelinePo[];
+  kids: AsmNode[];
+  /** POs under it, each once. */
+  count: number;
+  now: number | null;
+  after: number | null;
+  /** A folded heading's bar: the earliest expected or required date under it to the latest. */
+  start: string | null;
+  end: string | null;
+};
+
+function timelineTree(pos: readonly TimelinePo[], jobId: string, tree: AssemblyTree): AsmNode[] {
+  type Raw = { key: string; path: string[]; own: TimelinePo[]; kids: Map<string, Raw> };
+  const root: Raw = { key: "", path: [], own: [], kids: new Map() };
+  for (const p of pos)
+    for (const leaf of tree.keysOf(p.row)) {
+      let at = root;
+      for (const key of tree.pathOf(leaf)) {
+        let next = at.kids.get(key);
+        if (!next) at.kids.set(key, (next = { key, path: [...at.path, key], own: [], kids: new Map() }));
+        at = next;
+      }
+      if (!at.own.includes(p)) at.own.push(p);
+    }
+  const done = (n: Raw): { node: AsmNode; all: TimelinePo[] } => {
+    const kids = [...n.kids.values()].sort((a, b) => tree.order(a.key) - tree.order(b.key)).map(done);
+    const all = [...new Set([...n.own, ...kids.flatMap((k) => k.all)])];
+    const base = tree.baseOf(n.key);
+    const r = base ? assemblyReadiness(base, incomingByItem(all.map((p) => p.row), jobId)) : null;
+    let start: string | null = null;
+    let end: string | null = null;
+    for (const p of all)
+      for (const day of [p.dates.expected, p.dates.required]) {
+        if (!day) continue;
+        if (!start || day < start) start = day;
+        if (!end || day > end) end = day;
+      }
+    return { node: { key: n.key, path: n.path, name: tree.nameOf(n.key), pos: n.own, kids: kids.map((k) => k.node), count: all.length, now: r?.now ?? null, after: r?.after ?? null, start, end }, all };
+  };
+  return [...root.kids.values()].sort((a, b) => tree.order(a.key) - tree.order(b.key)).map((n) => done(n).node);
+}
+
+// A heading of the tree: its name, POs and readiness in the label column; folded, a bar over its
+// POs' dates on the weeks. A click folds it.
+function TreeHead({
+  node,
+  depth,
+  open,
+  onToggle,
+  slot,
+  grid,
+  weekLines,
+  todayLine,
+  sideCell,
+  onHover,
+}: {
+  node: AsmNode;
+  depth: number;
+  open: boolean;
+  onToggle: () => void;
+  slot: (day: string | null) => TimelineSlot;
+  grid: string;
+  weekLines: CSSProperties;
+  todayLine: ReactNode;
+  sideCell: string;
+  onHover: (po: string | null) => void;
+}) {
+  const xs = !open && node.start ? xOf(slot(node.start), 0.15) : null;
+  const xe = !open && node.end ? xOf(slot(node.end), 0.85) : null;
+  const { now, after } = node;
+  return (
+    <div
+      data-timeline-head=""
+      className="grid border-t border-sdc-border-soft/60 bg-slate-50/50"
+      style={{ gridTemplateColumns: grid, height: PO_ROW }}
+      onMouseEnter={() => onHover(null)}
+    >
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        title={now != null ? `${now}% of everything under it in hand now${after != null && after > now ? `, ${after}% once these POs arrive` : ""}.` : undefined}
+        className="flex min-w-0 items-center gap-1.5 pr-2 text-left text-label font-semibold text-sdc-gray-600 hover:bg-slate-100"
+        style={{ gridRow: 1, gridColumn: 1, paddingLeft: 12 + depth * TREE_STEP }}
+      >
+        <span aria-hidden className="w-2.5 shrink-0 text-sdc-gray-400">
+          {open ? "▾" : "▸"}
+        </span>
+        <span className="min-w-0 flex-1 truncate">{node.name}</span>
+        <span className="shrink-0 font-normal tabular-nums text-sdc-gray-400">
+          {node.count} {node.count === 1 ? "PO" : "POs"}
+        </span>
+        {now != null && (
+          <span className="shrink-0 font-normal tabular-nums">
+            {now}%{after != null && after > now ? <> → <span className="font-semibold text-sdc-navy">{after}%</span></> : null}
+          </span>
+        )}
+      </button>
+      <div className={sideCell} style={{ gridRow: 1, gridColumn: 2 }} />
+      <div className="relative" data-tl-bg="" style={{ ...weekLines, gridRow: 1, gridColumn: 3 }}>
+        {todayLine}
+      </div>
+      <div className={sideCell} style={{ gridRow: 1, gridColumn: 4 }} />
+      <div className="pointer-events-none relative overflow-hidden" style={{ gridRow: 1, gridColumn: "2 / 5" }}>
+        <div className="absolute inset-0" data-tl-pan="">
+          {xs && xe && <span aria-hidden className="absolute top-1/2 h-1 -translate-y-1/2 rounded-full bg-sdc-navy/35" style={{ left: xs, width: `max(2px, calc(${xe} - ${xs}))` }} />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const TREE_STEP = 14; // px, one level of the tree
 
 const PART_ROW = 20; // px, one part line under an opened PO
 
@@ -978,6 +1476,7 @@ function PartRow({
   onHover,
   poNumber,
   indent,
+  depth,
 }: {
   l: OpenPoLine;
   asOf: string;
@@ -995,6 +1494,8 @@ function PartRow({
   onHover: (po: string | null) => void;
   poNumber: string;
   indent?: boolean;
+  /** Levels under the assembly tree's headings (its PO's), in place of `indent`. */
+  depth?: number;
 }) {
   const got = Math.min(l.receivedQty ?? 0, l.quantity);
   const here = l.receivedQty != null && l.receivedQty >= l.quantity;
@@ -1030,8 +1531,8 @@ function PartRow({
       onMouseEnter={() => onHover(poNumber)}
     >
       <div
-        className={`flex min-w-0 items-center gap-2 pr-2 text-label ${indent ? "pl-14" : "pl-11"}`}
-        style={{ gridRow: 1, gridColumn: 1 }}
+        className={`flex min-w-0 items-center gap-2 pr-2 text-label ${depth != null ? "" : indent ? "pl-14" : "pl-11"}`}
+        style={{ gridRow: 1, gridColumn: 1, paddingLeft: depth != null ? 44 + depth * TREE_STEP : undefined }}
         title={`${l.partNumber ?? "No part number"}${l.description ? `: ${l.description}` : ""}\n${got} of ${l.quantity} received`}
       >
         <span className="min-w-0 truncate font-mono text-sdc-navy">{l.partNumber ?? "–"}</span>
@@ -1041,11 +1542,12 @@ function PartRow({
         <span className={`ml-auto shrink-0 tabular-nums ${due.cls}`}>{due.text}</span>
       </div>
       <div className={sideCell} style={{ gridRow: 1, gridColumn: 2 }} />
-      <div className="relative" style={{ ...weekLines, gridRow: 1, gridColumn: 3 }}>
+      <div className="relative" data-tl-bg="" style={{ ...weekLines, gridRow: 1, gridColumn: 3 }}>
         {todayLine}
       </div>
       <div className={sideCell} style={{ gridRow: 1, gridColumn: 4 }} />
-      <div className="pointer-events-none relative" style={{ gridRow: 1, gridColumn: "2 / 5" }}>
+      <div className="pointer-events-none relative overflow-hidden" style={{ gridRow: 1, gridColumn: "2 / 5" }}>
+        <div className="absolute inset-0" data-tl-pan="">
         <RowMarks
           m={m}
           expected={l.expected}
@@ -1062,6 +1564,7 @@ function PartRow({
             style={{ left: m.xE }}
           />
         )}
+        </div>
       </div>
     </div>
   );

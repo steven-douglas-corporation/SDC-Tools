@@ -10,7 +10,7 @@ import { searchRows, type SortDir, type TableColumnLogic } from "@/lib/data-tabl
 import { OpenPoPanel } from "@/components/open-pos/OpenPoPanel";
 import { READY_NOW_BAR, READY_THEN_BAR } from "@/components/open-pos/ReadinessBar";
 import { TrackingCell } from "@/components/open-pos/TrackingCell";
-import { PoTimeline, useFillHeight, type DotsBy, type RequiredState, type TimelinePo, type TimelineRow } from "@/components/open-pos/PoTimeline";
+import { PoTimeline, type AssemblyTreeSource, useFillHeight, type DotsBy, type RequiredState, type TimelinePo, type TimelineRow } from "@/components/open-pos/PoTimeline";
 import { loadOpenPoAssemblies, loadOpenPoReceivedDates, loadOpenPoRequiredDates, loadOpenPoTracking } from "@/lib/open-pos-actions";
 import {
   assemblyIndex,
@@ -1600,6 +1600,37 @@ export function OpenPosClient({
       .sort((a, b) => timelineGroupOrder(timelineSort, a.f, b.f))
       .map((x) => x.r);
   }, [groupBy, projects, suppliers, data.asOf, receivedByLine, onlyAfter, timelineSort]);
+  // Split by assembly on the project timeline (2026-12-04, by request: the cards' switch): each
+  // job's BOM tree, where each PO goes (as the cards list it, loose parts dropped by the same
+  // filters), each heading's name, order and readiness over everything under it. Kept the same
+  // between renders, so the timeline works each project's tree out once.
+  const timelineTree = useMemo((): AssemblyTreeSource | undefined => {
+    if (groupBy !== "projects" || !byAssembly) return undefined;
+    const ok = assemblies.state === "ok";
+    const dropLooseHere = filterMode === "advanced" && (advApplied.looseParts.has("exclude") || (advApplied.assembly.size > 0 && !advApplied.assembly.has("loose")));
+    return {
+      unitFor: (jobId) => (ok ? (assemblies.byJob.get(jobId)?.job ?? null) : null),
+      treeFor: (jobId) => {
+        const ja = ok ? assemblies.byJob.get(jobId) : undefined;
+        if (!ja) return null;
+        const index = assemblyIndexByJob.get(jobId) ?? new Map<number, string[]>();
+        const nodes = new Map(ja.tree.map((t) => [t.key, t]));
+        const units = new Map(ja.units.map((u) => [u.key, u]));
+        const rank = new Map(ja.tree.map((t, i) => [t.key, i]));
+        return {
+          keysOf: (row) => {
+            const keys = assemblyKeysOf(row, jobId, index);
+            const inOne = keys.filter((k) => !isLooseKey(k));
+            return dropLooseHere && inOne.length ? inOne : keys;
+          },
+          pathOf: (key) => (nodes.has(key) ? treePath(key, nodes) : [key]),
+          nameOf: (key) => nodes.get(key)?.label ?? units.get(key)?.label ?? "Loose parts · not on the BOM",
+          order: (key) => rank.get(key) ?? (key === NO_ASSEMBLY ? Number.MAX_SAFE_INTEGER : -1),
+          baseOf: (key) => nodes.get(key) ?? units.get(key) ?? null,
+        };
+      },
+    };
+  }, [groupBy, byAssembly, assemblies.state, assemblies.byJob, assemblyIndexByJob, filterMode, advApplied]);
 
   // ── Landing on the Timeline (2026-11-30) ─────────────────────────────────────────────
   // The focused group by the current grouping. When the Timeline's pick leaves it out (job
@@ -2235,6 +2266,9 @@ export function OpenPosClient({
       notice={focusNotice}
       poOrder={timelineSort === "needed" ? "needed" : "expected"}
       subgroups={groupBy === "projects" && bySupplier}
+      assemblyTree={timelineTree}
+      // The left column's Collapse all / Expand all (2026-12-04), shared with the cards.
+      foldDefault={foldAll}
       requiredByLine={required.byLine}
       receivedByLine={receivedByLine}
       // The timeline's own setting, in its own bar, next to what it changes.
@@ -2381,7 +2415,7 @@ export function OpenPosClient({
                   { value: "suppliers", label: "Supplier", title: "One per vendor, with whole POs" },
                 ]}
               />
-              {groupBy === "projects" && shownView === "cards" && (
+              {groupBy === "projects" && (
                 <button
                   type="button"
                   aria-pressed={byAssembly}
@@ -2434,13 +2468,20 @@ export function OpenPosClient({
                 </>
               )}
               {/* Every card's headings at once (2026-12-03, by request). Only while a split gives
-                  the cards headings to fold. */}
-              {shownView === "cards" && (groupBy === "projects" ? bySupplier || byAssembly : byProject || byAssembly) && (
+                  the cards headings to fold. The Timeline's too (2026-12-04, by request: moved here
+                  from its own bar): every group to its row of dots, or every group and heading open. */}
+              {(shownView === "timeline" || (shownView === "cards" && (groupBy === "projects" ? bySupplier || byAssembly : byProject || byAssembly))) && (
                 <div className="flex gap-1.5">
                   {(
                     [
-                      [true, "Collapse all", "Fold every card's headings, so each card lists its assemblies, suppliers or projects with their figures and no PO rows. Cards that show up later start folded too"],
-                      [false, "Expand all", "Open every heading on every card, every level"],
+                      [
+                        true,
+                        "Collapse all",
+                        shownView === "timeline"
+                          ? "Fold every group to one row of dots"
+                          : "Fold every card's headings, so each card lists its assemblies, suppliers or projects with their figures and no PO rows. Cards that show up later start folded too",
+                      ],
+                      [false, "Expand all", shownView === "timeline" ? "Open every group, and every heading in it" : "Open every heading on every card, every level"],
                     ] as const
                   ).map(([collapsed, label, tip]) => {
                     // The assembly tree starts folded (ListCard groupTree) until Expand all is pressed.
