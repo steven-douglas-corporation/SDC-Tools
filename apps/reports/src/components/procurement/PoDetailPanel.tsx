@@ -885,7 +885,8 @@ export function PoPanel({
   // Each part AS IT STANDS ON THIS PO, not its lifetime figures — a part bought
   // on several POs used to show its whole lifetime total/invoiced/etc under
   // every one of them, which double-counted the same money across drawers.
-  const scopedParts = useMemo(() => po.parts.map((p) => scopePartToPo(p, supplier, po.poNumber)), [po.parts, supplier, po.poNumber]);
+  // Also the PO's own BOM row, receipts and status (scopePartToPo's 2026-12-03 note).
+  const scopedParts = useMemo(() => po.parts.map((p) => scopePartToPo(p, supplier, po.poNumber, nowMs)), [po.parts, supplier, po.poNumber, nowMs]);
   const sortedParts = sortRows(scopedParts, lineSort.sort, sortColumns);
   // Sum of the pinned widths above — the table's own width, so `table-fixed`
   // has a real number to divide among the `<colgroup>` below rather than

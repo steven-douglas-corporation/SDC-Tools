@@ -4,6 +4,90 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.49',
+    date: '2026-12-04',
+    notes: [
+      'Every tracking number on a PO is now visible.',
+      '',
+      'VENDOR PO TRACK:',
+      '   ▸ Each tracking number now sits on its own line, with its carrier in front. A PO with several numbers gets a taller row instead of having them cut off with "…".',
+      '   ▸ A PO with one tracking number looks the same as before.',
+    ],
+  },
+  {
+    version: '13.48',
+    date: '2026-12-04',
+    notes: [
+      'Carrier names on tracking take less room.',
+      '',
+      'VENDOR PO TRACK:',
+      '   ▸ When a PO has several tracking numbers in a row with the same carrier, the carrier name now shows once, in front of the first one, instead of in front of each. Repeating it pushed the second number out of view in the Tracking column.',
+      '   ▸ Hover any tracking link to see its carrier.',
+    ],
+  },
+  {
+    version: '13.47',
+    date: '2026-12-04',
+    notes: [
+      'Each tracking number now shows its carrier.',
+      '',
+      'VENDOR PO TRACK:',
+      '   ▸ The carrier name (UPS, FedEx, USPS or DHL) now shows in front of each tracking link, so you can see who has the shipment without clicking.',
+      '   ▸ If the carrier was already typed in front of the number in Total ETO, it is not repeated.',
+      '   ▸ A number with no carrier name in front is one the Scheduler could not match to a carrier. It stays plain text with no link.',
+    ],
+  },
+  {
+    version: '13.46',
+    date: '2026-12-04',
+    notes: [
+      'The "not in Total ETO" mark on tracking is now always visible.',
+      '',
+      'VENDOR PO TRACK:',
+      '   ▸ The "!" (tracking typed here that is not in Total ETO yet) and the "?" (no tracking number found in the ETO entry) now sit in front of the tracking numbers. They used to come after, so on a PO with several numbers the column cut them off and the mark could not be seen.',
+    ],
+  },
+  {
+    version: '13.45',
+    date: '2026-12-04',
+    notes: [
+      'Tracking links now open the right carrier, including DHL.',
+      '',
+      'VENDOR PO TRACK:',
+      '   ▸ The carrier for each tracking number is now worked out from the number’s built-in check digit instead of guessed from how long it is. UPS, FedEx, USPS and DHL are recognised.',
+      '   ▸ DHL numbers are now links. Until now a 10-digit DHL number showed as plain text.',
+      '   ▸ A number that does not check out as any of those four carriers (a freight PRO number, or a typo) shows as plain text with no link, so a link never opens the wrong carrier.',
+      '   ▸ Hover a tracking link to see which carrier it opens.',
+    ],
+  },
+  {
+    version: '13.44',
+    date: '2026-12-03',
+    notes: [
+      'PO dates and tracking now come from Total ETO only. The Scheduler shows them and is no longer a second place to type them.',
+      '',
+      'VENDOR PO TRACK:',
+      '   ▸ On a PO that comes from Total ETO (the ones with the ETO tag), PO Date, ETA, Delivery and Tracking # can no longer be typed in the Scheduler. They show greyed with an ETO tag. Change them on the PO in Total ETO and they show here at the next sync, which runs every 30 minutes.',
+      '   ▸ Tracking is now read from the PO in Total ETO. Until now it was typed here only.',
+      '   ▸ Tracking that was typed here and is not in Total ETO yet stays on the row with a "!" beside it, and says NOT IN ETO when the row is opened. Enter it on the PO in Total ETO and the mark clears at the next sync.',
+      '   ▸ Every tracking number in the entry is now its own link. An entry like "UPS 1Z… and 1Z…" used to show as plain text; each number now opens the carrier’s page.',
+      '   ▸ If what is entered on the PO in Total ETO has no tracking number in it, the row shows a "?" and says NO NUMBER FOUND when opened. Correct it on the PO in Total ETO.',
+      '   ▸ Priority, PM, Comments, Ship Date and Lead (wks) are unchanged. POs added by hand with "+ Add PO" are unchanged.',
+      '   ▸ A change the Scheduler will not save now says why, instead of only turning the box red.',
+    ],
+  },
+  {
+    version: '13.43',
+    date: '2026-12-02',
+    notes: [
+      'Database backups moved to the server; the Scheduler no longer takes its own.',
+      '',
+      'SYSTEM STATUS:',
+      '   ▸ The Backups row now says backups are taken by the server every night at 7 PM ET and kept 7 days, instead of showing a red "No backup yet". A backup an admin starts by hand still shows its result there.',
+      '   ▸ The server backup covers every SDC database, not only the Scheduler’s. The Scheduler’s own 2 AM backup is gone.',
+    ],
+  },
+  {
     version: '13.42',
     date: '2026-12-02',
     notes: [

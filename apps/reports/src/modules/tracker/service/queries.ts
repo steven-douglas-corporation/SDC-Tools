@@ -22,6 +22,9 @@ export interface ProjectListItem {
   valueLabel: string | null;
   /** The range's place among the ranges, smallest first, for sorting by value. */
   valueSort: number | null;
+  /** The part of the business the work belongs to, if one has been chosen. */
+  topicId: number | null;
+  topicName: string | null;
   /** The department the project is for. Null only on a project made before this was asked for. */
   forDepartmentId: number | null;
   forDepartmentName: string | null;
@@ -76,6 +79,8 @@ interface ProjectRow {
   value_bucket_id: number | null;
   value_label: string | null;
   value_sort: number | null;
+  topic_id: number | null;
+  topic_name: string | null;
   for_team_id: number | null;
   for_name: string | null;
   for_sort: number | null;
@@ -111,6 +116,7 @@ interface ProjectRow {
 const PROJECT_COLUMNS = `
   r.project_id, r.key, r.name, r.state, r.portfolio_rank, o.display_name AS owner_name, r.owner_person_id,
   pj.justification, pj.value_bucket_id, vb.label AS value_label, vb.sort_order AS value_sort,
+  pj.topic_id, tp.name AS topic_name,
   pj.for_team_id, fd.name AS for_name, fd.sort_order AS for_sort, dd.sort_order AS done_by_sort, coalesce(fg.id, fd.id) AS for_group_id,
   coalesce(fg.name, fd.name) AS for_group_name, coalesce(fg.sort_order, fd.sort_order) AS for_group_sort,
   pj.done_by_team_id, dd.name AS done_by_name, coalesce(dg.id, dd.id) AS done_by_group_id,
@@ -231,6 +237,8 @@ function toProject(r: ProjectRow, admin: boolean): ProjectListItem {
     valueBucketId: r.value_bucket_id == null ? null : Number(r.value_bucket_id),
     valueLabel: r.value_label,
     valueSort: r.value_sort == null ? null : Number(r.value_sort),
+    topicId: r.topic_id == null ? null : Number(r.topic_id),
+    topicName: r.topic_name,
     forDepartmentId: r.for_team_id == null ? null : Number(r.for_team_id),
     forDepartmentName: r.for_name,
     forDepartmentSort: r.for_sort == null ? null : Number(r.for_sort),
@@ -277,6 +285,7 @@ export async function listProjects(db: Database, actor: Actor): Promise<ProjectL
          JOIN tracker.person o ON o.id = r.owner_person_id
          JOIN tracker.project pj ON pj.id = r.project_id
     LEFT JOIN tracker.value_bucket vb ON vb.id = pj.value_bucket_id
+    LEFT JOIN tracker.topic tp ON tp.id = pj.topic_id
     LEFT JOIN tracker.team fd ON fd.id = pj.for_team_id
     LEFT JOIN tracker.team fg ON fg.id = fd.parent_team_id
     LEFT JOIN tracker.team dd ON dd.id = pj.done_by_team_id
@@ -521,6 +530,7 @@ export async function getBoard(db: Database, actor: Actor, projectKey: string): 
          JOIN tracker.person o ON o.id = r.owner_person_id
          JOIN tracker.project pj ON pj.id = r.project_id
     LEFT JOIN tracker.value_bucket vb ON vb.id = pj.value_bucket_id
+    LEFT JOIN tracker.topic tp ON tp.id = pj.topic_id
     LEFT JOIN tracker.team fd ON fd.id = pj.for_team_id
     LEFT JOIN tracker.team fg ON fg.id = fd.parent_team_id
     LEFT JOIN tracker.team dd ON dd.id = pj.done_by_team_id

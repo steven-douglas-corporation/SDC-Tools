@@ -2,6 +2,9 @@
 const { Router } = require('express');
 
 const VPO_FIELDS = ['priority', 'po', 'job', 'vendor', 'po_date', 'lead_time', 'eta', 'ship_date', 'delivery_date', 'tracking', 'po_price', 'pm', 'comments', 'partial', 'complete', 'sort_order'];
+// PO dates and tracking are entered in Total ETO only (DEVPRAC-12). On a row
+// the ETO sync owns, the Scheduler shows them and refuses a typed change.
+const ETO_ONLY_FIELDS = ['po_date', 'eta', 'delivery_date', 'tracking'];
 const _vpoBool = (f) => f === 'partial' || f === 'complete';
 const _bt = (c) => `\`${c}\``; // backtick a column name
 
@@ -34,6 +37,11 @@ module.exports = function createRouter(deps) {
       const id = Number(req.params.id);
       const [[existing]] = await pool.query('SELECT * FROM vendor_pos WHERE id = ?', [id]);
       if (!existing) return res.status(404).json({ error: 'not found' });
+      if (existing.eto_synced) {
+        const same = (a, b) => String(a ?? '') === String(b ?? '');
+        const typed = ETO_ONLY_FIELDS.filter(f => f in (req.body || {}) && !same(req.body[f], existing[f]));
+        if (typed.length) return res.status(409).json({ error: 'PO dates and tracking come from Total ETO. Change them there and they will show here at the next sync.', fields: typed });
+      }
       const updates = {};
       for (const f of VPO_FIELDS) { if (f in req.body) updates[f] = _vpoBool(f) ? (req.body[f] ? 1 : 0) : req.body[f]; }
       if (Object.keys(updates).length === 0) return res.json(existing);

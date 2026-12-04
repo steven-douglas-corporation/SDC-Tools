@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { CARD_BASE } from "@/components/ui/classnames";
 import type { Timeline as TimelineData } from "../service/timeline";
-import { effortDotSize, hours, localToday, shortDate } from "./format";
+import { effortDotSize, hours, lateness, localToday, shortDate } from "./format";
 import type { TimelineScale } from "./Timeline";
 
 // The portfolio as a single milestone line: one time axis, with each project's name stacked above
@@ -32,7 +32,7 @@ export function DueDateTimeline({
   timeline,
   scale = "fit",
   scaleHref,
-  anchor = "planned",
+  anchor = "forecast",
   anchorHref,
   emptyText = "No project has a date to show yet.",
 }: {
@@ -143,10 +143,6 @@ export function DueDateTimeline({
           Forecast, late
         </li>
         <li className="flex items-center gap-1.5">
-          <span className="h-0 w-6 border-t-2 border-dashed border-sdc-red" />
-          Slip (planned → forecast)
-        </li>
-        <li className="flex items-center gap-1.5">
           <span className="flex items-center gap-0.5">
             <span className="h-1.5 w-1.5 rounded-full bg-sdc-blue" />
             <span className="h-3.5 w-3.5 rounded-full bg-sdc-blue" />
@@ -161,6 +157,7 @@ export function DueDateTimeline({
           <span className="h-4 w-px bg-sdc-navy" />
           {stale ? "The day the forecast was made for" : "Today"}
         </li>
+        <li className="italic">Hover a project to compare its target and forecast.</li>
       </ul>
 
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
@@ -240,6 +237,14 @@ export function DueDateTimeline({
             const leaderH = side === "above" ? axisY - (labelTop + LABEL_H) : labelTop - axisY;
             const dotSize = effortDotSize(p.r.effortHours);
             const topPriority = p.r.portfolioRank != null && p.r.portfolioRank <= TOP_PRIORITY_RANK;
+            const lateText = late ? lateness(fn! - pn!) : "";
+            // The headline mark (the anchored date) is always shown; the other date's mark is
+            // revealed only on hover, so the gap reads from the two marks' spacing — no drawn line.
+            const primary: "forecast" | "planned" =
+              anchor === "forecast" ? (fn != null ? "forecast" : "planned") : pn != null ? "planned" : "forecast";
+            const dotSecondary = fn != null && primary !== "forecast";
+            const diamondSecondary = pn != null && primary !== "planned";
+            const onHoverOnly = "hidden group-hover:block";
             const said = [
               `${p.r.key} ${p.r.title}`,
               p.planned ? `planned ${shortDate(p.planned)}` : "no target date",
@@ -250,19 +255,18 @@ export function DueDateTimeline({
               .filter(Boolean)
               .join(" · ");
             return (
-              <div key={p.r.id} title={said}>
-                {/* slip on the axis */}
-                {pn != null && fn != null && pn !== fn && (
+              // Hovering any one of a project's three parts (dot, leader, label) lights up all
+              // three, so the eye can tie a name to its mark on a crowded axis. Pure CSS: the
+              // parts are absolutely positioned but still DOM children of this group wrapper.
+              <div key={p.r.id} title={said} className="group">
+                {/* planned/target diamond — the headline mark in Planned mode, else shown on hover */}
+                {pn != null && (
                   <div
-                    style={{ left: x(Math.min(pn, fn)), width: Math.abs(x(fn) - x(pn)), top: axisY - 1 }}
-                    className={`absolute h-0 border-t-2 border-dashed ${late ? "border-sdc-red" : "border-sdc-gray-400"}`}
+                    style={{ left: x(pn) - 4, top: axisY - 4 }}
+                    className={`absolute h-2 w-2 rotate-45 border border-sdc-navy bg-white group-hover:bg-sdc-navy ${diamondSecondary ? onHoverOnly : ""}`}
                   />
                 )}
-                {/* planned diamond */}
-                {pn != null && (
-                  <div style={{ left: x(pn) - 4, top: axisY - 4 }} className="absolute h-2 w-2 rotate-45 border border-sdc-navy bg-white" />
-                )}
-                {/* priority ring — sits just outside the mark on the top-ranked projects */}
+                {/* priority ring — sits just outside the forecast mark on the top-ranked projects */}
                 {fn != null && topPriority && (
                   <div
                     style={{
@@ -271,26 +275,29 @@ export function DueDateTimeline({
                       width: dotSize + RING_GAP * 2,
                       height: dotSize + RING_GAP * 2,
                     }}
-                    className="absolute rounded-full border-2 border-sdc-yellow-text"
+                    className={`absolute rounded-full border-2 border-sdc-yellow-text ${dotSecondary ? onHoverOnly : ""}`}
                   />
                 )}
-                {/* forecast dot — its size says how big the project is (hours estimated) */}
+                {/* forecast dot — the headline mark; its size says how big the project is (hours estimated) */}
                 {fn != null && (
                   <div
                     style={{ left: x(fn) - dotSize / 2, top: axisY - dotSize / 2, width: dotSize, height: dotSize }}
-                    className={`absolute rounded-full ${late ? "bg-sdc-red" : "bg-sdc-blue"}`}
+                    className={`absolute rounded-full group-hover:z-10 group-hover:ring-2 group-hover:ring-sdc-navy ${late ? "bg-sdc-red" : "bg-sdc-blue"} ${dotSecondary ? onHoverOnly : ""}`}
                   />
                 )}
                 {/* leader from the axis up/down to the label */}
-                <div style={{ left: p.ax, top: leaderTop, height: Math.max(0, leaderH) }} className="absolute w-px bg-sdc-gray-400" />
+                <div
+                  style={{ left: p.ax, top: leaderTop, height: Math.max(0, leaderH) }}
+                  className="absolute w-px bg-sdc-gray-400 group-hover:w-0.5 group-hover:bg-sdc-navy"
+                />
                 {/* the label */}
                 <Link
                   href={`/tracker/${p.r.key}/timeline`}
                   style={{ left: p.ax + 3, top: labelTop }}
-                  className="absolute whitespace-nowrap text-xs font-semibold text-sdc-blue hover:underline"
+                  className="absolute z-0 whitespace-nowrap text-xs font-semibold text-sdc-blue group-hover:z-10 group-hover:underline"
                 >
-                  {p.r.key} <span className="font-normal text-sdc-navy">{p.r.title}</span>
-                  {late && <span className="ml-1 font-bold text-sdc-red-text">late</span>}
+                  {p.r.key} <span className="font-normal text-sdc-navy group-hover:font-semibold">{p.r.title}</span>
+                  {lateText && <span className="ml-1 font-bold text-sdc-red-text">{lateText}</span>}
                 </Link>
               </div>
             );

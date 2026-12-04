@@ -148,9 +148,7 @@ export async function FeedbackView({
           </>
         ) : (
           <>
-            The problems you&apos;ve reported, and what came of them. Use the <strong>Flag</strong>{" "}
-            button in the corner of any page to report a number that looks wrong — the view and filters you&apos;re on
-            are attached for you.
+            The problems and suggestions you&apos;ve sent, and what came of them.
           </>
         )}
       </p>
@@ -193,8 +191,8 @@ export async function FeedbackView({
           message={
             !everFiled
               ? canTriage
-                ? "When someone flags a problem on any page, in any tool, it lands here with the view, the filters and the record they were looking at already attached."
-                : "Nothing reported yet. Use the Flag button in the corner of any page and the view you're on comes with it."
+                ? "When someone sends feedback from the Dashboard's \"Help shape this tab\" buttons, it lands here with the view they were on already attached."
+                : "Nothing sent yet. The \"Help shape this tab\" buttons at the bottom of the Dashboard send feedback here."
               : activeTab === "queue"
                 ? `Everything has been dealt with — ${counts.fixed ?? 0} fixed, ${counts.wontfix ?? 0} closed without a change.`
                 : "Nothing matches this filter."

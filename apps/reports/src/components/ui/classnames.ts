@@ -265,10 +265,8 @@ export const GRID_SCROLLER =
 // gutter). 24px, 32px from md up: a standard page margin, and the same one
 // everywhere so tabs stop disagreeing about where content starts.
 //
-// Bottom room for the Flag button (2026-10-27): it is `fixed bottom-4 right-4`
-// (FeedbackButton.tsx) and sat on top of whatever ended a page — the last table row,
-// a Save button. pb-20 (80px) clears its 16px offset plus its ~38px height with room
-// to spare, so scrolling to the end always leaves the last element uncovered. It is
-// on the shell, not on <main>, so it also applies inside a split pane, which scrolls
-// its own container rather than the document.
-export const PAGE_SHELL = "w-full min-w-0 px-6 pt-6 pb-20 md:px-8 md:pt-7";
+// The bottom was pb-20 from 2026-10-27: 80px of room for the floating Flag button
+// (`fixed bottom-4 right-4`, ~38px tall), so it never covered the last row of a page.
+// The button is hidden for now (SHOW_FLAG_BUTTON in FeedbackButton.tsx, 2026-12-02), so
+// the bottom matches the top again. Put pb-20 / pt-6 / md:pt-7 back if it returns.
+export const PAGE_SHELL = "w-full min-w-0 px-6 py-6 md:px-8 md:py-7";

@@ -34,6 +34,29 @@ const COLUMN_TONE: Record<BoardStatus["category"], string> = {
   cancelled: "border-t-sdc-border",
 };
 
+/** How the board is grouped into horizontal lanes: not at all, or one lane per epic or feature. */
+type GroupBy = "none" | "epic" | "feature";
+
+/** The lane that holds cards with no ancestor of the grouped kind (an epic itself, when grouping
+ *  by feature; a stray card under nothing; and so on). Kept last, after the real lanes. */
+const NO_LANE = "__none__";
+
+/**
+ * The key of the nearest card at or above `task` whose kind is `wantLabel` (so a story grouped by
+ * feature returns the feature it sits under, and a feature returns itself), or null when the chain
+ * reaches the top without one. `byKey` maps every card's key to the card, to walk `parentKey` up.
+ */
+function laneKeyFor(task: BoardTask, wantLabel: string, byKey: Map<string, BoardTask>): string {
+  const seen = new Set<string>();
+  let cur: BoardTask | undefined = task;
+  while (cur && !seen.has(cur.key)) {
+    if (cur.kindLabel === wantLabel) return cur.key;
+    seen.add(cur.key);
+    cur = cur.parentKey ? byKey.get(cur.parentKey) : undefined;
+  }
+  return NO_LANE;
+}
+
 function Editor({ task, board, onDone }: { task: BoardTask; board: BoardData; onDone: () => void }) {
   const [assigneeId, setAssigneeId] = useState(task.assigneePersonId?.toString() ?? "");
   const [remaining, setRemaining] = useState(task.remainingHours?.toString() ?? "");
@@ -69,9 +92,9 @@ function Editor({ task, board, onDone }: { task: BoardTask; board: BoardData; on
     <div className="mt-3 space-y-2 border-t border-sdc-border-soft pt-3 text-xs">
       {isTask && (
         <label className="flex items-center justify-between gap-2">
-          <span className="font-semibold text-sdc-navy">Assignee</span>
+          <span className="font-semibold text-sdc-navy">Assigned to</span>
           <select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)} className={`${SMALL_INPUT} w-40`}>
-            <option value="">Nobody</option>
+            <option value="">Nobody yet</option>
             {board.people.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -463,9 +486,12 @@ export function Board({ board, canEdit }: { board: BoardData; canEdit: boolean }
   const [blockPrompt, setBlockPrompt] = useState<{ taskId: number; status: BoardStatus } | null>(null);
   // The same for "what about the open cards under it", which a drop can raise as well.
   const [closePrompt, setClosePrompt] = useState<({ taskId: number } & CloseAsk) | null>(null);
-  const [dragOver, setDragOver] = useState<number | null>(null);
+  // A string so each drop target is distinct: the column alone when flat, the lane-and-column when
+  // grouped, where the same status appears once per lane.
+  const [dragOver, setDragOver] = useState<string | null>(null);
   const [dropError, setDropError] = useState("");
   const [dropping, startDrop] = useTransition();
+  const [groupBy, setGroupBy] = useState<GroupBy>("none");
 
   function drop(status: BoardStatus, e: React.DragEvent) {
     e.preventDefault();
@@ -482,38 +508,145 @@ export function Board({ board, canEdit }: { board: BoardData; canEdit: boolean }
     });
   }
 
-  return (
-    <div className="space-y-4">
-      {mayChange && (
-        <div className="flex justify-end">
-          <NewCardDialog board={board} />
-        </div>
-      )}
-      {dropError && <p className="text-sm text-sdc-red-text">{dropError}</p>}
-      <div className={`flex gap-3 overflow-x-auto pb-2 ${dropping ? "opacity-70" : ""}`}>
-        {columns.map((s) => {
-          const tasks = board.tasks.filter((t) => t.statusId === s.id);
-          const over = s.wipLimit != null && tasks.length > s.wipLimit;
-          return (
-            <section
-              key={s.id}
-              aria-label={s.name}
-              onDragOver={(e) => {
-                if (!mayChange || !e.dataTransfer.types.includes(DRAG_TYPE)) return;
-                e.preventDefault();
-                e.dataTransfer.dropEffect = "move";
-                if (dragOver !== s.id) setDragOver(s.id);
-              }}
-              onDragLeave={(e) => {
-                // Leaving for a child of the column is not leaving the column.
-                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(null);
-              }}
-              onDrop={(e) => mayChange && drop(s, e)}
-              className={`flex w-72 shrink-0 flex-col rounded-xl border border-t-4 border-sdc-border p-2 ${COLUMN_TONE[s.category]} ${
-                dragOver === s.id ? "bg-sdc-blue-light ring-2 ring-sdc-blue/40" : "bg-background"
+  // The drag-and-drop wiring a droppable cell needs, keyed so only the cell under the pointer lights up.
+  function dropProps(status: BoardStatus, key: string) {
+    return {
+      onDragOver: (e: React.DragEvent) => {
+        if (!mayChange || !e.dataTransfer.types.includes(DRAG_TYPE)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        if (dragOver !== key) setDragOver(key);
+      },
+      onDragLeave: (e: React.DragEvent) => {
+        // Leaving for a child of the cell is not leaving the cell.
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(null);
+      },
+      onDrop: (e: React.DragEvent) => mayChange && drop(status, e),
+    };
+  }
+
+  const renderCard = (t: BoardTask) => (
+    <Card
+      key={t.id}
+      task={t}
+      board={board}
+      canEdit={mayChange}
+      blockTo={blockPrompt?.taskId === t.id ? blockPrompt.status : null}
+      setBlockTo={(status) => setBlockPrompt(status ? { taskId: t.id, status } : null)}
+      closeAsk={closePrompt?.taskId === t.id ? closePrompt : null}
+      setCloseAsk={(ask) => setClosePrompt(ask ? { taskId: t.id, ...ask } : null)}
+    />
+  );
+
+  // The same three groupings on every board, so the control is where people expect it whatever a
+  // project happens to hold. Grouping by a kind a project has no card of just yields one lane that
+  // gathers everything (a "No epic" catch-all), which is harmless.
+  const grouping = groupBy;
+  const options: [GroupBy, string][] = [
+    ["none", "None"],
+    ["feature", "Feature"],
+    ["epic", "Epic"],
+  ];
+
+  const toolbar = (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center gap-2">
+        <span className="text-sm text-sdc-gray-600">Group by</span>
+        <div className="flex overflow-hidden rounded-md border border-sdc-border text-sm">
+          {options.map(([value, label], i) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={grouping === value}
+              onClick={() => setGroupBy(value)}
+              className={`px-3 py-1.5 ${i > 0 ? "border-l border-sdc-border" : ""} ${
+                grouping === value
+                  ? "bg-sdc-blue font-semibold text-white"
+                  : "bg-white text-sdc-navy hover:bg-sdc-gray-100"
               }`}
             >
-              <h2 className="flex items-center justify-between px-1 pb-2 text-sm font-semibold text-sdc-navy">
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {mayChange && <NewCardDialog board={board} />}
+    </div>
+  );
+
+  // The flat board: one column per status, as it has always been.
+  if (grouping === "none") {
+    return (
+      <div className="space-y-4">
+        {toolbar}
+        {dropError && <p className="text-sm text-sdc-red-text">{dropError}</p>}
+        <div className={`flex gap-3 overflow-x-auto pb-2 ${dropping ? "opacity-70" : ""}`}>
+          {columns.map((s) => {
+            const tasks = board.tasks.filter((t) => t.statusId === s.id);
+            const over = s.wipLimit != null && tasks.length > s.wipLimit;
+            const key = `col-${s.id}`;
+            return (
+              <section
+                key={s.id}
+                aria-label={s.name}
+                {...dropProps(s, key)}
+                className={`flex w-72 shrink-0 flex-col rounded-xl border border-t-4 border-sdc-border p-2 ${COLUMN_TONE[s.category]} ${
+                  dragOver === key ? "bg-sdc-blue-light ring-2 ring-sdc-blue/40" : "bg-background"
+                }`}
+              >
+                <h2 className="flex items-center justify-between px-1 pb-2 text-sm font-semibold text-sdc-navy">
+                  {s.name}
+                  <span
+                    className={`text-xs font-normal ${over ? "font-semibold text-sdc-red-text" : "text-sdc-gray-600"}`}
+                  >
+                    {tasks.length}
+                    {s.wipLimit != null ? ` / ${s.wipLimit}` : ""}
+                  </span>
+                </h2>
+                {/* min-h so an empty column is still something to drop on */}
+                <ul className="flex min-h-16 flex-1 flex-col gap-2">{tasks.map(renderCard)}</ul>
+              </section>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // The grouped board: cards fall into a lane by the epic or feature they sit under. The status
+  // columns run across as before; a card still appears once, in its status, inside its lane.
+  const wantLabel = grouping === "epic" ? "Epic" : "Feature";
+  const byKey = new Map(board.tasks.map((t) => [t.key, t]));
+  const laneOrder: string[] = [];
+  const laneTasks = new Map<string, BoardTask[]>();
+  for (const t of board.tasks) {
+    const lane = laneKeyFor(t, wantLabel, byKey);
+    if (!laneTasks.has(lane)) {
+      laneTasks.set(lane, []);
+      laneOrder.push(lane);
+    }
+    laneTasks.get(lane)!.push(t);
+  }
+  // Real lanes first, then the catch-all for cards with no such ancestor.
+  const lanes = [...laneOrder.filter((k) => k !== NO_LANE), ...(laneTasks.has(NO_LANE) ? [NO_LANE] : [])];
+  const template = { gridTemplateColumns: `200px repeat(${columns.length}, 288px)` };
+
+  return (
+    <div className="space-y-4">
+      {toolbar}
+      {dropError && <p className="text-sm text-sdc-red-text">{dropError}</p>}
+      <div className={`overflow-x-auto pb-2 ${dropping ? "opacity-70" : ""}`}>
+        {/* The column titles, once across the top; the counts are the project totals for the status. */}
+        <div className="grid gap-3" style={template}>
+          <div />
+          {columns.map((s) => {
+            const tasks = board.tasks.filter((t) => t.statusId === s.id);
+            const over = s.wipLimit != null && tasks.length > s.wipLimit;
+            return (
+              <h2
+                key={s.id}
+                className={`flex items-center justify-between rounded-t-md border-t-4 px-2 py-1 text-sm font-semibold text-sdc-navy ${COLUMN_TONE[s.category]}`}
+              >
                 {s.name}
                 <span
                   className={`text-xs font-normal ${over ? "font-semibold text-sdc-red-text" : "text-sdc-gray-600"}`}
@@ -522,22 +655,51 @@ export function Board({ board, canEdit }: { board: BoardData; canEdit: boolean }
                   {s.wipLimit != null ? ` / ${s.wipLimit}` : ""}
                 </span>
               </h2>
-              {/* min-h so an empty column is still something to drop on */}
-              <ul className="flex min-h-16 flex-1 flex-col gap-2">
-                {tasks.map((t) => (
-                  <Card
-                    key={t.id}
-                    task={t}
-                    board={board}
-                    canEdit={mayChange}
-                    blockTo={blockPrompt?.taskId === t.id ? blockPrompt.status : null}
-                    setBlockTo={(status) => setBlockPrompt(status ? { taskId: t.id, status } : null)}
-                    closeAsk={closePrompt?.taskId === t.id ? closePrompt : null}
-                    setCloseAsk={(ask) => setClosePrompt(ask ? { taskId: t.id, ...ask } : null)}
-                  />
-                ))}
-              </ul>
-            </section>
+            );
+          })}
+        </div>
+        {lanes.map((lane) => {
+          const head = lane === NO_LANE ? null : byKey.get(lane);
+          const count = laneTasks.get(lane)!.length;
+          const num = head ? head.key.slice(head.key.lastIndexOf("-") + 1) : null;
+          return (
+            <div key={lane} className="mt-3 grid gap-3" style={template}>
+              {/* The lane label: the epic or feature itself, or the catch-all. */}
+              <div className="self-start rounded-xl border border-l-4 border-sdc-border border-l-sdc-blue bg-background p-2">
+                {head ? (
+                  <>
+                    <Link
+                      href={`/tracker/${board.project.key}/${num}`}
+                      className="font-mono text-xs font-semibold text-sdc-blue hover:underline"
+                    >
+                      {head.key}
+                    </Link>
+                    <p className="mt-0.5 text-sm font-semibold text-sdc-navy">{head.title}</p>
+                  </>
+                ) : (
+                  <p className="text-sm font-semibold text-sdc-navy">No {wantLabel.toLowerCase()}</p>
+                )}
+                <p className="mt-1 text-xs text-sdc-gray-600">
+                  {count} {count === 1 ? "card" : "cards"}
+                </p>
+              </div>
+              {columns.map((s) => {
+                const cell = laneTasks.get(lane)!.filter((t) => t.statusId === s.id);
+                const key = `${lane}::${s.id}`;
+                return (
+                  <section
+                    key={s.id}
+                    aria-label={`${head ? head.key : `No ${wantLabel.toLowerCase()}`} · ${s.name}`}
+                    {...dropProps(s, key)}
+                    className={`rounded-xl border border-sdc-border p-2 ${
+                      dragOver === key ? "bg-sdc-blue-light ring-2 ring-sdc-blue/40" : "bg-background"
+                    }`}
+                  >
+                    <ul className="flex min-h-16 flex-col gap-2">{cell.map(renderCard)}</ul>
+                  </section>
+                );
+              })}
+            </div>
           );
         })}
       </div>

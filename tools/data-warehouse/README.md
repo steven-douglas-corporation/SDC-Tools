@@ -37,7 +37,8 @@ Most urgent first.
 ```
 sql/      01_schema.sql             tracking tables (integration) and raw layer (raw_paylocity)
           02_paylocity_staging.sql  typed staging views (paylocity)
-          03_dimensions.sql         dimension.date, employee, customer, vendor, job, lifecycle, milestone and their loads
+          03_dimensions.sql         dimension.date, employee, customer, vendor, job, lifecycle, milestone and their loads,
+                                    reference (family → team)
           04_facts.sql              fact.job_hours, part_purchase, invoice, job_milestone, job_summary, their loads,
                                     and integration.refresh_warehouse()
           05_access.sql             read-only login for the reports app (reports_app)
@@ -45,7 +46,12 @@ sql/      01_schema.sql             tracking tables (integration) and raw layer 
           07_monitoring.sql         expected jobs, holidays, integration.job_health (see Monitoring)
           08_catalog.sql            the model's design as data (see The catalog); re-run 05 after it
           09_total_eto_raw.sql      the Total ETO copy's expected-job row
-          10_total_eto_staging.sql  Total ETO staging (total_eto), as functions; run it BEFORE 03 and 04, which call it
+          10_deploy_history.sql     integration.deploy and integration.deploy_pull_request: what the server updater
+                                    deployed and when (docs/RUNBOOK.md, "Deploy history"); re-run 05 after it
+          11_pull_request.sql       integration.pull_request: every pull request merged to master, who wrote it
+                                    and how many lines it changed; re-run 05 after it
+          12_total_eto_staging.sql  Total ETO staging (total_eto), as functions. The loads in 03 and 04 call
+                                    them when the refresh runs, so it must be applied before the next refresh
           (all safe to re-run; apply in order)
 catalog/  model.toml (the model's design), load_catalog.py and its tests
 checks/   read-only queries to run after a change or when something looks off (temp_punches.sql)
@@ -64,6 +70,7 @@ join across databases in a query.
 | Raw | `raw_paylocity` | `file_row`: every row of every file as delivered, as JSON keyed by the sheet's own headers. Never interpreted, so a new or changed report never breaks the load |
 | Raw | `raw_total_eto` | A copy of Total ETO's tables, one warehouse table per source table, replaced whole on every run. **Copied hourly since 2026-12-02**: see [Total ETO copy](#total-eto-copy) |
 | Staging | `paylocity` | One view per report, typed (dates, numbers, true/false) with parsed codes beside the original text. Source-faithful: no business rules beyond picking the authoritative file for each year of hours |
+| Reference | `reference` | Small lookups we own, not delivered by a source: `team` and `position_family_team`. Edited by hand; seeded only when a row is missing |
 | Dimensions | `dimension` | `date` (2015–2035). `employee`: full history, a new version whenever a tracked attribute changes, soft delete when someone leaves the roster. `job`, `customer` and `vendor` (since 2026-12-03): one row each, overwritten when the source changes: see [Jobs, customers, vendors and the Total ETO facts](#jobs-customers-vendors-and-the-total-eto-facts). Every dimension has an Unknown row, key -1 |
 | Facts | `fact` | `job_hours`: one row per Paylocity punch, keyed to the employee version in effect on the work date, Travel relabelled (Not Defined → Concord, TRAVEL → Travel), plus the pre-Paylocity migration snapshot unpivoted to one row per job and section-function (Employee Unknown, date 2025-01-31). Punches are loaded by replacing whole years, since they have no ID. **Total with `WHERE NOT superseded_by_snapshot`**: January 2025 punches on snapshot jobs are already inside the snapshot. See [HOURS-RULES.md](HOURS-RULES.md). `part_purchase`: one Total ETO purchase order line. `invoice`: one customer invoice line |
 
@@ -138,7 +145,7 @@ milestone's date is worked out is in `fact.load_job_milestone` and described on 
 - 17 jobs have a later stage dated before an earlier one or skip one (parts received
   with no BOM release, for example). They are loaded as they are.
 
-**Total ETO staging is functions, not views** (`sql/10_total_eto_staging.sql`):
+**Total ETO staging is functions, not views** (`sql/12_total_eto_staging.sql`):
 `SELECT * FROM total_eto.project()`, `total_eto.job_event()`. A view over a raw table
 would stop the hourly copy replacing that table. The older loads (customer, vendor, job,
 part purchase, invoice) still read `raw_total_eto` directly and are to be moved onto
@@ -195,12 +202,54 @@ different position column, which would have looked like a position change for ev
 Hours dated before the history starts are keyed to the employee's earliest version.
 
 Still to come: a job dimension matched to Total ETO's job master (punches keep
-`job_code` / `job_number` until then), and the position-family dimension. Eight position
-codes sit in more than one family, so that dimension needs a decision on how to handle them.
+`job_code` / `job_number` until then).
+
+### Employee department, position family and team (2026-12-02)
+
+`dimension.employee` carries ten more tracked attributes. A change in any of them starts
+a new version, like the others.
+
+| Column | What it is | Filled from |
+|---|---|---|
+| `position_family_code`, `position_family` | The family the person's position is in | Paylocity's Position_Families report, as it stood when the roster was taken. A code in several families: 500 (Service) decides, otherwise the lowest number. Family 100 (Leadership) is used only when it is the code's only family |
+| `team_code`, `team` | Where the person sits by reporting line. **The column to use when a report says "department" or "team"** | The team rule (below) and `reference.position_family_team` |
+| `billing_group` | The team's group: Engineering, Shop, PM, ... | `reference.team` |
+| `department`, `hire_date`, `termination_date`, `employment_status` | HR's own record | **NULL today.** The roster report doesn't carry them; they fill in on the first file that has columns headed exactly `Department`, `Hire Date`, `Termination Date`, `Employment Status` |
+| `is_team_override` | The team was set by hand, not by the rule | **NULL today.** Hand-set teams live in the reports app and aren't copied here yet |
+
+**The team rule** is the reports app's (`apps/reports/src/lib/team-resolution.ts`), in SQL as
+`dimension.resolve_employee_team(roster file, families file)`: Leadership gets no team;
+everyone else takes the team of their branch head (follow "reports to" upward until the next
+person up is Leadership or missing); if the branch head's family has no team, the person's own
+family decides. Because a team depends on the people above, someone's team can change, and
+start a new version, when only their manager's record changed.
+
+**Which team a family means** is data now: `reference.position_family_team` (family → team)
+and `reference.team` (team → name and billing group). They were seeded from the reports
+app's code, which still has its own copy: change both until the app reads these.
+
+**Known gaps** against the reports app, until its data is copied here: position-family
+overrides (codes Paylocity's report lacks) and a team set by hand on one person. Checked
+read-only against the live roster on 2026-12-02: of 87 active people, 77 get a team (all
+through their branch head), 5 are Leadership, and 5 get none. Across the 87, 3 have no
+position code and 4 have a code that is in no family.
+
+**To apply:** as `dw_loader`, `02_paylocity_staging.sql`, `03_dimensions.sql`, `04_facts.sql`;
+then `05_access.sql` as an admin (the new `reference` schema needs its read grant). On a
+database still in mixed case, do the rename below first. The next load then gives every
+employee a new version carrying the new attributes. To have the history since 2026-10-02
+show them too, run once:
+
+```sql
+SELECT integration.rebuild_employee_history();
+```
+
+It replays every roster and reloads the job hours in one transaction. Every `employee_key`
+is issued again, so check first that nothing outside `fact.job_hours` has stored one.
 
 Staging views: `employee_information` (current roster), `employee_information_snapshot`
 (every daily roster), `job_hours`, `temp_punch`, `paid_expense` (all daily files combined, overlap
-removed), `position_family`, `hiring_position`. Which file owns
+removed), `position_family` (latest file), `position_family_snapshot` (every file), `hiring_position`. Which file owns
 which years of hours is the `paylocity.job_hours_source` table; add a row when a new
 yearly archive file appears.
 
@@ -384,6 +433,7 @@ their Windows account name as the login (e.g. `dbelliveau`). Who has access is
 | `dw_loader` | The loader | Owns the database and its objects | Password |
 | `reports_app` | The reports app | Read-only | Password |
 | `reports_dev` | A developer laptop running the reports app | Read-only: a member of `reports_app`, so it has exactly its rights | Password |
+| `deploy_recorder` | The server updater, for the deploy history | Reads and adds rows in `integration.deploy` and `integration.deploy_pull_request`; nothing else, and no changing or removing a row | Password |
 | `postgres` | Built-in admin | Superuser | Password, on the server only |
 
 `reports_dev` was added on 2026-11-15 so that a development copy of the reports app never needs the
@@ -502,21 +552,26 @@ database instead:
 Power BI also reads Job Sales, Job Ledger and Project Planner workbooks from that
 SharePoint site. Those aren't on the SFTP server, so check whether the same flow fed them.
 
-## Open item: backups (not set up yet)
+## Backups (partly done)
 
-Nothing under `D:\DataWarehouse` is backed up, and since the 2026-10-04 cut-over it holds
-the only copies of the Paylocity data: the database (`pgdata`) and the original files
-(`paylocity\archive`). A disk failure on SERVER-APP1 would lose that history for good.
+Since the 2026-10-04 cut-over `D:\DataWarehouse` holds the only copies of the Paylocity data: the
+database (`pgdata`) and the original files (`paylocity\archive`). A disk failure on SERVER-APP1 would
+lose that history for good.
 
-Recommended (logged 2026-10-04, not yet done):
+**Done (2026-12-02):** a nightly `pg_dump` of `DataWarehouse` (custom format) and the roles, taken at
+19:00 by the Windows task "SDC Nightly DB Backup" together with every MySQL database, into
+`D:\Backups\postgres`. See [`tools/backup/README.md`](../backup/README.md) and the runbook. A restore
+into a scratch database was tested against the live data.
 
-1. **Nightly database dump**, after the 06:30 load, e.g. 07:30:
-   `pg_dump -h localhost -U postgres -Fc -f <backup folder>\DataWarehouse_yyyymmdd.dump DataWarehouse`
-   (custom format: compressed, restorable table by table with `pg_restore`).
-2. **Copy the archive folder** (`D:\DataWarehouse\paylocity\archive`) to the same backup location.
-3. **The backup location must be off this machine:** a file share on another server, or cloud
-   storage. Keep at least 30 daily dumps plus month-end dumps for a year.
-4. **Test a restore** into a scratch database once, then quarterly.
+**Still open:**
+
+1. **An off-machine copy.** The dumps are on `D:` of the same server. They need a copy on a file share
+   on another server, or cloud storage.
+2. **The archive folder** (`D:\DataWarehouse\paylocity\archive`) is not backed up. Copy it to the same
+   backup location.
+3. **Longer retention.** The task keeps 7 days. This README recommended at least 30 daily dumps plus
+   month-end dumps for a year; that needs the off-machine copy.
+4. **A test restore every quarter** (one was done on 2026-12-02).
 
 ## Setup still to do (needs an admin PowerShell)
 

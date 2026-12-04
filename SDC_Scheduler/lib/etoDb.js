@@ -173,6 +173,7 @@ async function getPoDetailsMulti(projectIds) {
       poh.PurchaseDate,
       poh.PurchaseDateRequired,
       poh.PurchaseDateRevised,
+      poh.PurchaseOrderHeaderCustom2 AS Tracking,
       c.CName AS Supplier,
       pod.PurchaseDetailID,
       pod.ItemID,
@@ -648,6 +649,13 @@ function isoDate(d) {
   return isNaN(dt) ? null : dt.toISOString().slice(0, 10);
 }
 
+// ETO's tracking text for a PO, trimmed; null when blank. Kept whole: the field
+// is free text and can hold several numbers (vendor_pos.tracking is TEXT).
+function etoTracking(v) {
+  const s = v == null ? '' : String(v).trim();
+  return s || null;
+}
+
 /**
  * Pull PO lines from ETO, roll them up one-row-per-PO, upsert into vendor_pos.
  *
@@ -664,9 +672,15 @@ function isoDate(d) {
  * it's the truthful estimate when present.
  *
  * ETO owns: vendor, po_date, eta, po_price, partial, complete,
- *           delivery_date, completed_on.
+ *           delivery_date, completed_on, tracking.
  * PMs own (never touched on existing rows): priority, pm, comments,
- *           tracking, ship_date, lead_time, sort_order.
+ *           ship_date, lead_time, sort_order.
+ *
+ * Tracking (DEVPRAC-12): Total ETO is the one place it is entered, on the PO
+ * header (custom field 2, the same field Reports reads). When ETO has it, the
+ * row shows ETO's and tracking_from_eto = 1. When ETO has none, whatever was
+ * typed in the Scheduler before stays on the row with tracking_from_eto = 0,
+ * so nothing disappears and purchasing can see what still has to go into ETO.
  *
  * Calls are SERIALIZED: the manual "Sync" button and the 30-min cron could
  * otherwise overlap and both SELECT-miss then INSERT the same PO (a duplicate
@@ -718,6 +732,7 @@ async function _doSyncVendorPOs(mysqlPool, scope = 'linked') {
         po_date: isoDate(r.PurchaseDate),
         headerDue: r.PurchaseDateRevised || r.PurchaseDateRequired,
         headerReq: r.PurchaseDateRequired,
+        tracking: etoTracking(r.Tracking),
         lines: [],
       });
     }
@@ -759,22 +774,25 @@ async function _doSyncVendorPOs(mysqlPool, scope = 'linked') {
 
     if (!existing) {
       await mysqlPool.query(
-        `INSERT INTO vendor_pos (po, job, vendor, po_date, eta, eta_original, po_price, partial, complete, delivery_date, completed_on, eto_synced)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        `INSERT INTO vendor_pos (po, job, vendor, po_date, eta, eta_original, po_price, partial, complete, delivery_date, completed_on, tracking, tracking_from_eto, eto_synced)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
         [agg.po, agg.job, agg.vendor, agg.po_date, eta, etaOriginal, poPrice ? poPrice.toFixed(2) : null,
-         partial, complete, deliveryDate, complete ? deliveryDate : null]
+         partial, complete, deliveryDate, complete ? deliveryDate : null,
+         agg.tracking, agg.tracking ? 1 : 0]
       );
       created++;
     } else {
       await mysqlPool.query(
         `UPDATE vendor_pos SET vendor = ?, po_date = ?, eta = ?, eta_original = ?, po_price = ?,
-           partial = ?, complete = ?, delivery_date = ?, completed_on = ?, eto_synced = 1
+           partial = ?, complete = ?, delivery_date = ?, completed_on = ?,
+           tracking = ?, tracking_from_eto = ?, eto_synced = 1
          WHERE id = ?`,
         [agg.vendor ?? existing.vendor, agg.po_date ?? existing.po_date, eta ?? existing.eta,
          etaOriginal ?? existing.eta_original,
          poPrice ? poPrice.toFixed(2) : existing.po_price,
          partial, complete, deliveryDate ?? existing.delivery_date,
          complete ? (deliveryDate ?? existing.completed_on) : null,
+         agg.tracking ?? existing.tracking, agg.tracking ? 1 : 0,
          existing.id]
       );
       updated++;

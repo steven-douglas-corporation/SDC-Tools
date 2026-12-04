@@ -384,6 +384,12 @@ see. Both permissions ship off for every role, so on a fresh deploy that is ELT 
 - **People and time** (`/tracker/people`): the length of a normal project day, a figure of their
   own for anyone whose day is shorter, time off, and company holidays. ELT sets the default,
   other people's hours and the holidays; anyone can enter their own time off.
+- **Topics** (`/tracker/topics`, migration 0015): the company's one list of topics, the parts of
+  the business that work is grouped by. A project is given a topic on its Settings tab (optional,
+  logged like its departments). Whoever may arrange the portfolio adds, rewords and retires
+  topics; none is ever deleted. A pull request can be given a topic by its number
+  (`tracker.pull_request_topic`), which is what the "By topic" view of Version History counts;
+  one without is counted under "No topic".
 - After every change the quick forecast is re-run, so the dates on screen are never older than
   the last edit. The simulation is never run from a screen.
 - A quick run drops the last simulation's P50 and P80 when they can no longer be true (made for

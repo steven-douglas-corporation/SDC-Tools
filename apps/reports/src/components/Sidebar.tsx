@@ -14,7 +14,7 @@ import { decideCrossAppNav, insideShell, reportCrossAppNavError } from "@/lib/sh
 import { useToast } from "@/components/ui/Toast";
 import { ToolLauncher } from "@/components/ToolLauncher";
 import { SettingsMenu } from "@/components/SettingsMenu";
-import { toolForPath, toolsFor, type AreaId } from "@/lib/tools";
+import { homeHasChoices, toolForPath, toolsFor, type AreaId } from "@/lib/tools";
 import {
   applyNavOrder,
   moveItem,
@@ -24,7 +24,7 @@ import {
   clearNavOrder,
   NO_NAV_ORDER,
 } from "@/lib/nav-order";
-import { appVersionLabel } from "@/lib/app-version";
+import { appBuildLabel, appVersionLabel } from "@/lib/app-version";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { isEtcDirty } from "@/lib/etc-dirty-tracker";
 import { AppZoom } from "@/components/AppZoom";
@@ -395,6 +395,20 @@ const ADMIN_GROUP: NavGroup = {
         </Icon>
       ),
     },
+    // Version History (2026-12-03): what was deployed to the server and when. A record that is
+    // read, like the two above, and about every tool. Open to everyone (OPEN_TO_ALL_PATHS in
+    // lib/route-permissions.ts), like Feedback.
+    {
+      href: "/admin/version-history",
+      label: "Version History",
+      isActive: (p) => p === "/admin/version-history",
+      icon: (
+        <Icon>
+          <circle cx="8" cy="8" r="5.75" />
+          <path d="M8 4.75 V8 L10.25 9.5" strokeLinecap="round" strokeLinejoin="round" />
+        </Icon>
+      ),
+    },
   ],
 };
 
@@ -492,6 +506,9 @@ export default function Sidebar({
   const onHome = sidebarPath === "/";
   // Where the launcher's Admin entry leads: the first Admin page this person may open.
   const adminHref = ADMIN_GROUP.items.find((i) => visibleHrefs.includes(i.gate ?? i.href))?.href;
+  // Whether home has a choice to offer, by the rule the home page itself uses (app/(app)/page.tsx
+  // sends someone with one tool and no Admin tile straight to that tool).
+  const hasHome = homeHasChoices(visibleHrefs);
 
   // The SAME list, shared with the workspace's tab bar so its "+" and Split View
   // pickers offer exactly the pages this sidebar shows — a route offered there and
@@ -724,7 +741,7 @@ export default function Sidebar({
           single tool straight to it. */}
       <Link
         href="/"
-        title="All tools"
+        title="All applications"
         className={`flex min-w-0 items-center gap-[11px] pt-5 ${
           collapsed ? "justify-center px-0 pb-2" : "flex-1 px-[18px] pb-[18px]"
         }`}
@@ -782,6 +799,7 @@ export default function Sidebar({
           tools={tools}
           current={currentTool}
           adminHref={adminHref}
+          home={hasHome}
           collapsed={collapsed}
           railItemClass={RAIL_ITEM}
           scheduler={
@@ -1250,20 +1268,24 @@ export default function Sidebar({
 
         {/* The running application version. In the sidebar, so it is on every tab
             without each page having to render it, and sourced from
-            lib/app-version.ts — which reads the ONE value in package.json — so no
-            component can ever report a different number.
+            lib/app-version.ts, so no component can ever report a different one.
+            It gives the version and when the app was last updated, and leads to
+            Version History, which lists what each update carried.
             Collapsed it is `sr-only`: a version string does not fit in a 60px rail
             (§46.2 lists it among the things that must not appear clipped), but it is the
             first thing anyone is asked for in a bug report, so it stays reachable to a
             screen reader and in the tooltip rather than being unmounted. */}
-        <div
+        <Link
+          href="/admin/version-history"
           className={
-            collapsed ? "sr-only" : "border-t border-[#12314F] px-[10px] pt-2 text-label text-[#5A7391]"
+            collapsed
+              ? "sr-only"
+              : "block border-t border-[#12314F] px-[10px] pt-2 text-label text-[#5A7391] underline-offset-2 hover:text-white hover:underline"
           }
-          title={`SDC Projects Reports ${appVersionLabel()}`}
+          title={`SDC Projects Reports ${appVersionLabel()}. See what each update included.`}
         >
-          {appVersionLabel()}
-        </div>
+          {appBuildLabel()}
+        </Link>
       </div>
 
       {/* ── The nav item's context menu (2026-09-03) ────────────────────────────

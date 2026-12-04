@@ -18,6 +18,7 @@ commit to master as a deploy, because it is one.
 | `tools/powerbi` | Power BI report sources and the MCP server | not a service |
 | `tools/data-warehouse` | PostgreSQL warehouse: SQL, Paylocity loader, roadmap | scheduled task on the server |
 | `tools/share-inventory` | Metadata crawl of the company shares (Python, standard library) | run by hand |
+| `tools/backup` | Nightly MySQL and DataWarehouse backup script and its task setup | scheduled task on the server |
 | `packages/` | Code shared by two or more apps | — |
 | `scripts/` | Server updater, release and repo-wide checks | pm2 `sdc-updater-hub` |
 | `docs/` | Architecture, ports, runbook, decisions (`docs/adr`) | — |

@@ -26,7 +26,8 @@
 
 const fs           = require('fs');
 const path         = require('path');
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
+const record       = require('./deploy-record.js');
 
 const GITHUB_OWNER      = 'steven-douglas-corporation';
 const GITHUB_REPO       = 'SDC-Tools';
@@ -78,6 +79,53 @@ function getRemoteSha() {
 let consecutiveFailures = 0;
 const ALERT_AFTER_FAILURES = 3;   // ~15 minutes at CHECK_INTERVAL_MS
 
+// git with a list of arguments and no shell, for the deploy record (see deploy-record.js).
+function git(args) {
+  return execFileSync('git', args, { cwd: REPO_DIR, stdio: 'pipe', timeout: 60 * 1000 }).toString();
+}
+
+// The last deploy record written, so a failure that repeats every five minutes is written once.
+let lastRecorded = null;
+
+// Writes the deploy record. Everything here is best-effort: a deploy is never failed, delayed
+// or retried because its record could not be written.
+function writeRecord(deploy, error) {
+  try {
+    record.finishDeploy(deploy, {
+      after:   getLocalHead(),
+      error,
+      changes: record.changesBetween(git, deploy.before, deploy.target),
+    });
+    if (record.sameFailure(lastRecorded, deploy)) return;
+    if (record.appendDeploy(REPO_DIR, deploy, log)) {
+      lastRecorded = deploy;
+      log(`Deploy recorded (${deploy.outcome}, ${deploy.pullRequests.length} pull request(s)).`);
+    }
+  } catch (e) {
+    log(`Could not write the deploy record (the deploy itself is unaffected): ${e && e.message}`);
+  }
+  loadRecordsIntoDatabase();
+}
+
+// Copies the deploy records into the DataWarehouse (apps/reports/scripts/load-deploy-history.mjs),
+// which adds only the ones not yet there, so a load that fails is made up after the next deploy.
+// The file written above stays the first record; this is best-effort like it, and bounded:
+// a database that does not answer costs a deploy's end 60 seconds at most, after every app is
+// already back up.
+function loadRecordsIntoDatabase() {
+  const reportsDir = path.join(REPO_DIR, 'apps', 'reports');
+  if (!fs.existsSync(path.join(reportsDir, 'scripts', 'load-deploy-history.mjs'))) return;
+  try {
+    const said = execFileSync('node', ['scripts/load-deploy-history.mjs'], {
+      cwd: reportsDir, stdio: 'pipe', timeout: 60 * 1000,
+    }).toString().trim();
+    if (said) log(said.split(/\r?\n/).pop());
+  } catch (e) {
+    const said = String((e && e.stdout) || '').trim().split(/\r?\n/).pop();
+    log(said || `Deploy history not loaded into the database (the deploy itself is unaffected): ${record.firstLine(e && e.message)}`);
+  }
+}
+
 function isProtected(file) {
   return PROTECTED.some(p => file === p || file.startsWith(p));
 }
@@ -118,6 +166,9 @@ async function checkAndUpdate() {
 
   log(`Updates available (${localSha ? localSha.slice(0, 7) : '?'} → ${remoteSha.slice(0, 7)}). Pulling selectively…`);
   isUpdating = true;
+  // The record of this deploy (scripts/deploy-record.js). Stays null until it is known that
+  // there is something to deploy, so a skipped check writes nothing.
+  let deploy = null;
 
   try {
     // 1. Fetch latest refs from remote
@@ -152,6 +203,7 @@ async function checkAndUpdate() {
       isUpdating = false;
       return;
     }
+    deploy = record.startDeploy(localSha, remoteSha);
 
     // 2. List all files that changed between local HEAD and remote
     let changedFiles = [];
@@ -165,6 +217,8 @@ async function checkAndUpdate() {
     // 3. Split into monorepo-owned vs per-app-updater-owned
     const monorepoFiles = changedFiles.filter(f => !isProtected(f));
     const skippedCount  = changedFiles.length - monorepoFiles.length;
+    deploy.filesChanged = changedFiles.length;
+    deploy.filesSkipped = skippedCount;
     if (skippedCount > 0) {
       log(`Skipping ${skippedCount} file(s) in per-app-updater dirs (statelogic).`);
     }
@@ -197,6 +251,7 @@ async function checkAndUpdate() {
     if (monorepoFiles.some(f => f === 'package.json' || f === 'package-lock.json' || f === 'SDC_Scheduler/package.json' || f === 'SDC_Scheduler/package-lock.json')) {
       log('package.json changed — running npm install…');
       run('npm install --include=dev');
+      record.noteStep(deploy, 'Install dependencies', true);
     }
 
     // 7. Rebuild any owned app whose frontend sources changed.
@@ -232,7 +287,9 @@ async function checkAndUpdate() {
       // logged loudly.
       try {
         run(`npm run ${script} --prefix ${prefix.slice(0, -1)}`);
+        record.noteStep(deploy, `Build ${name}`, true);
       } catch (buildErr) {
+        record.noteStep(deploy, `Build ${name}`, false, buildErr.message);
         log(`  ${name} frontend build FAILED: ${buildErr.message} — serving the previous bundle.`);
       }
     }
@@ -313,7 +370,9 @@ async function checkAndUpdate() {
         try {
           run('node scripts/deploy.mjs build', inApp);
           built = true;
+          record.noteStep(deploy, 'Build Reports', true);
         } catch (buildErr) {
+          record.noteStep(deploy, 'Build Reports', false, buildErr.message);
           // The app was never stopped, so it is still serving its previous build.
           log(`  Reports build FAILED: ${buildErr.message}`);
           log('  Reports is still running on its previous build — fix and re-push.');
@@ -321,7 +380,10 @@ async function checkAndUpdate() {
         if (built) {
           try {
             run('node scripts/deploy.mjs activate', inApp);
+            record.noteStep(deploy, 'Switch Reports to the new build', true);
+            deploy.restarted.push('sdc-reports');
           } catch (activateErr) {
+            record.noteStep(deploy, 'Switch Reports to the new build', false, activateErr.message);
             // activate exits non-zero for a rollback too: the app is then up on the old
             // build, but the deploy did not take and must not read as success.
             log(`  Reports switch did not complete: ${activateErr.message}`);
@@ -355,7 +417,9 @@ async function checkAndUpdate() {
           run('npx prisma generate', inApp);
           run(hasDeployScripts ? 'node scripts/deploy.mjs build' : 'npm run build', inApp);
           built = true;
+          record.noteStep(deploy, 'Install, migrate and build Reports', true);
         } catch (reportsErr) {
+          record.noteStep(deploy, 'Install, migrate and build Reports', false, reportsErr.message);
           // Loud, and NOT fatal: the app must still come back up rather than being left
           // stopped by a failed deploy. The failed build went into the spare directory,
           // so `restart` brings it back on the build that was already serving.
@@ -369,7 +433,10 @@ async function checkAndUpdate() {
           } else {
             run('pm2 start sdc-reports');
           }
+          record.noteStep(deploy, built ? 'Start Reports on the new build' : 'Restart Reports on its previous build', true);
+          deploy.restarted.push('sdc-reports');
         } catch (startErr) {
+          record.noteStep(deploy, 'Start Reports', false, startErr.message);
           log(`  Reports start FAILED: ${startErr.message} — MANUAL START REQUIRED.`);
         }
       }
@@ -390,13 +457,17 @@ async function checkAndUpdate() {
       `pm2 restart ${restartApps.join(' ')} --update-env`,
       { cwd: REPO_DIR, stdio: 'inherit' }
     );
+    record.noteStep(deploy, 'Restart apps', true);
+    deploy.restarted.push(...restartApps);
 
     const newHead = getLocalHead();
     log(`Deploy complete. Now at: ${newHead ? newHead.slice(0, 7) : 'unknown'}`);
+    writeRecord(deploy, null);
 
   } catch (e) {
     log(`Update failed: ${e.message}`);
     if (e.stack) log(e.stack.split('\n').slice(1, 3).join(' '));
+    if (deploy) writeRecord(deploy, e);
   } finally {
     isUpdating = false;
   }

@@ -1,0 +1,14 @@
+{
+  "name": "sdc-notify",
+  "version": "0.1.0",
+  "private": true,
+  "description": "One place every SDC Tools job and app reports failures to: Teams first, email as fallback, and check-ins for jobs that must run.",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

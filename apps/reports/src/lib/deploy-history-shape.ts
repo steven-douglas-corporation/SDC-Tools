@@ -1,0 +1,157 @@
+// What the Version History page shows, worked out from the rows of integration.deploy and
+// integration.deploy_pull_request (tools/data-warehouse/sql/10_deploy_history.sql). No database
+// and no server-only code here, so it can be tested on its own.
+
+export const GITHUB_REPO_URL = "https://github.com/steven-douglas-corporation/SDC-Tools";
+
+export type DeployOutcome = "ok" | "partial" | "failed";
+
+/** integration.deploy, as the reader selects it. */
+export interface DeployRow {
+  deployId: string | number;
+  startedAt: Date | string;
+  durationMs: number;
+  beforeCommit: string | null;
+  targetCommit: string | null;
+  afterCommit: string | null;
+  outcome: string;
+  errorMessage: string | null;
+  steps: unknown;
+  restarted: unknown;
+  otherCommits: unknown;
+  isApproximate: boolean;
+}
+
+/** integration.deploy_pull_request, as the reader selects it. */
+export interface DeployPullRequestRow {
+  deployId: string | number;
+  number: number;
+  title: string;
+  author: string;
+}
+
+export interface DeployStep {
+  step: string;
+  ok: boolean;
+  detail: string | null;
+}
+
+export interface DeployPullRequest {
+  number: number;
+  title: string;
+  author: string;
+  url: string;
+}
+
+export interface Deploy {
+  id: string;
+  startedAt: Date;
+  durationMs: number;
+  outcome: DeployOutcome;
+  /** What stopped it, when it failed. */
+  error: string | null;
+  steps: DeployStep[];
+  restarted: string[];
+  pullRequests: DeployPullRequest[];
+  /** Commits that reached master with no pull request. */
+  otherCommits: number;
+  /** The commit the server ended on, shortened, and where to see it. */
+  commit: { short: string; url: string } | null;
+  /** Everything that changed, on GitHub. Null when the server did not move. */
+  compareUrl: string | null;
+  /** Worked out later from git history, not recorded when it happened. */
+  approximate: boolean;
+}
+
+const COMMIT = /^[0-9a-f]{40}$/;
+const isCommit = (value: string | null): value is string => typeof value === "string" && COMMIT.test(value);
+
+function readSteps(value: unknown): DeployStep[] {
+  if (!Array.isArray(value)) return [];
+  const steps: DeployStep[] = [];
+  for (const item of value as Record<string, unknown>[]) {
+    if (typeof item?.step !== "string") continue;
+    steps.push({ step: item.step, ok: item.ok === true, detail: typeof item.detail === "string" ? item.detail : null });
+  }
+  return steps;
+}
+
+/** Deploys in the order the rows came, each with its pull requests in the order theirs came. */
+export function shapeDeploys(rows: DeployRow[], pullRequestRows: DeployPullRequestRow[]): Deploy[] {
+  const pullRequests = new Map<string, DeployPullRequest[]>();
+  for (const pr of pullRequestRows) {
+    const key = String(pr.deployId);
+    const list = pullRequests.get(key) ?? [];
+    list.push({ number: pr.number, title: pr.title, author: pr.author, url: `${GITHUB_REPO_URL}/pull/${pr.number}` });
+    pullRequests.set(key, list);
+  }
+  return rows.map((row) => {
+    const id = String(row.deployId);
+    const moved = isCommit(row.beforeCommit) && isCommit(row.afterCommit) && row.beforeCommit !== row.afterCommit;
+    return {
+      id,
+      startedAt: new Date(row.startedAt),
+      durationMs: row.durationMs,
+      // A value this code does not know is shown as the worst case, not hidden as the best.
+      outcome: row.outcome === "ok" || row.outcome === "partial" ? row.outcome : "failed",
+      error: row.errorMessage,
+      steps: readSteps(row.steps),
+      restarted: Array.isArray(row.restarted) ? row.restarted.filter((a): a is string => typeof a === "string") : [],
+      pullRequests: pullRequests.get(id) ?? [],
+      otherCommits: Array.isArray(row.otherCommits) ? row.otherCommits.length : 0,
+      commit: isCommit(row.afterCommit)
+        ? { short: row.afterCommit.slice(0, 7), url: `${GITHUB_REPO_URL}/commit/${row.afterCommit}` }
+        : null,
+      compareUrl: moved ? `${GITHUB_REPO_URL}/compare/${row.beforeCommit}...${row.afterCommit}` : null,
+      approximate: row.isApproximate,
+    };
+  });
+}
+
+export const OUTCOME_LABEL: Record<DeployOutcome, string> = {
+  ok: "Deployed",
+  partial: "Deployed, with a problem",
+  failed: "Failed",
+};
+
+/**
+ * What the page calls a deploy. One worked out later from the server's git log is "Updated":
+ * the code arrived then, but whether the build and restart worked was not recorded, so it is
+ * not called Deployed.
+ */
+export const outcomeLabel = (deploy: Pick<Deploy, "outcome" | "approximate">): string =>
+  deploy.approximate ? "Updated" : OUTCOME_LABEL[deploy.outcome];
+
+/** "45 s", "1 min 30 s", "12 min". */
+export function formatDuration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest === 0 || minutes >= 10 ? `${minutes} min` : `${minutes} min ${rest} s`;
+}
+
+// SDC's local time, named rather than taken from the server (see lib/audit-time.ts).
+const DAY = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  weekday: "long",
+  month: "long",
+  day: "numeric",
+  year: "numeric",
+});
+const TIME = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+
+export const formatDeployDay = (at: Date): string => DAY.format(at);
+export const formatDeployTime = (at: Date): string => TIME.format(at);
+
+/** Deploys under the day they happened on, keeping their order. */
+export function groupByDay(deploys: Deploy[]): { day: string; deploys: Deploy[] }[] {
+  const days: { day: string; deploys: Deploy[] }[] = [];
+  for (const deploy of deploys) {
+    const day = formatDeployDay(deploy.startedAt);
+    const last = days[days.length - 1];
+    if (last && last.day === day) last.deploys.push(deploy);
+    else days.push({ day, deploys: [deploy] });
+  }
+  return days;
+}

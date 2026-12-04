@@ -152,7 +152,117 @@ function sampleLines(n: number): PartsCostLine[] {
   return out.sort((a, b) => (b.purchaseDate ?? "").localeCompare(a.purchaseDate ?? ""));
 }
 
+/**
+ * A fake job's parts lines, each PO line with an item id (Total ETO's ItemID) like the real
+ * feed: one per part number, `job * 10000 + 100 + n` in the order part numbers first appear,
+ * the same ids the fake BOM gives the same parts (dev-fake-bom.ts), so Open POs' Split by
+ * assembly joins PO lines to BOM parts locally as it does live. Extra Costs keep none.
+ */
 export function fakePartsLines(jobId: string): PartsCostLine[] {
+  const lines = addReorderPo(jobId, rawFakePartsLines(jobId));
+  const base = Number(jobId) * 10_000;
+  const ids = new Map<string, number>();
+  const withIds = lines.map((l) => {
+    if (!l.poNumber || !l.partNumber) return l;
+    let id = ids.get(l.partNumber);
+    if (id == null) ids.set(l.partNumber, (id = base + 100 + ids.size));
+    return { ...l, itemId: id };
+  });
+  return shareAPo(jobId, withIds);
+}
+
+// ── A re-order of a part the job already has, with a $0 shipping line (2026-12-03) ──────────
+//
+// By request, to see how Open POs shows a case found live (PO 107664): a PO ordering 3 more
+// of a BOM part the job has already received on an earlier PO, nothing of it here yet, plus
+// a Shipping line of 189 at $0. The BOM's need for the part does not grow with the re-order
+// (dev-fake-bom.ts leaves REORDER lines out of ItemQty), so the job's readiness can't rise
+// from it: Open POs shows it as +0. Job 9005 (a seeded job with Build Readiness data), PO
+// T90058, expected in 6 days so "Expected in 7 days" lists it.
+const REORDER_JOB = "9005";
+const REORDER_INDEX = 900; // line ids pod:<job>900 and pod:<job>901, past the job's 24 lines
+
+/** Is this fake line the deliberate re-order (not part of the BOM's need)? */
+export const isFakeReorder = (l: Pick<PartsCostLine, "lineId">) => Number(l.lineId.slice(4)) % 1000 === REORDER_INDEX;
+
+function addReorderPo(jobId: string, lines: PartsCostLine[]): PartsCostLine[] {
+  if (jobId !== REORDER_JOB) return lines;
+  const n = Number(jobId);
+  // A BOM part fully received on one of the job's POs.
+  const had = lines.find((l) => l.partNumber?.startsWith("BOM-") && l.quantity > 0 && (l.receivedQty ?? 0) >= l.quantity);
+  if (!had) return lines;
+  const now = new Date();
+  const day = (plus: number) => ymd(new Date(now.getFullYear(), now.getMonth(), now.getDate() + plus));
+  const po = `T${String(n).padStart(4, "0").slice(-4)}8`;
+  const supplier = SUPPLIERS[(n + 8) % SUPPLIERS.length];
+  const base = {
+    purchaseDate: day(-1),
+    invoicedDate: null,
+    requiredDate: day(6),
+    expectedDate: day(6),
+    receivedQty: 0,
+    supplier,
+    manufacturer: had.manufacturer,
+    poNumber: po,
+    invoicedAmount: 0,
+    actualAmount: 0,
+  };
+  // After the job's own lines, so their item ids (given in order of first appearance) don't move.
+  return [
+    ...lines,
+    {
+      ...base,
+      lineId: `pod:${n * 1000 + REORDER_INDEX}`,
+      itemId: null,
+      category: had.category,
+      partNumber: had.partNumber,
+      description: `${had.description} (DEV re-order: the job already has it)`,
+      quantity: 3,
+      unitPrice: had.unitPrice,
+      totalPrice: r2(3 * had.unitPrice),
+    },
+    {
+      ...base,
+      lineId: `pod:${n * 1000 + REORDER_INDEX + 1}`,
+      itemId: null,
+      category: null,
+      partNumber: "Shipping",
+      description: "shipping",
+      quantity: 189,
+      unitPrice: 0,
+      totalPrice: 0,
+    },
+  ];
+}
+
+// ── Two POs that charge two jobs each (2026-12-03, by request) ───────────────────────────
+//
+// Real POs can charge more than one job; the fakes had none, so Open POs' handling of them (a
+// card per job with its own share, the PO panel's section per job) couldn't be tried locally.
+// Here the second job's first open PO joins the first job's first open PO: same PO number and
+// supplier, each job keeping its own lines and parts (so each job's BOM still matches). Seeded
+// jobs only: the sample jobs never share a PO number (tests/dev-fake-sample-jobs.test.ts).
+const SHARED_POS: readonly [host: string, guest: string][] = [
+  ["9001", "9002"],
+  ["9003", "9004"],
+];
+
+/** A job's first PO with something still to arrive: its number and supplier. */
+function firstOpenPo(lines: readonly PartsCostLine[]): { poNumber: string; supplier: string | null } | null {
+  const l = lines.find((x) => x.poNumber && x.quantity > 0 && (x.receivedQty ?? 0) < x.quantity);
+  return l?.poNumber ? { poNumber: l.poNumber, supplier: l.supplier } : null;
+}
+
+function shareAPo(jobId: string, lines: PartsCostLine[]): PartsCostLine[] {
+  const pair = SHARED_POS.find(([, guest]) => guest === jobId);
+  if (!pair) return lines;
+  const host = firstOpenPo(rawFakePartsLines(pair[0]));
+  const mine = firstOpenPo(lines);
+  if (!host || !mine) return lines;
+  return lines.map((l) => (l.poNumber === mine.poNumber ? { ...l, poNumber: host.poNumber, supplier: host.supplier } : l));
+}
+
+function rawFakePartsLines(jobId: string): PartsCostLine[] {
   const n = Number(jobId);
   if (!Number.isFinite(n)) return [];
   if (isSampleJob(n)) return sampleLines(n);

@@ -113,12 +113,22 @@ function DepartmentTicks({
 }
 
 /** The Group-by dropdown on its own, so the list (column filters) and the timeline (top filters) share it. */
-function GroupByControl({ grouping, go }: { grouping: Grouping; go: (change: Record<string, string | null>) => void }) {
+function GroupByControl({
+  grouping,
+  go,
+  includeState = false,
+}: {
+  grouping: Grouping;
+  go: (change: Record<string, string | null>) => void;
+  // State grouping is a project-list feature; the timeline leaves it out.
+  includeState?: boolean;
+}) {
+  const options = (Object.keys(GROUPINGS) as Grouping[]).filter((g) => includeState || g !== "state");
   return (
     <label className="flex flex-col gap-1">
       <span className={LABEL}>Group by</span>
       <select value={grouping} onChange={(e) => go({ group: e.target.value || null })} className={INPUT}>
-        {(Object.keys(GROUPINGS) as Grouping[]).map((g) => (
+        {options.map((g) => (
           <option key={g} value={g}>
             {GROUPINGS[g]}
           </option>
@@ -254,7 +264,7 @@ export function ProjectListControls({ grouping }: { grouping: Grouping }) {
   const go = useAddress();
   return (
     <div className="flex flex-wrap items-end gap-x-5 gap-y-2">
-      <GroupByControl grouping={grouping} go={go} />
+      <GroupByControl grouping={grouping} go={go} includeState />
     </div>
   );
 }

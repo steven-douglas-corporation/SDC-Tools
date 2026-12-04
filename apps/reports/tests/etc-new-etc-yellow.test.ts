@@ -136,8 +136,18 @@ test("a NON-zero carry-forward still waits for the month's actuals", () => {
   // would state a plan the month has not finished measuring.
   const s = cell({ hoursWorked: 0, priorEtc: 100, monthComplete: false });
   assert.equal(newEtcSeedText(s), "");
-  // Still decided: no hours worked means no decision is being asked for.
-  assert.equal(isNewEtcCellDecided(s, ""), true);
+  // Yellow (2026-12-03, by request): any blank New ETC cell asks for a value,
+  // hours worked or not.
+  assert.equal(isNewEtcCellDecided(s, ""), false);
+});
+
+test("emptying a zero-hours cell turns it yellow; a typed 0 does not", () => {
+  const s = cell({ hoursWorked: 0, priorEtc: 100, monthComplete: true });
+  assert.equal(newEtcSeedText(s), "100");
+  assert.equal(isNewEtcCellDecided(s, "100"), true);
+  assert.equal(isNewEtcCellDecided(s, ""), false);
+  assert.equal(isNewEtcCellDecided(s, "   "), false);
+  assert.equal(isNewEtcCellDecided(s, "0"), true);
 });
 
 test("a complete month fills the non-zero carry-forward", () => {

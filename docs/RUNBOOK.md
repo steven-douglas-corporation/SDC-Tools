@@ -65,6 +65,69 @@ It does not run `npm install` or the Prisma steps. After a dependency or schema
 change, stop Reports first and run those by hand, then `npm run deploy`.
 Individual steps: `node scripts/deploy.mjs build | activate | restart`.
 
+## Deploy history
+
+Every deploy the main updater makes is recorded as one line of JSON in
+`D:\AI Projects\Centrailized library\deploy-history\deploys.jsonl` (not in git;
+`scripts/deploy-record.js` lists the fields). Each line has when it started and
+how long it took, the commit the server was on and the one it moved to, the
+pull requests in between (number, title, author), each build or restart step
+and whether it worked, and an outcome: `ok`, `partial` (the code moved but a
+step failed) or `failed`.
+
+A failed deploy is recorded too. One that fails before the code moves is tried
+again every 5 minutes; it is written once, not once per try.
+
+To read the last five:
+
+```powershell
+Get-Content "D:\AI Projects\Centrailized library\deploy-history\deploys.jsonl" -Tail 5 | ForEach-Object { $_ | ConvertFrom-Json } | Format-Table startedAt, outcome, @{ n = "PRs"; e = { $_.pullRequests.number -join ", " } }, error
+```
+
+Not recorded: a deploy done by hand (`npm run deploy`), and State Logic, which
+has its own updater. Writing the record cannot fail a deploy: if the file
+cannot be written the updater says so in its log and carries on.
+
+After each deploy the updater also copies the file into the DataWarehouse:
+`integration.deploy` (one row per deploy) and `integration.deploy_pull_request`
+(its pull requests). The file is written first and stays the first record, so
+do not delete the folder: if the database is down the copy is skipped, the
+updater's log says so, and the next deploy's copy makes it up. To run the copy
+by hand (it adds only what is missing):
+
+```bash
+cd "D:\AI Projects\Centrailized library\apps\reports" && node scripts/load-deploy-history.mjs
+```
+
+First-time set-up of the database copy, by an administrator, once:
+
+1. `tools/data-warehouse/sql/10_deploy_history.sql` as `dw_loader`, then
+   `05_access.sql` as an admin. That makes the two tables and the
+   `deploy_recorder` login, which can add rows to those tables and do nothing
+   else.
+2. Give the login a password: `ALTER ROLE deploy_recorder PASSWORD '...';`
+3. Put its connection string in `apps/reports/.env` as
+   `DEPLOY_HISTORY_DATABASE_URL`. No restart is needed: the copy reads it each
+   time it runs.
+
+Until step 3 is done the copy says the setting is missing and does nothing;
+the file keeps every deploy, and they are all copied the first time it works.
+
+Recording began when `sdc-updater-hub` was first restarted after this arrived
+(the updater loads its code when it starts).
+
+Deploys from before that are added once, from git's own log of the production
+folder (every time the folder was brought up to master, with the real time):
+
+```bash
+cd "D:\AI Projects\Centrailized library\apps\reports" && node scripts/backfill-deploy-history.mjs          # lists them, writes nothing
+cd "D:\AI Projects\Centrailized library\apps\reports" && node scripts/backfill-deploy-history.mjs --write  # adds them
+```
+
+Those show on the page as "Updated", not "Deployed": the log says the code
+arrived, not whether the build and restart worked. Git drops entries from that
+log after about 90 days, so run it soon; it adds only what is missing.
+
 ## Restart, stop, start
 
 ```bash
@@ -122,6 +185,30 @@ Bumping `"version"` in `apps/shell/package.json` on `master` builds an
 installer in GitHub Actions and publishes a Release; installed shells update
 within about 30 minutes. Shells installed before 2026-09-13 (v2.1.0) point at
 the retired personal repo and need one manual install of a current installer.
+
+## Database backups
+
+Every MySQL database and the PostgreSQL `DataWarehouse` are dumped nightly by the Windows
+scheduled task **"SDC Nightly DB Backup"** (19:00 server time, which is Eastern; runs as
+SYSTEM). It is not part of any app and is not managed by pm2, so it keeps running when an app
+is down. Script, setup and restore steps: [`tools/backup/README.md`](../tools/backup/README.md).
+
+- **Where:** `D:\Backups\mysql` (one gzip file per database, plus users and grants) and
+  `D:\Backups\postgres` (the warehouse dump and its roles). Kept 7 days. Log:
+  `D:\Backups\logs\backup_<date>.log`.
+- **Did last night's run work?** Open the newest log; a good run ends with `Backup OK`. Task
+  Scheduler shows the last result too. A failure posts to the Teams alert chat (the daily "OK"
+  post is off by default) and the task shows as failed.
+- **Run it now** (administrator PowerShell): `Start-ScheduledTask -TaskName 'SDC Nightly DB Backup'`.
+- **Restore:** always into a scratch name first and compare table and row counts with live. A
+  MySQL dump contains `CREATE DATABASE` and `USE`, so loading it unchanged overwrites the live
+  database of that name. The steps are in the README.
+- **Secrets stay on the server** in `D:\Backups\config` and `D:\Backups\teams-webhook.txt`
+  (administrators and SYSTEM only). Never commit them.
+- **Not covered:** the backups are on the same server (copy them to a restricted network share
+  before relying on them), the servers' config files and apps' `.env` files, and
+  `D:\DataWarehouse\paylocity\archive`. The Scheduler's own 02:00 backup was removed in PR #335
+  (merged); it stops once that release is running on the server.
 
 ## Known sharp edges
 

@@ -249,7 +249,7 @@ function Form({ board, onClose }: { board: BoardData; onClose: () => void }) {
 
           {!isMilestone && (
             <label className="flex flex-col gap-1">
-              <span className={LABEL}>Assignee</span>
+              <span className={LABEL}>Assigned to</span>
               <select value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)} className={INPUT}>
                 <option value="">Nobody yet</option>
                 {board.people.map((p) => (

@@ -12627,6 +12627,8 @@ const VPO_STATUS = {
   soon:     { label: 'Due ≤1 wk', color: '#ffde51' },
   open:     { label: 'Open',     color: '#d9d9d9' },
 };
+// On a row synced from Total ETO these come from ETO and cannot be typed here.
+const VPO_ETO_ONLY = ['po_date', 'eta', 'delivery_date', 'tracking'];
 let _vpoState = null;
 let _vpoAddOpen = false;
 let _vpoChangeBound = false;
@@ -12968,14 +12970,39 @@ async function _vpoLoadLines(box) {
       </div>`;
     }).join('')}`;
 }
+// Tracking text comes from a free-text field on the PO in Total ETO, so it can be one number,
+// several, or a number with words around it ("UPS 1Z… and 1Z…", "PRO 1234567890 ships Fri").
+// Every tracking number found in it becomes its own carrier link; the words around them stay.
+// The carrier is worked out from the number's check digit (tracking-carrier.js: UPS, FedEx,
+// USPS, DHL), not guessed from its length. A number that passes no carrier's check (freight
+// PRO numbers) still counts as a number but gets no link: a wrong carrier is worse than none.
+const _VPO_TRACK_RE = /1Z[0-9A-Z]{16}|[0-9]{10,}/gi;
+// True when the text holds at least one thing that looks like a tracking number.
+function _vpoHasTrackingNumber(t) { return /1Z[0-9A-Z]{16}|[0-9]{10,}/i.test(String(t || '')); }
+// The carrier's name goes in front of each linked number ("UPS 1Z…"), unless whoever typed the
+// tracking already wrote it there.
+const _VPO_CARRIER_TYPED = { ups: /(^|[^A-Z])UPS[ :#-]*$/i, fedex: /(^|[^A-Z])FED ?EX[ :#-]*$/i, usps: /(^|[^A-Z])USPS[ :#-]*$/i, dhl: /(^|[^A-Z])DHL[ :#-]*$/i };
+// Each tracking number goes on its own line, so a PO with several is never cut off by the
+// column. The text between two numbers is split at its last separator (, ; / & |): what is
+// before it stays with the number above, what is after it ("DHL ", "and ") leads the next line.
 function _vpoTrackingLink(t) {
-  if (!t) return '';
-  const s = String(t).trim(); if (!s) return '';
-  let url = '';
-  if (/^1Z[0-9A-Z]{16}$/i.test(s)) url = `https://wwwapps.ups.com/tracking/tracking.cgi?tracknum=${encodeURIComponent(s)}`;
-  else if (/^\d{12}$|^\d{15}$/.test(s)) url = `https://www.fedex.com/fedextrack/?trknbr=${encodeURIComponent(s)}`;
-  else if (/^\d{20,22}$/.test(s)) url = `https://tools.usps.com/go/TrackConfirmAction?qtc_tLabels1=${encodeURIComponent(s)}`;
-  return url ? `<a class="vpo-track-link" href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(s)}</a>` : escapeHtml(s);
+  const s = String(t || '').trim(); if (!s) return '';
+  let out = '', last = 0, first = true;
+  for (const m of s.matchAll(_VPO_TRACK_RE)) {
+    const gap = s.slice(last, m.index);
+    if (first) out += escapeHtml(gap);
+    else {
+      let cut = -1;
+      for (let i = gap.length - 1; i >= 0; i--) if (',;/&|'.includes(gap[i])) { cut = i; break; }
+      const before = cut < 0 ? '' : gap.slice(0, cut).trim(), after = gap.slice(cut + 1).trim();
+      out += (before ? ' ' + escapeHtml(before) : '') + '<br>' + (after ? escapeHtml(after) + ' ' : '');
+    }
+    first = false;
+    const c = window.TrackingCarrier ? window.TrackingCarrier.detect(m[0], s) : null;
+    out += c ? `<a class="vpo-track-link" href="${escapeHtml(c.url)}" target="_blank" rel="noopener" title="Track on ${c.name}">${_VPO_CARRIER_TYPED[c.carrier].test(s.slice(0, m.index)) ? '' : `<span class="vpo-carrier">${c.name}</span> `}${escapeHtml(m[0])}</a>` : escapeHtml(m[0]);
+    last = m.index + m[0].length;
+  }
+  return out + escapeHtml(s.slice(last));
 }
 function _vpoRows(all, st) {
   let rows = all.slice();
@@ -13004,9 +13031,11 @@ async function _vpoSetField(id, field, val, inputEl) {
   if (inputEl) { inputEl.classList.remove('sp-saved','sp-save-err'); inputEl.classList.add('sp-saving'); }
   try {
     const upd = await api.vendorPOs.update(id, { [field]: val });
+    if (upd && upd.error) throw new Error(upd.error); // e.g. a date or tracking that Total ETO owns
     if (upd) Object.assign(r, upd); else r[field] = val;
     if (inputEl) { inputEl.classList.remove('sp-saving'); inputEl.classList.add('sp-saved'); setTimeout(() => { try { inputEl.classList.remove('sp-saved'); } catch(_){} }, 1500); }
-  } catch (_) {
+  } catch (err) {
+    showToast((err && err.message) || 'Could not save', { kind: 'error' });
     if (inputEl) { inputEl.classList.remove('sp-saving'); inputEl.classList.add('sp-save-err'); setTimeout(() => { try { inputEl.classList.remove('sp-save-err'); } catch(_){} }, 2000); }
   }
 }
@@ -13032,6 +13061,14 @@ function renderVendorPOsPage() {
 
   const detailInput = (r, c) => {
     const val = r[c.key];
+    // PO dates and tracking are entered in Total ETO only (DEVPRAC-12): shown, not typed.
+    if (r.eto_synced && VPO_ETO_ONLY.includes(c.key)) {
+      const shown = c.type === 'date' ? _vpoFmtDate(val) : (val || '');
+      const notInEto = c.key === 'tracking' && val && !r.tracking_from_eto;
+      const noNumber = c.key === 'tracking' && val && !notInEto && !_vpoHasTrackingNumber(val);
+      const tip = notInEto ? 'Typed in the Scheduler before tracking moved to Total ETO. Enter it on the PO in Total ETO.' : noNumber ? 'No tracking number found in what is entered on this PO in Total ETO. Correct it there.' : 'From Total ETO. Change it on the PO in Total ETO.';
+      return `<label class="sp-field"><span>${escapeHtml(c.label)} <span class="vpo-eto-pill" title="${tip}">${notInEto ? 'NOT IN ETO' : noNumber ? 'NO NUMBER FOUND' : 'ETO'}</span></span><input type="text" class="sp-dinput" disabled title="${tip}" value="${escapeHtml(shown)}"/></label>`;
+    }
     const a = `data-id="${r.id}" data-field="${c.key}"`;
     let inp;
     if (c.type === 'num') inp = `<input type="number" step="any" class="sp-dinput" ${a} value="${val ?? ''}"/>`;
@@ -13065,7 +13102,7 @@ function renderVendorPOsPage() {
         ${isList ? `<span class="vpo-vendor${r.vendor ? ' vpo-filter-click' : ''}" ${r.vendor ? `data-fk="fVendor" data-fv="${escapeHtml(r.vendor)}"` : ''}>${escapeHtml(r.vendor || '')}</span>` : ''}
         <span class="vpo-eta">${etaStr}${slipMark}</span>
         ${isList ? `<span class="vpo-ship">${r.ship_date ? escapeHtml(_vpoFmtDate(r.ship_date)) : ''}</span>` : ''}
-        ${isList ? `<span class="vpo-track">${_vpoTrackingLink(r.tracking)}</span>` : ''}
+        ${isList ? `<span class="vpo-track">${r.eto_synced && r.tracking && !r.tracking_from_eto ? '<span class="vpo-slip" title="Not in Total ETO yet. Enter this tracking on the PO in Total ETO.">!</span> ' : ''}${r.eto_synced && r.tracking_from_eto && r.tracking && !_vpoHasTrackingNumber(r.tracking) ? '<span class="vpo-slip" title="No tracking number found in what is entered on this PO in Total ETO.">?</span> ' : ''}${_vpoTrackingLink(r.tracking)}</span>` : ''}
         ${isList ? `<span class="vpo-pm${r.pm ? ' vpo-filter-click' : ''}" ${r.pm ? `data-fk="fPm" data-fv="${escapeHtml(r.pm)}"` : ''}>${escapeHtml(r.pm || '')}</span>` : ''}
         ${isList ? `<span class="vpo-price">${priceCell}</span>` : ''}
         <label class="sp-done" title="Partial shipment"><input type="checkbox" data-id="${r.id}" data-field="partial" ${r.partial ? 'checked' : ''}/></label>
@@ -33165,7 +33202,7 @@ async function renderSystemStatus() {
 
   const dot = ok => `<span class="sys-dot ${ok ? 'sys-dot-ok' : 'sys-dot-bad'}"></span>`;
   const bk = s.lastBackup;
-  const backupLine = !bk ? `${dot(false)} No backup yet this session — runs nightly at 2 AM, or back up now`
+  const backupLine = !bk ? `Taken by the server every night at 7 PM ET (all SDC databases, kept 7 days) — not tracked on this page`
     : bk.ok ? `${dot(true)} Last backup ${_fmtAgo(bk.at)} · ${bk.file} (${Math.round((bk.sizeBytes || 0) / 1024).toLocaleString()} KB)`
             : `${dot(false)} Last backup FAILED ${_fmtAgo(bk.at)} — ${escapeHtml(bk.error || '')}`;
   const sync = s.lastEtoSync;
@@ -33180,7 +33217,7 @@ async function renderSystemStatus() {
       <div class="sys-stat-row"><b>Backups</b> — ${backupLine}</div>
       <div class="sys-stat-row"><b>Total ETO</b> — ${syncLine}</div>
       <div class="sys-stat-foot">
-        <span class="sys-stat-hint">Backups kept ${s.backup ? s.backup.keepDays : 14} days in <code>${escapeHtml(s.backup ? s.backup.dir : 'backups')}</code></span>
+        <span class="sys-stat-hint">Nightly backups are taken by the server and kept 7 days. A backup an admin starts by hand shows its result above.</span>
         <span style="flex:1"></span>
         <button class="btn-secondary btn-tight" id="sys-backup-now" type="button">Back up now</button>
         <button class="btn-ghost btn-tight" id="sys-status-refresh" type="button">↻ Refresh</button>

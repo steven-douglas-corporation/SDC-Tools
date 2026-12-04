@@ -1,5 +1,5 @@
 import { hasInvoiceBalance } from "@/lib/left-to-invoice";
-import { addDays, CHART_WEEKS, daysBetween, mondayOf, poDates, stateCounts, vsRequired, weekRange, type OpenPoMoney, type OpenPoRow, type PoDates } from "@/lib/open-pos-rules";
+import { addDays, isChargeLine, poDates, stateCounts, vsRequired, type OpenPoLine, type OpenPoMoney, type OpenPoRow, type PoDates } from "@/lib/open-pos-rules";
 
 // ── Open POs' Advanced filters: checkboxes by category (2026-11-16) ───────────────────────
 //
@@ -18,7 +18,9 @@ import { addDays, CHART_WEEKS, daysBetween, mondayOf, poDates, stateCounts, vsRe
 // pick in each, e.g. All here + Not invoiced yet). Timing is what is still to come: late or not.
 // Expected week and Tracking were added 2026-12-02 (by request): "filter by week" and "POs shipped
 // with tracking".
-export type AdvCategory = "received" | "timing" | "invoiced" | "required" | "week" | "tracking" | "jobStatus";
+// Assembly was added 2026-12-03 (by request): turn POs of loose parts on and off. The same day
+// Expected week became Expected: before today, in n days, later, not dated yet (by request).
+export type AdvCategory = "received" | "timing" | "invoiced" | "required" | "expected" | "tracking" | "assembly" | "jobStatus";
 export type AdvFilters = Record<AdvCategory, ReadonlySet<string>>;
 
 export const NO_ADV_FILTERS: AdvFilters = {
@@ -26,8 +28,9 @@ export const NO_ADV_FILTERS: AdvFilters = {
   timing: new Set(),
   invoiced: new Set(),
   required: new Set(),
-  week: new Set(),
+  expected: new Set(),
   tracking: new Set(),
+  assembly: new Set(),
   jobStatus: new Set(),
 };
 
@@ -39,10 +42,18 @@ export type AdvContext = {
   jobStatus: ReadonlyMap<string, string>;
   /** PO numbers with a tracking number in Total ETO or the Scheduler (loadOpenPoTracking); empty until read. */
   trackedPos: ReadonlySet<string>;
+  /**
+   * Per PO number, where its part lines sit (open-pos-assemblies.ts assemblyStatusOf): "in" an
+   * assembly, "loose" (a section's loose parts, or not on the BOM), "nodata" (its job has no
+   * assemblies in Build Readiness yet). A PO can be more than one. Empty until read.
+   */
+  assemblyOf: ReadonlyMap<string, ReadonlySet<string>>;
+  /** The n of "Expected in n days", shared by Basic's pick and Advanced's Expected group. */
+  soonDays: number;
 };
 
 /** The fixed options of each fixed category, in the order shown, with their hover text. */
-export const ADV_OPTIONS: Record<"received" | "timing" | "invoiced" | "required" | "tracking", { id: string; label: string; tip: string }[]> = {
+export const ADV_OPTIONS: Record<"received" | "timing" | "invoiced" | "required" | "tracking" | "assembly", { id: string; label: string; tip: string }[]> = {
   received: [
     { id: "all", label: "All here", tip: "Every part on the PO has arrived (shipping, fee and tariff charges aside)" },
     { id: "partly", label: "Partly received", tip: "Some of the order has arrived and the rest is still to come" },
@@ -70,46 +81,106 @@ export const ADV_OPTIONS: Record<"received" | "timing" | "invoiced" | "required"
       tip: "A tracking number is typed on the PO in Total ETO (the PO header's Custom2 field), or, when Total ETO has none, in the Scheduler's Vendor POs. Notes that aren't tracking numbers don't count",
     },
   ],
+  // A PO with parts both in assemblies and loose is in both; tick one to see only POs with it.
+  // (2026-12-03, by request: "Loose parts" alone lists them, to go through with the buyer.)
+  assembly: [
+    { id: "in", label: "In an assembly", tip: "A part on the PO is in an assembly on its job's BOM, as Build Readiness last read it" },
+    {
+      id: "loose",
+      label: "Loose parts",
+      tip: "A part on the PO is in no assembly: a section's own loose parts, or a part not on the job's BOM at all (often a part-number or BOM data error). Charges such as shipping don't count",
+    },
+    { id: "nodata", label: "No assembly data yet", tip: "The PO's job has no assemblies in Build Readiness yet: they come with its next refresh" },
+  ],
 };
-
-// ── Expected week ──────────────────────────────────────────────────────────────────────────
-//
-// The calendar week (Monday to Sunday) the PO's next part to arrive is expected: the same date
-// as the cards' Expected column (poDates: the vendor's re-promised date when there is one).
-// Before this week, this week and the next CHART_WEEKS - 1, later, or not dated yet. A PO with
-// everything here has no expected date and is in none of them.
-
-/**
- * Which Expected week option a PO falls in: "before", a week's Monday, "later", "none"; null
- * when nothing is still to arrive. Pass `jobId` for one job's lines of a split PO.
- */
-export function expectedWeek(r: OpenPoRow, today: string, jobId?: string): string | null {
-  const d = poDates(r.items, jobId);
-  if (!d.outstanding) return null;
-  if (!d.expected) return "none";
-  const first = mondayOf(today);
-  if (d.expected < first) return "before";
-  const i = Math.floor(daysBetween(first, d.expected) / 7);
-  return i >= CHART_WEEKS ? "later" : addDays(first, i * 7);
-}
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** "Dec 7" from `YYYY-MM-DD`. */
 const monthDay = (day: string) => `${MONTHS[Number(day.slice(5, 7)) - 1]} ${Number(day.slice(8, 10))}`;
 
-/** The Expected week options, in order, for the week `today` is in. */
-export function weekOptions(today: string): { id: string; label: string; tip: string }[] {
-  const first = mondayOf(today);
-  const weeks = Array.from({ length: CHART_WEEKS }, (_, i) => addDays(first, i * 7));
-  const after = addDays(first, CHART_WEEKS * 7);
+// ── Expected in n days (2026-12-03) ────────────────────────────────────────────────────────
+//
+// By request, in place of Expected this week / next week (Basic) and the eight calendar weeks
+// (Advanced's Expected week): the PO's next part to arrive (poDates, the cards' Expected column)
+// is expected from today through today + n, the n typed beside it. Basic's pick is that alone;
+// Advanced's Expected group splits every PO still to come four ways around it: before today
+// (late), in n days, later, and not dated yet. A PO with everything here is in none of them.
+
+export const SOON_DAYS_DEFAULT = 7;
+export const SOON_DAYS_MAX = 365;
+/** A typed n as a whole number of days, 1 to SOON_DAYS_MAX. */
+export const clampSoonDays = (n: number) => Math.min(SOON_DAYS_MAX, Math.max(1, Math.round(n)));
+
+export type ExpectedBand = "before" | "soon" | "later" | "none";
+
+/**
+ * Where a PO's next part to arrive falls against today and n days on: "before" today, "soon"
+ * (today through today + `days`), "later", "none" (not dated yet); null when nothing is still to
+ * arrive. Pass `jobId` for one job's lines of a split PO.
+ */
+export function expectedBand(r: OpenPoRow, today: string, days: number, jobId?: string): ExpectedBand | null {
+  const d = poDates(r.items, jobId);
+  if (!d.outstanding) return null;
+  if (!d.expected) return "none";
+  if (d.expected < today) return "before";
+  return d.expected <= addDays(today, days) ? "soon" : "later";
+}
+
+/**
+ * The same bands for ONE line's own expected date (not the PO's next part); null when nothing of
+ * it is still to arrive, or it isn't a part line with receipt data (a charge, a credit).
+ */
+export function lineBand(l: OpenPoLine, today: string, days: number): ExpectedBand | null {
+  if (l.quantity <= 0 || isChargeLine(l) || l.receivedQty == null || l.receivedQty >= l.quantity) return null;
+  if (!l.expected) return "none";
+  if (l.expected < today) return "before";
+  return l.expected <= addDays(today, days) ? "soon" : "later";
+}
+
+/**
+ * Which lines' deliveries the readiness "once they arrive" counts (2026-12-03, by request): with
+ * a pick or ticks about WHEN parts arrive, only the lines that fall in it, so "once the POs
+ * expected in 7 days arrive" doesn't count a line of theirs due in 60. Basic: Expected in n days
+ * (lines in the n days) and Late (late lines). Advanced: the Expected and Timing ticks. Anything
+ * else: undefined, every line still to come.
+ */
+export function readinessLines(
+  pick: { basic: true; tile: string } | { basic: false; expected: ReadonlySet<string>; timing: ReadonlySet<string> },
+  today: string,
+  days: number,
+): ((l: OpenPoLine) => boolean) | undefined {
+  if (pick.basic) {
+    if (pick.tile === "soon") return (l) => lineBand(l, today, days) === "soon";
+    if (pick.tile === "late") return (l) => lineBand(l, today, days) === "before";
+    return undefined;
+  }
+  const { expected, timing } = pick;
+  if (!expected.size && !timing.size) return undefined;
+  return (l) => {
+    const b = lineBand(l, today, days);
+    if (!b) return false;
+    const timed = !timing.size || (b === "before" ? timing.has("late") : timing.has("coming"));
+    return timed && (!expected.size || expected.has(b));
+  };
+}
+
+/** Is the next part to arrive expected from `today` through `today` + `days`? Pass `jobId` for one job's lines. */
+export const expectedWithin = (r: OpenPoRow, today: string, days: number, jobId?: string) => expectedBand(r, today, days, jobId) === "soon";
+
+/** The days "Expected in n days" covers, for hover text: "Dec 3–Dec 10". */
+export const soonRange = (today: string, days: number) => `${monthDay(today)}–${monthDay(addDays(today, days))}`;
+
+/**
+ * Advanced's Expected options, in order, for `today` and n. "soon" and "later" sit together
+ * under one heading that carries n and the dates (2026-12-03, by request): Within and After.
+ */
+export function expectedOptions(today: string, days: number): { id: ExpectedBand; label: string; tip: string }[] {
+  const dayWord = days === 1 ? "day" : "days";
+  const end = monthDay(addDays(today, days));
   return [
-    { id: "before", label: "Before this week", tip: `Next part expected before ${monthDay(first)}: late and still not here` },
-    ...weeks.map((w, i) => ({
-      id: w,
-      label: i === 0 ? "This week" : i === 1 ? "Next week" : weekRange(w),
-      tip: `Next part expected ${weekRange(w)}`,
-    })),
-    { id: "later", label: "Later", tip: `Next part expected ${monthDay(after)} or later` },
+    { id: "before", label: "Before today", tip: "Next part expected before today: late and still not here" },
+    { id: "soon", label: "Within", tip: `Next part expected within the next ${days} ${dayWord}: today through ${end} (${soonRange(today, days)})` },
+    { id: "later", label: "After", tip: `Next part expected after the next ${days} ${dayWord}: after ${end}` },
     { id: "none", label: "Not dated yet", tip: "Parts still to come, with no expected date in Total ETO" },
   ];
 }
@@ -150,29 +221,34 @@ export function matchesOption(r: OpenPoRow, cat: AdvCategory, opt: string, ctx: 
       if (!v) return false;
       return opt === "after" ? !v.onTime : opt === "inTime" ? v.onTime : false;
     }
-    case "week":
-      return expectedWeek(r, ctx.today) === opt;
+    case "expected":
+      return expectedBand(r, ctx.today, ctx.soonDays) === opt;
     case "tracking":
       return opt === "has" && ctx.trackedPos.has(r.poNumber);
+    case "assembly":
+      return ctx.assemblyOf.get(r.poNumber)?.has(opt) ?? false;
     case "jobStatus":
       return r.jobIds.some((j) => ctx.jobStatus.get(j) === opt);
   }
 }
 
-const CATEGORIES: AdvCategory[] = ["received", "timing", "invoiced", "required", "week", "tracking", "jobStatus"];
+const CATEGORIES: AdvCategory[] = ["received", "timing", "invoiced", "required", "expected", "tracking", "assembly", "jobStatus"];
 
 /** A PO passes when, in every category with something ticked, it matches one of the ticks. */
 export function advMatch(r: OpenPoRow, f: AdvFilters, ctx: AdvContext, skip?: AdvCategory): boolean {
   for (const cat of CATEGORIES) {
-    if (cat === skip || f[cat].size === 0) continue;
+    // `?.`: filters kept from before a group existed (a page that stayed open across an
+    // update) have no entry for it, which is nothing ticked.
+    const ticks = f[cat];
+    if (cat === skip || !ticks?.size) continue;
     let any = false;
-    for (const opt of f[cat]) if ((any = matchesOption(r, cat, opt, ctx))) break;
+    for (const opt of ticks) if ((any = matchesOption(r, cat, opt, ctx))) break;
     if (!any) return false;
   }
   return true;
 }
 
-export const advActive = (f: AdvFilters) => CATEGORIES.some((c) => f[c].size > 0);
+export const advActive = (f: AdvFilters) => CATEGORIES.some((c) => (f[c]?.size ?? 0) > 0);
 
 /** One timeline row's dates (poDates): its next part to arrive is expected after the BOM needs it. */
 export const datesArriveAfter = (d: PoDates) => d.outstanding && vsRequired(d.expected, d.required)?.onTime === false;
@@ -196,23 +272,21 @@ export function arrivesAfterRequired(r: OpenPoRow, requiredByLine: ReadonlyMap<s
  * pick too. All open keeps a job's share while it owes a delivery or an invoice, the same
  * open rule as the whole PO (open-pos-rules.ts), so a received but not yet invoiced share
  * stays. A PO on one job is unchanged: its one share is the whole PO.
- * Expected this week / next week (2026-12-02) go by the job's own next part to arrive; Has
- * tracking is a fact about the whole PO, so it lists the PO under every job it charges.
+ * Expected in n days (2026-12-03) goes by the job's own next part to arrive. (Basic's Has
+ * tracking box is a fact about the whole PO, so it narrows the POs, not the jobs.)
  */
 export function shareMeetsPick(
   r: OpenPoRow,
   jobId: string,
-  pick: "all" | "after" | "thisWeek" | "nextWeek" | "tracking" | keyof OpenPoMoney,
+  pick: "all" | "after" | "soon" | keyof OpenPoMoney,
   today: string,
   requiredByLine: ReadonlyMap<string, string>,
+  soonDays: number = SOON_DAYS_DEFAULT,
 ): boolean {
   const share = r.shares.find((s) => s.jobId === jobId);
   if (!share) return false;
-  // Tracking is typed on the PO, not on a line: every job the PO charges.
-  if (pick === "tracking") return true;
-  // The week picks go by this job's own next part to arrive, as its card's Expected column does.
-  if (pick === "thisWeek") return expectedWeek(r, today, jobId) === mondayOf(today);
-  if (pick === "nextWeek") return expectedWeek(r, today, jobId) === addDays(mondayOf(today), 7);
+  // By this job's own next part to arrive, as its card's Expected column does.
+  if (pick === "soon") return expectedWithin(r, today, soonDays, jobId);
   if (pick === "after") return datesArriveAfter(poDates(r.items, jobId, requiredByLine));
   if (pick === "all") {
     const s = stateCounts(r.items, today, jobId);
@@ -231,7 +305,7 @@ export function advCounts(rows: readonly OpenPoRow[], f: AdvFilters, ctx: AdvCon
   const out = {} as Record<AdvCategory, Record<string, number>>;
   for (const cat of CATEGORIES) {
     const base = rows.filter((r) => advMatch(r, f, ctx, cat));
-    out[cat] = Object.fromEntries(options[cat].map((opt) => [opt, base.filter((r) => matchesOption(r, cat, opt, ctx)).length]));
+    out[cat] = Object.fromEntries((options[cat] ?? []).map((opt) => [opt, base.filter((r) => matchesOption(r, cat, opt, ctx)).length]));
   }
   return out;
 }

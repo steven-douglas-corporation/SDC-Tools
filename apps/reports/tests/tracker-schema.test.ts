@@ -57,6 +57,7 @@ before(async () => {
   await db.exec(migration("0012_project_done_by_department.sql"));
   await db.exec(migration("0013_task_actual_start.sql"));
   await db.exec(migration("0014_project_start_date.sql"));
+  await db.exec(migration("0015_project_topic.sql"));
   await db.exec("SET search_path = tracker, public");
 
   ana = Number(

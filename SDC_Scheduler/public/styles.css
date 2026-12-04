@@ -10627,7 +10627,9 @@ td.sales-suppressed {
 .vpo-row.vpo-st-soon > .sp-prow-line { border-left: 3px solid #f59e0b; }
 .vpo-row.vpo-st-complete > .sp-prow-line { opacity: 0.72; }
 .vpo-po { font-weight: var(--fw-bold); color: var(--sdc-dark, #061d39); cursor: pointer; }
-.vpo-job, .vpo-vendor, .vpo-track { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vpo-job, .vpo-vendor { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Tracking is never cut off: one number per line, and a line too long for the column wraps. */
+.vpo-track { min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
 .vpo-eta, .vpo-ship { font-size: var(--fs-md); color: var(--text-muted, #64748b); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .vpo-track { font-size: var(--fs-sm); color: var(--text-muted, #64748b); }
 .vpo-fsel { padding: 5px 8px; border: 1px solid var(--border, #e2e8f0); border-radius: 6px; font-size: var(--fs-md); background: #fff; }
@@ -10661,7 +10663,9 @@ td.sales-suppressed {
 /* Tracking link */
 .vpo-track-link { color: var(--sdc-primary, #1574c4); text-decoration: none; font-size: var(--fs-sm); }
 .vpo-track-link:hover { text-decoration: underline; }
+.vpo-carrier { font-weight: var(--fw-bold, 700); }
 /* Save feedback on detail inputs */
+.sp-dinput:disabled { background: #f1f5f9; color: #475569; cursor: not-allowed; }
 .sp-dinput.sp-saving { border-color: #f59e0b; }
 .sp-dinput.sp-saved  { border-color: #22c55e; }
 .sp-dinput.sp-save-err { border-color: #ef4444; }

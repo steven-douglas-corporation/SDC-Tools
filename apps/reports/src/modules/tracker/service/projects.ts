@@ -1,10 +1,11 @@
 import { TrackerError, assertIsoDate, one, type Actor, type Database, type Tx } from "./database";
 import { requireGlobalRole, requireProjectRole } from "./access";
+import { topicName } from "./topics";
 
 export type ProjectState = "planned" | "active" | "on_hold" | "completed" | "cancelled";
 
 /** Keys that would collide with the tracker's own pages. */
-const RESERVED_KEYS = new Set(["PEOPLE", "API", "NEW", "SETTINGS", "TIMELINE"]);
+const RESERVED_KEYS = new Set(["PEOPLE", "API", "NEW", "SETTINGS", "TIMELINE", "TOPICS"]);
 
 export interface NewProject {
   /** Short code used in task keys, e.g. BIN gives BIN-42. */
@@ -24,6 +25,8 @@ export interface NewProject {
   forDepartmentId?: number | null;
   /** The department that does the work. A tracker.team. */
   doneByDepartmentId?: number | null;
+  /** The part of the business the work belongs to. A tracker.topic. Never required. */
+  topicId?: number | null;
   targetDate?: string | null;
   teamId?: number | null;
   jobNumber?: string | null;
@@ -37,6 +40,8 @@ export interface ProjectChanges {
   valueBucketId?: number;
   forDepartmentId?: number;
   doneByDepartmentId?: number;
+  /** The part of the business the work belongs to. Null clears it: a topic is never required. */
+  topicId?: number | null;
   /** The day the project started, when that was before its first card was started. Null clears it. */
   startDate?: string | null;
   targetDate?: string | null;
@@ -117,14 +122,15 @@ export async function createProject(
     if (input.valueBucketId != null) await valueBucketLabel(tx, input.valueBucketId);
     if (input.forDepartmentId != null) await departmentName(tx, input.forDepartmentId);
     if (input.doneByDepartmentId != null) await departmentName(tx, input.doneByDepartmentId, NO_DOER);
+    if (input.topicId != null) await topicName(tx, input.topicId);
 
     const row = await one<{ id: number }>(
       tx,
       `INSERT INTO tracker.project
          (key, name, description, objective, definition_of_done, owner_person_id, created_by,
           target_date, team_id, job_number, justification, value_bucket_id, for_team_id,
-          done_by_team_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11, $12, $13)
+          done_by_team_id, topic_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING id`,
       [
         key,
@@ -140,6 +146,7 @@ export async function createProject(
         input.valueBucketId ?? null,
         input.forDepartmentId ?? null,
         input.doneByDepartmentId ?? null,
+        input.topicId ?? null,
       ],
       "Project",
     );
@@ -260,10 +267,11 @@ export async function updateProject(
       value_bucket_id: number | null;
       for_team_id: number | null;
       done_by_team_id: number | null;
+      topic_id: number | null;
     }>(
       tx,
       `SELECT target_date::text, actual_start_date::text AS start_date, state, owner_person_id, portfolio_rank, justification, value_bucket_id, for_team_id,
-              done_by_team_id
+              done_by_team_id, topic_id
          FROM tracker.project WHERE id = $1 FOR UPDATE`,
       [projectId],
       "Project",
@@ -323,6 +331,18 @@ export async function updateProject(
       ]);
       await logProjectChange(tx, projectId, "done_by_department", was, name, actor, reason ?? null);
       doneByDepartmentId = changes.doneByDepartmentId;
+    }
+    const topicId = cur.topic_id == null ? null : Number(cur.topic_id);
+    if (changes.topicId !== undefined && changes.topicId !== topicId) {
+      // The new one has to be on offer. The old one is named even if it has since been retired.
+      const name = changes.topicId == null ? null : await topicName(tx, changes.topicId);
+      const was =
+        topicId == null
+          ? null
+          : ((await tx.query<{ name: string }>(`SELECT name FROM tracker.topic WHERE id = $1`, [topicId])).rows[0]
+              ?.name ?? null);
+      await tx.query(`UPDATE tracker.project SET topic_id = $2 WHERE id = $1`, [projectId, changes.topicId]);
+      await logProjectChange(tx, projectId, "topic", was, name, actor, reason ?? null);
     }
     if (changes.startDate !== undefined && changes.startDate !== cur.start_date) {
       await tx.query(`UPDATE tracker.project SET actual_start_date = $2 WHERE id = $1`, [projectId, changes.startDate]);

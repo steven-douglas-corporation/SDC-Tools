@@ -26,6 +26,16 @@ import {
 } from "../src/modules/tracker/service/tasks";
 import { runForecast } from "../src/modules/tracker/service/forecast";
 import {
+  createTopic,
+  listTopics,
+  mayEditTopics,
+  pullRequestTopics,
+  renameTopic,
+  setPullRequestTopics,
+  setTopicActive,
+} from "../src/modules/tracker/service/topics";
+import { getBoard as boardOf } from "../src/modules/tracker/service/queries";
+import {
   departmentScope,
   listDepartments,
   syncDepartments,
@@ -105,6 +115,7 @@ before(async () => {
   await pg.exec(migration("0012_project_done_by_department.sql"));
   await pg.exec(migration("0013_task_actual_start.sql"));
   await pg.exec(migration("0014_project_start_date.sql"));
+  await pg.exec(migration("0015_project_topic.sql"));
   await pg.exec("RESET search_path");
   db = { transaction: (fn) => pg.transaction((tx) => fn({ query: (sql, params) => tx.query(sql, params) })) as never };
   // The company's departments as the roster would hand them over: see the departments test.
@@ -1209,6 +1220,20 @@ test("timeline: the forecast mark grows in fixed buckets with the hours estimate
   assert.equal(effortDotSize(40), medium);
   assert.equal(effortDotSize(120), heavy);
   assert.equal(effortDotSize(300), huge);
+});
+
+test("timeline: lateness reads as words — nothing when on time or early, then days, weeks, months", async () => {
+  const { lateness } = await import("../src/modules/tracker/components/format");
+  assert.equal(lateness(0), "");
+  assert.equal(lateness(-5), "");
+  assert.equal(lateness(1), "1 day late");
+  assert.equal(lateness(5), "5 days late");
+  assert.equal(lateness(13), "13 days late");
+  assert.equal(lateness(14), "2 wks late");
+  assert.equal(lateness(21), "3 wks late");
+  assert.equal(lateness(59), "8 wks late");
+  assert.equal(lateness(60), "2 mo late");
+  assert.equal(lateness(120), "4 mo late");
 });
 
 test("a parent's own hours are flagged as not counted, and can be cleared", async () => {
@@ -2436,4 +2461,105 @@ test("archive: a card can take the cards under it along, when asked to, and says
     [other.id],
   );
   assert.deepEqual(said, [{ reason: "ARCHU-3 was archived with ARCHU-1" }]);
+});
+
+test("topics: the list is edited by the portfolio owner, reworded in place and retired, never deleted", async () => {
+  const start = await listTopics(db);
+  assert.ok(start.length >= 10, "the first draft of the list is there");
+  assert.equal(start[0]!.name, "Job costing and profit");
+
+  assert.equal(await mayEditTopics(db, boss), true);
+  assert.equal(await mayEditTopics(db, ana), false);
+  await refuses(() => createTopic(db, ana, "Quoting"), "forbidden");
+  await refuses(() => createTopic(db, boss, "   "), "invalid", /needs a name/);
+  await refuses(() => createTopic(db, boss, "scheduler"), "invalid", /already a topic called/);
+
+  const id = await createTopic(db, boss, "  Quoting   and estimating ");
+  const after = await listTopics(db);
+  assert.deepEqual(
+    [after[after.length - 1]!.id, after[after.length - 1]!.name],
+    [id, "Quoting and estimating"],
+    "added at the end, with its spaces tidied",
+  );
+
+  await refuses(() => renameTopic(db, boss, id, "Data Warehouse"), "invalid", /already a topic/);
+  await renameTopic(db, boss, id, "Quoting");
+  await renameTopic(db, boss, id, "quoting"); // its own name in other capitals is not a clash
+  await refuses(() => renameTopic(db, boss, 999_999, "Nothing"), "not_found");
+
+  await setTopicActive(db, boss, id, false);
+  assert.ok(!(await listTopics(db)).some((t) => t.id === id), "a retired topic is not offered");
+  const all = await listTopics(db, { withRetired: true });
+  assert.deepEqual(
+    all.filter((t) => t.id === id).map((t) => [t.name, t.active]),
+    [["quoting", false]],
+    "but it is still there",
+  );
+  await setTopicActive(db, boss, id, true);
+  assert.ok((await listTopics(db)).some((t) => t.id === id));
+});
+
+test("topics: a project is given one, changes are logged by name, and a retired one cannot be chosen", async () => {
+  const topics = await listTopics(db);
+  const scheduler = topics.find((t) => t.name === "Scheduler")!;
+  const warehouse = topics.find((t) => t.name === "Data warehouse")!;
+  const p = await createProject(db, ana, { key: "TOPIC", name: "Topics", topicId: scheduler.id });
+  assert.equal((await boardOf(db, ana, "TOPIC")).project.topicName, "Scheduler");
+  assert.equal((await listTopics(db)).find((t) => t.id === scheduler.id)!.projects, 1);
+
+  await updateProject(db, ana, p.id, { topicId: scheduler.id });
+  await updateProject(db, ana, p.id, { topicId: warehouse.id }, "Moved");
+  await updateProject(db, ana, p.id, { topicId: null });
+  const log = await rows<{ old_value: string | null; new_value: string | null; reason: string | null }>(
+    `SELECT old_value, new_value, reason FROM tracker.project_change_log
+      WHERE project_id = $1 AND field = 'topic' ORDER BY id`,
+    [p.id],
+  );
+  assert.deepEqual(log, [
+    { old_value: "Scheduler", new_value: "Data warehouse", reason: "Moved" },
+    { old_value: "Data warehouse", new_value: null, reason: null },
+  ]);
+  const cleared = (await boardOf(db, ana, "TOPIC")).project;
+  assert.deepEqual([cleared.topicId, cleared.topicName], [null, null]);
+
+  const gone = await createTopic(db, boss, "Short lived");
+  await updateProject(db, ana, p.id, { topicId: gone });
+  await setTopicActive(db, boss, gone, false);
+  assert.equal((await boardOf(db, ana, "TOPIC")).project.topicName, "Short lived", "the project keeps a retired topic");
+  const q = await createProject(db, ana, { key: "TOPIC2", name: "Topics two" });
+  await refuses(() => updateProject(db, ana, q.id, { topicId: gone }), "invalid", /Choose a topic from the list/);
+  await refuses(() => updateProject(db, ana, q.id, { topicId: 999_999 }), "invalid");
+  await refuses(() => createProject(db, ana, { key: "TOPICS", name: "The page" }), "invalid", /reserved/);
+});
+
+test("topics: pull requests are given a topic by number, changed, and cleared", async () => {
+  const topics = await listTopics(db);
+  const scheduler = topics.find((t) => t.name === "Scheduler")!.id;
+  const warehouse = topics.find((t) => t.name === "Data warehouse")!.id;
+  await refuses(() => setPullRequestTopics(db, ana, [{ pullRequest: 12, topicId: scheduler }]), "forbidden");
+  await refuses(() => setPullRequestTopics(db, boss, [{ pullRequest: 0, topicId: scheduler }]), "invalid");
+
+  await setPullRequestTopics(db, boss, [
+    { pullRequest: 12, topicId: scheduler },
+    { pullRequest: 13, topicId: warehouse },
+  ]);
+  // One bad choice saves none of them.
+  await refuses(
+    () =>
+      setPullRequestTopics(db, boss, [
+        { pullRequest: 14, topicId: scheduler },
+        { pullRequest: 15, topicId: 999_999 },
+      ]),
+    "invalid",
+  );
+  assert.deepEqual([...(await pullRequestTopics(db))].sort(), [
+    [12, "Scheduler"],
+    [13, "Data warehouse"],
+  ]);
+
+  await setPullRequestTopics(db, boss, [
+    { pullRequest: 12, topicId: warehouse },
+    { pullRequest: 13, topicId: null },
+  ]);
+  assert.deepEqual([...(await pullRequestTopics(db))], [[12, "Data warehouse"]]);
 });

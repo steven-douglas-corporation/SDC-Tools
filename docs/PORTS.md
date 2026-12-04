@@ -29,12 +29,13 @@ The Electron shell itself is a desktop client, not a server — it has no produc
 | 4013 | Retired (ADR 0007) — was the Scheduler's own updater trigger; nothing listens. The desktop shell's "update" action for the Scheduler still targets it and fails | — |
 | 4014 | Manual trigger — `POST /trigger` re-checks State Logic Builder's external repo immediately | `apps/state-logic/scripts/server-auto-update.js` (runs inside `sdc-updater-hub`) |
 | 4015 | Desktop shell update feed — read-only HTTP for `latest.yml`, the installer and its blockmap; **open this port to the LAN** in Windows Firewall | `scripts/sdc-shell-feed.js` (runs inside `sdc-updater-hub`) |
+| 4016 | Operational alerts — every job and app on the server posts failures and check-ins here; **localhost only, do not open in the firewall** (ADR 0009) | `tools/notify` (PM2 process `sdc-notify`) |
 
 Two updaters (the monorepo one, which also deploys the Scheduler, and State Logic) run inside one PM2 process, `sdc-updater-hub` — see [DEPLOYMENT.md](../ARCHITECTURE.md#auto-update-pipeline) for what each one watches and how often.
 
 ## Reserved
 
-`3000–3019` and `4007–4019` are unused today and reserved for future SDC web applications, per the original standardization request. Nothing currently claims them — check this file and `ecosystem.config.js` before assigning a new one.
+`3000–3019` and `4007–4012`, `4017–4019` are unused today and reserved for future SDC web applications, per the original standardization request. Nothing currently claims them — check this file and `ecosystem.config.js` before assigning a new one.
 
 ## Local development
 

@@ -617,12 +617,15 @@ export function hasNewEtcValue(text: string | number | null | undefined): boolea
 
 // Is a decision being asked for in this cell at all?
 //
-// Only when hours (or, for Parts Cost, money) were actually booked to it this
-// month. With nothing spent, New ETC just carries the prior forward — there is
-// nothing to judge, so the cell is never yellow, even mid-month.
-export function isNewEtcDecisionRequired(s: NewEtcCellState): boolean {
-  if (s.partsApproval) return true;
-  return s.hoursWorked !== 0;
+// ALWAYS (2026-12-03, by request): any blank New ETC cell is yellow, whether or
+// not hours (or, for Parts Cost, money) were booked this month. A zero-hours cell
+// still SEEDS with the carried-forward prior (see newEtcSeedText), so an untouched
+// grid is not flooded — but if someone empties one, or it is held blank mid-month
+// awaiting the month's actuals, it shows yellow so it is plainly missing a value.
+// Kept as a function (rather than inlined) so the rule has one home if a condition
+// is ever reintroduced.
+export function isNewEtcDecisionRequired(_s: NewEtcCellState): boolean {
+  return true;
 }
 
 // Has this cell been answered? `text` is the CURRENT contents — the live input

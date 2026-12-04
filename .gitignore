@@ -128,3 +128,7 @@ coverage/
 # Safe to delete once the move has settled.
 apps/reports/.git-archived-sdc-sheets/
 tools/powerbi/.git-archived-sdc-powerbi/
+
+# ── Deploy history ────────────────────────────────────────────────────────────
+# Written on the server by scripts/sdc-main-updater.js (see scripts/deploy-record.js).
+deploy-history/

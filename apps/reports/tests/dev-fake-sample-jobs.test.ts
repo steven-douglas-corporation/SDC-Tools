@@ -33,18 +33,29 @@ test("36 sample jobs by default; the count can be set, turned off, and is capped
   assert.ok(!jobs.some((j) => SEEDED.includes(j.jobId)), "none reuses a seeded job's number");
 });
 
-test("sample POs are six characters, T first, and no PO number is shared between jobs", () => {
+// The two POs that charge two jobs on purpose (dev-fake-eto.ts SHARED_POS, 2026-12-03): the
+// second job of each pair joins one of the first job's POs. No other PO is shared.
+const SHARED_PAIRS = new Set(["9001|9002", "9003|9004"]);
+
+test("sample POs are six characters, T first, and no PO number is shared between jobs but the two on purpose", () => {
   const jobs = withCount("80", fakeSampleJobs).map((j) => j.jobId);
   const owner = new Map<string, string>();
+  const shared = new Set<string>();
   for (const job of [...jobs, ...SEEDED]) {
     for (const l of fakePartsLines(job)) {
       if (!l.poNumber) continue;
       assert.match(l.poNumber, /^T\d{5}$/, `${l.poNumber} on ${job}`);
       const seen = owner.get(l.poNumber);
-      assert.ok(seen === undefined || seen === job, `${l.poNumber} is on both ${seen} and ${job}`);
+      if (seen !== undefined && seen !== job) {
+        assert.ok(SHARED_PAIRS.has(`${seen}|${job}`), `${l.poNumber} is on both ${seen} and ${job}`);
+        shared.add(`${l.poNumber} ${seen}|${job}`);
+        continue;
+      }
       owner.set(l.poNumber, job);
     }
   }
+  // Exactly one PO per pair, so Open POs has split POs to show locally.
+  assert.equal(shared.size, 2, [...shared].join(", "));
 });
 
 test("a sample job's lines are the same every time, and its line ids are unique", () => {
