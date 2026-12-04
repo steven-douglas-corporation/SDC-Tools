@@ -14,11 +14,18 @@ import {
   JOB_FLOW,
   RELATIONSHIPS,
   SYSTEMS,
+  WORK_GROUPS,
   builtCount,
   coverageOf,
   entityCoverage,
+  sayDays,
+  sharePercent,
+  stageEffort,
+  stageLength,
   type Coverage,
   type Entity,
+  type JobHours,
+  type StageEffort,
   type SystemFeed,
   type SystemId,
 } from "@/lib/business-model";
@@ -166,6 +173,25 @@ export function BusinessTerms() {
 
 // ── Business flow ────────────────────────────────────────────────────────────
 
+/** Who did a stage's work, as one bar split by group. The legend and the percentages are in the detail panel. */
+function EffortBar({ effort, className }: { effort: StageEffort; className: string }) {
+  return (
+    <span
+      className={`flex overflow-hidden rounded-full bg-sdc-gray-100 ${className}`}
+      role="img"
+      aria-label={effort.groups.map((g) => `${g.label} ${sharePercent(g.share)}`).join(", ")}
+    >
+      {effort.groups.map((g) => (
+        <span key={g.id} style={{ width: `${g.share * 100}%`, background: g.color }} />
+      ))}
+    </span>
+  );
+}
+
+const MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "2025-01-06" as "Jan 2025". */
+const monthYear = (day: string): string => `${MONTH[Number(day.slice(5, 7)) - 1]} ${day.slice(0, 4)}`;
+
 /** The step number of each stage that takes a turn; a stage that runs alongside has none. */
 const STEP_NUMBER: (number | null)[] = (() => {
   let n = 0;
@@ -180,9 +206,13 @@ const STEP_NUMBER: (number | null)[] = (() => {
  * Grid columns: one for the row labels, then FLOW_COLUMNS. Grid rows: one for band
  * labels, then one per lane. Hence the +1 on every column and row below.
  */
-export function BusinessFlow({ model }: { model: WarehouseModel }) {
+export function BusinessFlow({ model, hours }: { model: WarehouseModel; hours: JobHours | null }) {
   const [picked, setPicked] = useState<number | null>(0);
   const stage = picked === null ? null : JOB_FLOW[picked];
+  const efforts = JOB_FLOW.map((s) => (hours ? stageEffort(s, hours.rows) : null));
+  const effort = picked === null ? null : efforts[picked];
+  const lengths = JOB_FLOW.map((s) => (hours ? stageLength(hours.lengths[s.name]) : null));
+  const length = picked === null ? null : lengths[picked];
 
   return (
     <div className="flex flex-col gap-4">
@@ -255,6 +285,23 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
                   </span>
                 </span>
                 <span className="text-sm font-semibold leading-tight text-sdc-navy"><Terms text={s.name} /></span>
+                {efforts[i] && (
+                  <span
+                    className="mt-auto flex items-center gap-2 pt-1"
+                    title={`${sharePercent(efforts[i]!.share)} of all time booked to jobs. The bar shows who does it.`}
+                  >
+                    <EffortBar effort={efforts[i]!} className="h-1.5 flex-1" />
+                    <span className="flex-none whitespace-nowrap text-xs text-sdc-gray-600">{sharePercent(efforts[i]!.share)} of job time</span>
+                  </span>
+                )}
+                {lengths[i] && (
+                  <span
+                    className="text-xs text-sdc-gray-600"
+                    title={`Estimated from time bookings on ${lengths[i]!.jobs} finished jobs: the median is ${lengths[i]!.median} days`}
+                  >
+                    Typically {sayDays(lengths[i]!.median)}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -263,6 +310,20 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
           Left to right is time. Stages stacked above each other run at the same time: purchasing and build start before design
           finishes, and invoicing follows the payment milestones from receipt of PO to site acceptance.
         </p>
+        {hours && (
+          <p className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-sdc-gray-600">
+            <span>
+              <span className="font-semibold">Job time</span> is each stage&apos;s share of all hours booked to jobs,{" "}
+              {monthYear(hours.from)} to {monthYear(hours.to)}. The bar shows who does it:
+            </span>
+            {WORK_GROUPS.map((g) => (
+              <span key={g.id} className="inline-flex items-center gap-1.5">
+                <i className="inline-block h-2 w-3 rounded-sm" style={{ background: g.color }} aria-hidden="true" />
+                {g.label}
+              </span>
+            ))}
+          </p>
+        )}
       </div>
 
       {!stage && (
@@ -297,6 +358,56 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
                 <div className={LABEL}>Who</div>
                 <div className="text-sm text-sdc-gray-600">{stage.teams.join(", ")}</div>
               </div>
+              <div className="flex flex-col gap-1.5">
+                <div className={LABEL}>Effort</div>
+                {effort && hours ? (
+                  <>
+                    <div className="text-sm text-sdc-gray-600">
+                      <span className="font-semibold text-sdc-navy">{sharePercent(effort.share)}</span> of all time booked to jobs
+                    </div>
+                    <EffortBar effort={effort} className="h-2.5" />
+                    <ul className="flex flex-col gap-0.5 text-sm text-sdc-gray-600">
+                      {effort.groups.map((g) => (
+                        <li key={g.id} className="flex items-center gap-1.5">
+                          <i className="inline-block h-2 w-3 flex-none rounded-sm" style={{ background: g.color }} aria-hidden="true" />
+                          <span className="w-16 flex-none tabular-nums">{sharePercent(g.share)}</span>
+                          {g.label}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : (
+                  <div className="text-sm text-sdc-gray-600">
+                    {stage.hours ? "Hours could not be read from the warehouse." : "No time is booked to a job for this stage."}
+                  </div>
+                )}
+              </div>
+              {length && (
+                <div className="flex flex-col gap-1">
+                  <div className={LABEL}>Typical length (estimate)</div>
+                  <div className="text-sm text-sdc-gray-600">
+                    <span className="font-semibold text-sdc-navy">{length.median} days</span> is the median, across {length.jobs} finished jobs
+                  </div>
+                  <dl className="grid max-w-xs grid-cols-3 gap-x-4 text-sm text-sdc-gray-600">
+                    {(
+                      [
+                        ["Shortest", length.min],
+                        ["Average", length.average],
+                        ["Longest", length.max],
+                      ] as const
+                    ).map(([label, value]) => (
+                      <div key={label}>
+                        <dt className="text-xs text-sdc-muted">{label}</dt>
+                        <dd className="tabular-nums">{value} days</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <div className="text-xs text-sdc-muted">
+                    Calendar days, read off when the stage&apos;s time was booked (the middle 80% of its hours on each job). Real
+                    start and finish dates are in the Scheduler and are not in the warehouse yet.
+                  </div>
+                </div>
+              )}
               <div className="flex flex-col gap-1">
                 <div className={LABEL}>Warehouse tables</div>
                 <TableChips model={model} tables={stage.tables} />

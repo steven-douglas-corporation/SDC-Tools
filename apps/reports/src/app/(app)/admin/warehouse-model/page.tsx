@@ -2,7 +2,8 @@ import { PageTitle, SectionTitle } from "@/components/ui/Typography";
 import { PAGE_SHELL } from "@/components/ui/classnames";
 import { requirePagePermission } from "@/lib/require-permission";
 import { warehouseConfigured } from "@/lib/data-warehouse";
-import { readWarehouseModel } from "@/lib/warehouse-model";
+import { readJobHours, readWarehouseModel } from "@/lib/warehouse-model";
+import type { JobHours } from "@/lib/business-model";
 import { STATUS_LABEL, SUBJECT_AREA_LABEL, shortName, type ModelTable, type WarehouseModel } from "@/lib/warehouse-model-shape";
 import { WarehouseModelGraph } from "@/components/WarehouseModelGraph";
 import { BusinessFlow, BusinessLegend, BusinessTerms, ConceptualModel } from "@/components/BusinessModel";
@@ -34,11 +35,14 @@ export default async function WarehouseModelPage() {
 
   let model: WarehouseModel | null = null;
   let problem: string | null = null;
+  // The effort shares are an extra. If hours cannot be read the flow still draws, without them.
+  let hours: JobHours | null = null;
   if (!warehouseConfigured()) {
     problem = "This copy of Reports is not connected to the DataWarehouse (DATAWAREHOUSE_URL is not set).";
   } else {
     try {
       model = await readWarehouseModel();
+      hours = await readJobHours().catch(() => null);
       if (model.facts.length === 0 && model.dimensions.length === 0) {
         problem = "The warehouse's catalog is empty. Load the design with tools/data-warehouse/catalog/load_catalog.py.";
       }
@@ -69,7 +73,7 @@ export default async function WarehouseModelPage() {
               dates that mark it, the warehouse tables that hold its data and what the systems&apos; own records show. The stages are a
               draft, checked against Total ETO, hours and the Scheduler; nobody in the business has reviewed them yet.
             </p>
-            <BusinessFlow model={model} />
+            <BusinessFlow model={model} hours={hours} />
             <BusinessLegend />
             <BusinessTerms />
           </section>
