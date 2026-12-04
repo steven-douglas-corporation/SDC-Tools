@@ -152,7 +152,7 @@ export function DeveloperActivity({
   const grand = grid.totals.reduce((sum, t) => sum + t[measure], 0);
 
   return (
-    <section className={`${card("p-4")} mb-8 flex max-w-[1100px] min-w-0 flex-col gap-3`}>
+    <section className={`${card("p-4")} mb-8 flex w-fit max-w-full min-w-0 flex-col gap-3`}>
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <SectionTitle>{byTopic ? "Changes by topic" : "Changes by developer"}</SectionTitle>
         <div className="ml-auto flex flex-wrap gap-x-5 gap-y-2">
@@ -177,7 +177,7 @@ export function DeveloperActivity({
       </header>
 
       {/* Above the numbers, not under them: it is to be read before the grid is. */}
-      <p className="rounded-md border border-sdc-border bg-sdc-yellow-bg px-3 py-2 text-sm text-sdc-yellow-text">
+      <p className="w-0 min-w-full rounded-md border border-sdc-border bg-sdc-yellow-bg px-3 py-2 text-sm text-sdc-yellow-text">
         This is not a competition, and it is not indicative of code or feature quality. It shows where changes landed
         and when, nothing more.
       </p>
@@ -294,7 +294,7 @@ export function DeveloperActivity({
         </div>
       )}
 
-      <footer className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-sdc-muted">
+      <footer className="flex w-0 min-w-full flex-wrap items-center gap-x-4 gap-y-1 text-xs text-sdc-muted">
         <span className="flex items-center gap-1" aria-hidden="true">
           Fewer
           {Array.from({ length: SHADES }, (_, i) => (
@@ -303,17 +303,25 @@ export function DeveloperActivity({
           More
         </span>
         <span>
-          Each shade is a multiple of the one before, not an equal step, so one very large week does not wash out the
-          rest. Click a number, a {byTopic ? "topic" : "name"} or a heading to show only those changes below. Counts{" "}
-          {unit}, by the {grid.period} it reached master
-          {grid.period === "week" ? " (weeks start on Monday)" : ""}.
-          {measure === "lines"
-            ? " Lines are added plus deleted, leaving out lock files. A big number is not a measure of effort: moving a folder counts every line in it."
-            : ""}
-          {byTopic
-            ? " A pull request takes the topic it was given in Internal Projects; one that has not been given a topic is counted under No topic."
-            : ""}
+          Darker means more. Click a number, a {byTopic ? "topic" : "name"} or a heading to show only those changes
+          below.
         </span>
+        <details className="basis-full">
+          <summary className="w-fit cursor-pointer text-sdc-gray-600 underline-offset-2 hover:underline">
+            How this is counted
+          </summary>
+          <p className="mt-1 max-w-3xl">
+            Counts {unit}, by the {grid.period} it reached master
+            {grid.period === "week" ? " (weeks start on Monday)" : ""}. Each shade is a multiple of the one before, not
+            an equal step, so one very large {grid.period} does not wash out the rest.
+            {measure === "lines"
+              ? " Lines are added plus deleted, leaving out lock files. A big number is not a measure of effort: moving a folder counts every line in it."
+              : ""}
+            {byTopic
+              ? " A pull request takes the topic it was given in Internal Projects; one that has not been given a topic is counted under No topic."
+              : ""}
+          </p>
+        </details>
       </footer>
     </section>
   );

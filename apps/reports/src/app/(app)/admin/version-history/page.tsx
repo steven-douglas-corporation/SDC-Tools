@@ -170,7 +170,7 @@ export default async function VersionHistoryPage({
       <PageTitle className="mb-1">Version History</PageTitle>
       <p className="mb-6 max-w-3xl text-sm text-sdc-gray-600">
         Every update to SDC Tools on the server, newest first, with the changes it included. A change is live once it
-        appears here as Deployed.
+        appears here; an update that did not work is marked.
         {history && history.total > history.deploys.length
           ? ` Showing the latest ${history.deploys.length.toLocaleString()} of ${history.total.toLocaleString()}.`
           : ""}
@@ -194,7 +194,7 @@ export default async function VersionHistoryPage({
       )}
 
       {filtered && filter && (
-        <p className="mb-5 flex max-w-[900px] flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-sdc-blue bg-sdc-blue-light px-4 py-2.5 text-sm text-sdc-navy">
+        <p className="mb-5 flex max-w-[1100px] flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-sdc-blue bg-sdc-blue-light px-4 py-2.5 text-sm text-sdc-navy">
           <span>
             Showing only <span className="font-semibold">{filterLabel(filter, period)}</span>:{" "}
             {only!.length.toLocaleString()} pull request{only!.length === 1 ? "" : "s"} in{" "}
@@ -216,34 +216,38 @@ export default async function VersionHistoryPage({
         </p>
       )}
 
-      <div className="flex max-w-[900px] flex-col gap-8">
+      <div className="flex max-w-[1100px] flex-col gap-6">
         {days.map(({ day, deploys }) => (
-          <section key={day} className="flex min-w-0 flex-col gap-3">
+          <section key={day} className="flex min-w-0 flex-col gap-2">
             <SectionTitle>{day}</SectionTitle>
-            {deploys.map((deploy) => (
-              <DeployCard
-                key={deploy.id}
-                deploy={deploy}
-                showFailureText={showFailureText}
-                only={onlySet}
-                topics={topics}
-                topicHref={topicHref}
-                sizes={sizes}
-              />
-            ))}
+            <div className={`${card("p-0")} divide-y divide-sdc-border-soft`}>
+              {deploys.map((deploy) => (
+                <DeployBand
+                  key={deploy.id}
+                  deploy={deploy}
+                  showFailureText={showFailureText}
+                  only={onlySet}
+                  topics={topics}
+                  topicHref={topicHref}
+                  sizes={sizes}
+                />
+              ))}
+            </div>
           </section>
         ))}
         {earlier.length > 0 && (
-          <p className="-mb-3 max-w-3xl border-t border-sdc-border pt-5 text-sm text-sdc-gray-600">
+          <p className="-mb-2 max-w-3xl border-t border-sdc-border pt-5 text-sm text-sdc-gray-600">
             <span className="font-semibold text-sdc-navy">Before updates were recorded.</span> The server began
             recording its updates on 4 October 2026. These changes were merged before that, so they are listed by the
             day they reached master, from GitHub’s history.
           </p>
         )}
         {earlier.map(({ day, pullRequests }) => (
-          <section key={`earlier ${day}`} className="flex min-w-0 flex-col gap-3">
+          <section key={`earlier ${day}`} className="flex min-w-0 flex-col gap-2">
             <SectionTitle>{day}</SectionTitle>
-            <EarlierCard prs={pullRequests} topics={topics} topicHref={topicHref} sizes={sizes} />
+            <div className={card("p-0")}>
+              <EarlierBand prs={pullRequests} topics={topics} topicHref={topicHref} sizes={sizes} />
+            </div>
           </section>
         ))}
       </div>
@@ -257,64 +261,87 @@ const OUTCOME_STYLE: Record<DeployOutcome, string> = {
   failed: "border-sdc-border bg-sdc-red-bg text-sdc-red-text",
 };
 
-/** A deploy worked out later from git history: neither green nor red, because the outcome is not known. */
-const APPROXIMATE_STYLE = "border-sdc-border bg-sdc-gray-100 text-sdc-gray-600";
-
 const LINK = "text-sdc-blue-dark underline-offset-2 hover:underline";
-const TAG = "rounded-full border border-sdc-border bg-sdc-gray-100 px-2 py-px text-xs text-sdc-gray-600";
+const TAG =
+  "inline-block max-w-full truncate rounded-full border border-sdc-border bg-sdc-gray-100 px-2 py-px align-bottom text-xs text-sdc-gray-600";
 
-/** The pull requests of one card: number, title, topic, who wrote it and, where shown, its size. */
-function PullRequestList({
-  prs,
-  topics,
-  topicHref,
-  sizes,
-}: {
-  prs: { number: number; title: string; author: string; url: string }[];
-  /** Each pull request's topic. One with none shows no tag: "No topic" on every such line is noise. */
+// ── The log, one row to a change ─────────────────────────────────────────────
+//
+// A day is one card. In it each update to the server is a band: the time on the left, its
+// changes beside it, a link to everything that changed on the right. Each change is one row
+// whose parts stand in columns (title, topic, who, size), so the eye runs down a column
+// instead of hunting along each line.
+//
+// What is the same for nearly every update is not repeated on every one: an update that worked
+// carries no "Deployed" mark (only one that did not is marked), and how long it took and what
+// it restarted are on the time and the link for whoever hovers, and read out to a screen reader.
+
+/** The columns of a change, from the medium width up. Below that the parts wrap under the title. */
+const ROW_WITH_SIZE = "md:grid md:grid-cols-[minmax(0,1fr)_12rem_8rem_9.5rem] md:gap-x-3";
+const ROW_NO_SIZE = "md:grid md:grid-cols-[minmax(0,1fr)_12rem_8rem] md:gap-x-3";
+
+type ListedPullRequest = { number: number; title: string; author: string; url: string };
+
+interface Shown {
+  /** Each pull request's topic. One with none shows no tag. */
   topics: TopicOf | null;
   /** Where a click on a topic goes. Null when the topic is shown but cannot be clicked. */
   topicHref: ((topic: string) => string) | null;
-  /** Each pull request's size. Null when sizes are not shown. */
+  /** Each pull request's size. Null when sizes are not shown to this reader. */
   sizes: Map<number, PullRequestSize> | null;
-}) {
+}
+
+/** The changes of one band: title (the link to GitHub), topic, who wrote it and, where shown, its size. */
+function PullRequestRows({ prs, topics, topicHref, sizes }: { prs: ListedPullRequest[] } & Shown) {
   return (
-    <ul className="flex flex-col gap-1.5">
+    <ul className="flex min-w-0 flex-col gap-1">
       {prs.map((pr) => {
         const topic = topics?.get(pr.number) ?? null;
         const size = sizes?.get(pr.number) ?? null;
         return (
-          <li key={pr.number} className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm text-sdc-navy">
+          <li
+            key={pr.number}
+            className={`flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm ${sizes ? ROW_WITH_SIZE : ROW_NO_SIZE}`}
+          >
             <a
               href={pr.url}
               target="_blank"
               rel="noreferrer"
-              className={`shrink-0 tabular-nums ${LINK}`}
-              aria-label={`Pull request ${pr.number} on GitHub`}
+              className="min-w-0 break-words text-sdc-navy underline-offset-2 hover:text-sdc-blue-dark hover:underline"
+              title={`Pull request ${pr.number}, on GitHub`}
             >
-              #{pr.number}
+              {pr.title} <span className="text-xs text-sdc-muted tabular-nums">#{pr.number}</span>
             </a>
-            <span className="min-w-0 break-words">{pr.title}</span>
-            {topic &&
-              (topicHref ? (
-                <Link
-                  href={topicHref(topic)}
-                  scroll={false}
-                  className={`${TAG} hover:border-sdc-blue hover:text-sdc-navy`}
-                  title={`Show only ${topic}`}
-                >
-                  {topic}
-                </Link>
-              ) : (
-                <span className={TAG}>{topic}</span>
-              ))}
-            <span className="text-xs text-sdc-muted">{pr.author}</span>
-            {size && (
+            <span className="min-w-0">
+              {topic &&
+                (topicHref ? (
+                  <Link
+                    href={topicHref(topic)}
+                    scroll={false}
+                    className={`${TAG} hover:border-sdc-blue hover:text-sdc-navy`}
+                    title={`${topic}. Click to show only this topic.`}
+                  >
+                    {topic}
+                  </Link>
+                ) : (
+                  <span className={TAG} title={topic}>
+                    {topic}
+                  </span>
+                ))}
+            </span>
+            <span className="min-w-0 truncate text-xs text-sdc-muted" title={pr.author}>
+              {pr.author}
+            </span>
+            {sizes && (
               <span
-                className="whitespace-nowrap text-xs tabular-nums text-sdc-muted"
-                title={`${size.added.toLocaleString()} lines added, ${size.deleted.toLocaleString()} removed, in ${size.files.toLocaleString()} file${size.files === 1 ? "" : "s"}`}
+                className="text-xs whitespace-nowrap text-sdc-muted tabular-nums md:text-right"
+                title={
+                  size
+                    ? `${size.added.toLocaleString()} lines added, ${size.deleted.toLocaleString()} removed, in ${size.files.toLocaleString()} file${size.files === 1 ? "" : "s"}`
+                    : undefined
+                }
               >
-                {sizeLabel(size)}
+                {size ? sizeLabel(size) : ""}
               </span>
             )}
           </li>
@@ -324,90 +351,102 @@ function PullRequestList({
   );
 }
 
+/** One band of a day's card: what stands on the left, the changes, and what stands on the right. */
+function Band({
+  left,
+  right,
+  children,
+}: {
+  left: React.ReactNode;
+  right?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-2.5 sm:flex-nowrap">
+      <div className="w-[4.75rem] shrink-0">{left}</div>
+      <div className="flex min-w-0 flex-1 basis-full flex-col gap-1 sm:basis-0">{children}</div>
+      {right && <div className="shrink-0 text-right">{right}</div>}
+    </div>
+  );
+}
+
 /**
  * The pull requests merged on one day before the server's updates were recorded. There is no
  * update to put them under, so the day they reached master is all that is said.
  */
-function EarlierCard({
-  prs,
-  topics,
-  topicHref,
-  sizes,
-}: {
-  prs: { number: number; title: string; author: string; url: string }[];
-  topics: TopicOf | null;
-  topicHref: ((topic: string) => string) | null;
-  sizes: Map<number, PullRequestSize> | null;
-}) {
+function EarlierBand({ prs, ...shown }: { prs: ListedPullRequest[] } & Shown) {
   return (
-    <article className={`${card("p-4")} flex flex-col gap-3`}>
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${APPROXIMATE_STYLE}`}>Merged</span>
-        <span className="text-xs text-sdc-muted">
-          reached master on this day; when it reached the server was not recorded
+    <Band
+      left={
+        <span
+          className="text-xs font-semibold text-sdc-gray-600"
+          title="Reached master on this day. When it reached the server was not recorded."
+        >
+          Merged
         </span>
-      </header>
-      <PullRequestList prs={prs} topics={topics} topicHref={topicHref} sizes={sizes} />
-    </article>
+      }
+    >
+      <PullRequestRows prs={prs} {...shown} />
+    </Band>
   );
 }
 
-function DeployCard({
+function DeployBand({
   deploy,
   showFailureText,
   only,
-  topics,
-  topicHref,
-  sizes,
+  ...shown
 }: {
   deploy: Deploy;
   showFailureText: boolean;
   /** With a filter on: the pull requests to list. The update's others are counted, not listed. */
   only: Set<number> | null;
-  /** Each pull request's topic. One with none shows no tag: "No topic" on every such line is noise. */
-  topics: TopicOf | null;
-  /** Where a click on a topic goes. Null when the topic is shown but cannot be clicked. */
-  topicHref: ((topic: string) => string) | null;
-  /** Each pull request's size. Null when sizes are not shown. */
-  sizes: Map<number, PullRequestSize> | null;
-}) {
+} & Shown) {
   const failedSteps = deploy.steps.filter((s) => !s.ok);
   const listed = only ? deploy.pullRequests.filter((pr) => only.has(pr.number)) : deploy.pullRequests;
   const hidden = deploy.pullRequests.length - listed.length;
-  const link = LINK;
+  // What used to be printed on every update, now said once to whoever asks.
+  const about = deploy.approximate
+    ? "From the server's own log, before updates were recorded here. Whether the build and restart worked is not known."
+    : [
+        `${outcomeLabel(deploy)}. Took ${formatDuration(deploy.durationMs)}.`,
+        deploy.restarted.length > 0 ? `Restarted: ${deploy.restarted.join(", ")}.` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+  const marked = !deploy.approximate && deploy.outcome !== "ok";
   return (
-    <article className={`${card("p-4")} flex flex-col gap-3`}>
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <span className="text-sm font-semibold tabular-nums text-sdc-navy">{formatDeployTime(deploy.startedAt)}</span>
-        <span
-          className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
-            deploy.approximate ? APPROXIMATE_STYLE : OUTCOME_STYLE[deploy.outcome]
-          }`}
-        >
-          {outcomeLabel(deploy)}
-        </span>
-        {!deploy.approximate && (
-          <span className="text-xs text-sdc-muted">took {formatDuration(deploy.durationMs)}</span>
-        )}
-        {deploy.approximate && (
-          <span className="text-xs text-sdc-muted">
-            from the server’s own log, before updates were recorded here; whether the build and restart worked is not
-            known
+    <Band
+      left={
+        <>
+          <span className="text-sm font-semibold whitespace-nowrap text-sdc-navy tabular-nums" title={about}>
+            {formatDeployTime(deploy.startedAt)}
           </span>
-        )}
-        {deploy.commit && (
+          <span className="sr-only"> {about}</span>
+          {marked && (
+            <span
+              className={`mt-1 block w-fit rounded-full border px-2 py-px text-xs font-semibold ${OUTCOME_STYLE[deploy.outcome]}`}
+            >
+              {outcomeLabel(deploy)}
+            </span>
+          )}
+          {deploy.approximate && <span className="block text-xs text-sdc-muted">from the log</span>}
+        </>
+      }
+      right={
+        deploy.commit && (
           <a
             href={deploy.compareUrl ?? deploy.commit.url}
             target="_blank"
             rel="noreferrer"
-            className={`ml-auto font-mono text-xs ${link}`}
-            title={deploy.compareUrl ? "Everything that changed, on GitHub" : "This version, on GitHub"}
+            className={`text-xs whitespace-nowrap ${LINK}`}
+            title={`${deploy.compareUrl ? "Everything that changed in this update" : "This version"}, on GitHub (${deploy.commit.short}). ${about}`}
           >
-            {deploy.commit.short}
+            View changes
           </a>
-        )}
-      </header>
-
+        )
+      }
+    >
       {deploy.outcome === "failed" && (
         <p className="text-sm text-sdc-red-text">
           This update did not finish
@@ -427,26 +466,22 @@ function DeployCard({
       )}
 
       {listed.length > 0 ? (
-        <PullRequestList prs={listed} topics={topics} topicHref={topicHref} sizes={sizes} />
+        <PullRequestRows prs={listed} {...shown} />
       ) : (
         <p className="text-sm text-sdc-muted">
           {deploy.otherCommits > 0 ? "No pull requests." : "No pull requests were listed for this update."}
         </p>
       )}
-      {hidden > 0 && (
+      {(hidden > 0 || deploy.otherCommits > 0) && (
         <p className="text-xs text-sdc-muted">
-          and {hidden.toLocaleString()} other change{hidden === 1 ? "" : "s"} in this update, not shown.
-        </p>
-      )}
-
-      {(deploy.otherCommits > 0 || deploy.restarted.length > 0) && (
-        <p className="text-xs text-sdc-muted">
-          {deploy.otherCommits > 0
-            ? `${deploy.otherCommits} change${deploy.otherCommits === 1 ? "" : "s"} made without a pull request. `
+          {hidden > 0
+            ? `and ${hidden.toLocaleString()} other change${hidden === 1 ? "" : "s"} in this update, not shown. `
             : ""}
-          {deploy.restarted.length > 0 ? `Restarted: ${deploy.restarted.join(", ")}.` : ""}
+          {deploy.otherCommits > 0
+            ? `${deploy.otherCommits} change${deploy.otherCommits === 1 ? "" : "s"} made without a pull request.`
+            : ""}
         </p>
       )}
-    </article>
+    </Band>
   );
 }
