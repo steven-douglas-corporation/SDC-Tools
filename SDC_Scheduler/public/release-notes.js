@@ -4,6 +4,17 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.48',
+    date: '2026-12-04',
+    notes: [
+      'Carrier names on tracking take less room.',
+      '',
+      'VENDOR PO TRACK:',
+      '   ▸ When a PO has several tracking numbers in a row with the same carrier, the carrier name now shows once, in front of the first one, instead of in front of each. Repeating it pushed the second number out of view in the Tracking column.',
+      '   ▸ Hover any tracking link to see its carrier.',
+    ],
+  },
+  {
     version: '13.47',
     date: '2026-12-04',
     notes: [
