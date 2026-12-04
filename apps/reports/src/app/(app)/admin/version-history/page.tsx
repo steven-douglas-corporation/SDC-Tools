@@ -3,7 +3,9 @@ import { PageTitle, SectionTitle } from "@/components/ui/Typography";
 import { PAGE_SHELL, card } from "@/components/ui/classnames";
 import { auth } from "@/lib/auth";
 import { warehouseConfigured } from "@/lib/data-warehouse";
-import { deployTablesMissing, readDeployHistory, type DeployHistory } from "@/lib/deploy-history";
+import { DeveloperActivity } from "@/components/DeveloperActivity";
+import { deployTablesMissing, readDeployHistory, readPullRequests, type DeployHistory } from "@/lib/deploy-history";
+import { MEASURES, PERIODS, activityGrid, pick, type ActivityGrid } from "@/lib/developer-activity-shape";
 import {
   formatDeployTime,
   formatDuration,
@@ -32,18 +34,38 @@ import { hasPermission } from "@/lib/permissions";
 /** Enough to cover several months at SDC's pace; the page says so when there are more. */
 const LOAD_LIMIT = 200;
 
-export default async function VersionHistoryPage() {
+export default async function VersionHistoryPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ by?: string; count?: string }>;
+}) {
   const session = await auth();
   if (!session?.user) redirect("/login");
   const showFailureText = hasPermission(session.user.role, "audit-log:view");
+  // The summary by developer names people against a count of their work, so it is shown only
+  // to those who may read the Audit Log, not to everyone who may open this page.
+  const showActivity = showFailureText;
+  const params = await searchParams;
+  const period = pick(params.by, PERIODS);
+  const measure = pick(params.count, MEASURES);
 
   let history: DeployHistory | null = null;
   let problem: string | null = null;
+  let activity: ActivityGrid | null = null;
   if (!warehouseConfigured()) {
     problem = "This copy of the app is not connected to the DataWarehouse (DATAWAREHOUSE_URL is not set).";
   } else {
     try {
       history = await readDeployHistory(LOAD_LIMIT);
+      if (showActivity) {
+        // Its own try: a problem with the summary must not take the history down with it.
+        try {
+          const rows = await readPullRequests();
+          if (rows) activity = activityGrid(rows, period);
+        } catch (err) {
+          console.error("[version-history] developer summary failed:", err);
+        }
+      }
     } catch (err) {
       problem = deployTablesMissing(err)
         ? "Deploy history is not set up in the DataWarehouse yet. An administrator sets it up once: see docs/RUNBOOK.md, “Deploy history”."
@@ -70,6 +92,8 @@ export default async function VersionHistoryPage() {
           {problem}
         </p>
       )}
+
+      {activity && <DeveloperActivity grid={activity} measure={measure} basePath="/admin/version-history" />}
 
       {history && history.deploys.length === 0 && (
         <p className="max-w-3xl text-sm text-sdc-gray-600">

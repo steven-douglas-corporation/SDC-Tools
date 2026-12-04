@@ -53,6 +53,10 @@ BEGIN
         GRANT USAGE ON SCHEMA integration TO deploy_recorder;
         GRANT SELECT, INSERT ON integration.deploy, integration.deploy_pull_request TO deploy_recorder;
     END IF;
+    -- Nor here until 11_pull_request.sql has been run.
+    IF to_regclass('integration.pull_request') IS NOT NULL THEN
+        GRANT SELECT, INSERT ON integration.pull_request TO deploy_recorder;
+    END IF;
 END
 $$;
 

@@ -45,6 +45,8 @@ sql/      01_schema.sql             tracking tables (integration) and raw layer 
           08_catalog.sql            the model's design as data (see The catalog); re-run 05 after it
           10_deploy_history.sql     integration.deploy and integration.deploy_pull_request: what the server updater
                                     deployed and when (docs/RUNBOOK.md, "Deploy history"); re-run 05 after it
+          11_pull_request.sql       integration.pull_request: every pull request merged to master, who wrote it
+                                    and how many lines it changed; re-run 05 after it
           (all safe to re-run; apply in order)
 catalog/  model.toml (the model's design), load_catalog.py and its tests
 checks/   read-only queries to run after a change or when something looks off (temp_punches.sql)
