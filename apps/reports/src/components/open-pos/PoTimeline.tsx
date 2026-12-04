@@ -199,8 +199,10 @@ export function PoTimeline({
   const [seenReset, setSeenReset] = useState(foldDefault?.reset);
   if (foldDefault && foldDefault.reset !== seenReset) {
     setSeenReset(foldDefault.reset);
-    setCollapsed(foldDefault.collapsed ? new Set(rows.map((r) => r.key)) : new Set());
-    setTreeAll(!foldDefault.collapsed);
+    // Reset 0 is "never pressed" (Split by assembly just turned on), as on the cards (ListCard):
+    // the tree back to its start, folded, and the groups left as they are.
+    if (foldDefault.reset > 0) setCollapsed(foldDefault.collapsed ? new Set(rows.map((r) => r.key)) : new Set());
+    setTreeAll(foldDefault.reset > 0 && !foldDefault.collapsed);
     setTreeToggled(new Set());
   }
   const toggleTree = (k: string) =>
@@ -299,6 +301,34 @@ export function PoTimeline({
     }
     return out;
   }, [assemblyTree, rows]);
+  // Landing on a PO under Split by assembly: open the headings on its path, or its row is not
+  // drawn and the landing falls back to the group. Once per landing; a PO listed under more than
+  // one assembly opens the first, which is the row the landing finds.
+  const [treeLanded, setTreeLanded] = useState(0);
+  const landTree = focus?.po && landed === focus.seq && treeLanded !== focus.seq ? treeByKey?.get(focus.key) : undefined;
+  if (focus?.po && landTree) {
+    setTreeLanded(focus.seq);
+    const pathTo = (nodes: AsmNode[]): string[] | null => {
+      for (const n of nodes) {
+        const fk = `${focus.key}::${n.path.join("\u0000")}`;
+        if (n.pos.some((p) => p.row.poNumber === focus.po)) return [fk];
+        const below = pathTo(n.kids);
+        if (below) return [fk, ...below];
+      }
+      return null;
+    };
+    const open = pathTo(landTree.nodes);
+    if (open) {
+      // Open whichever way the tree stands: a toggled heading is open when the tree starts folded,
+      // shut after an Expand all.
+      const next = new Set(treeToggled);
+      for (const fk of open) {
+        if (treeAll) next.delete(fk);
+        else next.add(fk);
+      }
+      setTreeToggled(next);
+    }
+  }
 
   const start = addDays(thisMonday, offset * 7);
   const end = addDays(start, weeks * 7 - 1);
@@ -504,7 +534,13 @@ export function PoTimeline({
     const d = drag.current;
     drag.current = null;
     stopFrame();
-    if (!d?.moved) return;
+    if (!d) return;
+    if (!d.moved) {
+      // A press that stopped a glide part-way and let go without moving: finish the glide from
+      // there, or the drawing is left between weeks and hover stays off. The click goes through.
+      if (d.startPan) glideOut(d);
+      return;
+    }
     swallowClick.current = true;
     showDrag(d);
     // A move of the weeks still on its way: glide once it's in.

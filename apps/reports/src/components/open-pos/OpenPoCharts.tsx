@@ -151,7 +151,11 @@ export function ReadinessStepChart({ steps, today, withUndated }: { steps: reado
       <figcaption className="flex flex-wrap items-center gap-x-4 gap-y-1 text-note text-sdc-gray-400">
         <span>
           {end.pct >= 100
-            ? `Reaches 100% on ${fmtDate(end.date)}, from the expected dates on all the job's open POs.`
+            ? end.overdue
+              ? "Would reach 100% if the late lines came today."
+              : overdue
+                ? `Reaches 100% on ${fmtDate(end.date)}, if the late lines come before then.`
+                : `Reaches 100% on ${fmtDate(end.date)}, from the expected dates on all the job's open POs.`
             : withUndated >= 100
               ? `Stops at ${end.pct}%: the rest comes on lines with no expected date.`
               : withUndated > end.pct

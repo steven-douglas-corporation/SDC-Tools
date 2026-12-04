@@ -489,6 +489,19 @@ test("readiness over time: now, overdue lines at today, then each expected day; 
   assert.equal(r.withUndated, 100);
 });
 
+test("readiness over time: when only late lines finish the job, the 100% step is the overdue one", () => {
+  // Needs 10, 4 in hand, the other 6 on a line expected before today. "100% by" gives that past
+  // date (the card says overdue); the chart puts it at today, marked overdue, so its caption says
+  // "if the late lines came today" and not "reaches 100% today".
+  const unit = { requiredQty: 10, coveredQty: 4, items: { "41": [10, 4] as [number, number] } };
+  const due = new Map([[41, [{ qty: 6, expected: "2026-11-01" }]]]);
+  assert.deepEqual(readinessSteps(unit, due, TODAY).steps, [
+    { date: TODAY, pct: 40, overdue: false },
+    { date: TODAY, pct: 100, overdue: true },
+  ]);
+  assert.deepEqual(readyBy(unit, due), { kind: "date", date: "2026-11-01" });
+});
+
 test("the card's pie: each part line still to come once, overdue first, else late or on time against required", () => {
   const mixed = buildOpenPos(
     new Map([
