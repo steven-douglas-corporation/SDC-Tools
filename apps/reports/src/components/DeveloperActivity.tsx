@@ -144,8 +144,8 @@ export function DeveloperActivity({
 
       {/* Above the numbers, not under them: it is to be read before the grid is. */}
       <p className="rounded-md border border-sdc-border bg-sdc-yellow-bg px-3 py-2 text-sm text-sdc-yellow-text">
-        This is not a competition, and it is not indicative of code or feature quality. It shows where changes
-        landed and when, nothing more.
+        This is not a competition, and it is not indicative of code or feature quality. It shows where changes landed
+        and when, nothing more.
       </p>
 
       {grid.developers.length === 0 ? (
