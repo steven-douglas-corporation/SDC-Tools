@@ -1,5 +1,5 @@
 import { quantityReadiness } from "@/lib/job-bom-rules";
-import type { AssemblyPart, AssemblyParts } from "@/lib/build-readiness-assembly-parts";
+import { READINESS_PARTS_VERSION, readinessPartsVersion, type AssemblyPart, type AssemblyParts, type ReadinessParts } from "@/lib/build-readiness-assembly-parts";
 import { isLooseUnitKey } from "@/lib/build-readiness-tree";
 import { isChargeLine, type OpenPoLine, type OpenPoRow } from "@/lib/open-pos-rules";
 
@@ -13,8 +13,9 @@ export { isLooseUnitKey };
 // lines are the page's own. A line joins an assembly by Total ETO's ItemID: the PO line's
 // itemId is the BOM part's id. Pure, no React, no I/O: tested on its own.
 //
-// Readiness is Build Readiness's quantity formula (quantityReadiness): over the assembly's own
-// parts, each part's quantity in hand capped at what the BOM needs, over what it needs.
+// Readiness is Build Readiness's quantity formula (quantityReadiness): over the assembly's parts
+// (its own, or with the tree everything under it, 2026-12-04), each part's quantity in hand capped
+// at what the BOM needs, over what it needs.
 //   now    in hand: PO receipts plus stock pulled.
 //   after  in hand plus what is still to arrive on the POs shown (by request: it follows the
 //          filters, so "Expected in 7 days" reads as readiness once those deliveries land).
@@ -28,6 +29,11 @@ export type ReadinessBase = {
   coveredQty: number;
   /** Only the parts on the page's open PO lines, by ItemID: [quantity needed, in hand]. */
   items: Record<string, [qty: number, inHand: number]>;
+  /**
+   * How many of the parts NOT in `items` are short (in hand below what's needed): on no PO the
+   * page has, so no PO will bring them (2026-12-04, for "100% by"). Absent counts as none.
+   */
+  shortNotOnPos?: number;
 };
 
 /** One assembly as Open POs gets it. */
@@ -38,6 +44,12 @@ export type JobAssemblies = {
   computedAt: string;
   units: OpenPoAssembly[];
   /**
+   * The assembly tree (2026-12-04): sections and assemblies, each rolled up over everything under
+   * it, cut down to those with a part on the page's PO lines, parents first (assemblyTreeFor).
+   * Empty for a copy older than version 2: the page then lists the assemblies flat.
+   */
+  tree: TreeNode[];
+  /**
    * The whole job (2026-12-03), for the project card's readiness bar: the same parts and
    * formula as Build Readiness's job figure. Null when the pass stored no job parts, or the
    * BOM needs nothing yet (nothing released).
@@ -45,14 +57,34 @@ export type JobAssemblies = {
   job: ReadinessBase | null;
 };
 
+/**
+ * Would a Build Readiness refresh bring this job's readiness? (2026-12-04, for Open POs' "needs a
+ * refresh" prompt.) Yes when the last pass did read its BOM ("ok", or "notReleased": a BOM with
+ * nothing released yet) but the stored copy is missing, or older than the page needs
+ * (READINESS_PARTS_VERSION): the pass ran before the deploy that added or changed it. No for a
+ * job with no BOM ("empty") or whose read failed ("failed"): they have no copy by design, and the
+ * page already says so on their cards. Pure.
+ *
+ * Nor for a row the latest finished pass didn't write (`computedAt` before its `lastPassStart`):
+ * a job the pass no longer covers keeps its old row, and no refresh will change it (2026-12-04,
+ * seen in dev). The caller passes no `lastPassStart` while a pass runs or after one was cut off,
+ * so rows judge by their copy alone and the prompt stays until each job is refreshed.
+ */
+export function readinessOutdated(status: string, assemblyPartsJson: string | null, computedAt?: Date, lastPassStart?: Date | null): boolean {
+  if (status !== "ok" && status !== "notReleased") return false;
+  if (computedAt && lastPassStart && computedAt.getTime() < lastPassStart.getTime()) return false;
+  const v = readinessPartsVersion(assemblyPartsJson);
+  return v == null || v < READINESS_PARTS_VERSION;
+}
+
 /** The heading for PO lines whose part is not on the job's BOM at all (or is a charge). */
 export const NO_ASSEMBLY = "";
 
 // ── Loose parts (2026-12-03, by request) ─────────────────────────────────────────────────
 // A part line that is in no real assembly: a section's own "Loose parts" (on the BOM, under no
 // assembly), or a part not on the BOM at all (NO_ASSEMBLY), which the Parts List also reads as
-// "Loose parts". Opening such a PO shows nothing an assembly is waiting on, so Basic can
-// exclude them and Advanced can list only them, to check with the buyer for data errors.
+// "Loose parts". Opening such a PO shows nothing an assembly is waiting on, so Advanced can
+// exclude them, or list only them to check with the buyer for data errors.
 // Charges (shipping, fees, tariffs) are not parts and count as neither.
 /** Is this heading key a loose-parts one: not on the BOM, or a section's loose parts? */
 export const isLooseKey = (key: string) => key === NO_ASSEMBLY || isLooseUnitKey(key);
@@ -80,9 +112,140 @@ export function assembliesForItems(units: readonly AssemblyParts[], itemIds: Rea
 /** A set of parts' totals over all of them, and the details of those in `itemIds`. */
 export function readinessForItems(parts: readonly AssemblyPart[], itemIds: ReadonlySet<number>): ReadinessBase {
   const items: ReadinessBase["items"] = {};
-  for (const [id, qty, inHand] of parts) if (itemIds.has(id)) items[String(id)] = [safe(qty), safe(inHand)];
+  let shortNotOnPos = 0;
+  for (const [id, qty, inHand] of parts)
+    if (itemIds.has(id)) items[String(id)] = [safe(qty), safe(inHand)];
+    else if (safe(qty) > safe(inHand)) shortNotOnPos++;
   const r = quantityReadiness(parts.map(([, qty, inHand]) => ({ qty, receivedQty: inHand })));
-  return { requiredQty: r.requiredQty, coveredQty: r.coveredQty, items };
+  return { requiredQty: r.requiredQty, coveredQty: r.coveredQty, items, shortNotOnPos };
+}
+
+// ── The assembly tree (2026-12-04, by request) ───────────────────────────────────────────
+//
+// Split by assembly lists a job's POs in the BOM's own hierarchy, as Job Details' Parts List
+// does: section, assembly, sub-assembly, down to the POs. Each heading's readiness is over
+// EVERYTHING under it, Job Details' assembly figure (statsForRoots: every part below once, the
+// first edge), so "A" reads 50% → 100% when its "AA" was already ready and "AB" goes 0% → 100%.
+// Needs a version 2 copy (parents and sections); an older one gives no tree.
+
+/** One heading of the tree: a section, an assembly, or a section's loose parts, over everything under it. */
+export type TreeNode = ReadinessBase & { key: string; label: string; parent: string | null; kind: "section" | "assembly" | "loose" };
+
+/** A section's node key: apart from every unit key, which never starts with "§". */
+export const sectionNodeKey = (sectionKey: string) => `§${sectionKey}`;
+
+/**
+ * A job's tree, cut down to the headings with a part on the page's PO lines (`itemIds`) below
+ * them, parents before children, in the BOM's order. Empty when the copy has no tree (older
+ * than version 2). Pure.
+ */
+export function assemblyTreeFor(parts: ReadinessParts, itemIds: ReadonlySet<number>): TreeNode[] {
+  const { units, sections } = parts;
+  if (!sections || units.some((u) => u.parent === undefined || u.section === undefined)) return [];
+  const children = new Map<string, AssemblyParts[]>();
+  const tops = new Map<string, AssemblyParts[]>();
+  for (const u of units) {
+    if (u.parent) children.set(u.parent, [...(children.get(u.parent) ?? []), u]);
+    else tops.set(u.section!, [...(tops.get(u.section!) ?? []), u]);
+  }
+  // Everything under a unit once, its own parts first: the first edge, as statsForRoots keeps.
+  const below = new Map<string, AssemblyPart[]>();
+  const partsUnder = (u: AssemblyParts, seen = new Set<string>()): AssemblyPart[] => {
+    const done = below.get(u.key);
+    if (done) return done;
+    if (seen.has(u.key)) return [];
+    seen.add(u.key);
+    const all = dedupeParts([u.parts, ...(children.get(u.key) ?? []).map((c) => partsUnder(c, seen))]);
+    below.set(u.key, all);
+    return all;
+  };
+  const out: TreeNode[] = [];
+  const add = (key: string, label: string, parent: string | null, kind: TreeNode["kind"], all: AssemblyPart[]) => {
+    if (all.some(([id]) => itemIds.has(id))) out.push({ key, label, parent, kind, ...readinessForItems(all, itemIds) });
+  };
+  for (const sec of sections) {
+    const top = sectionNodeKey(sec.key);
+    add(top, sec.label, null, "section", dedupeParts((tops.get(sec.key) ?? []).map((u) => partsUnder(u))));
+    for (const u of units) if (u.section === sec.key) add(u.key, u.label, u.parent || top, isLooseUnitKey(u.key) ? "loose" : "assembly", partsUnder(u));
+  }
+  return out;
+}
+
+/** Parts lists joined, each part once: the first time it comes. */
+function dedupeParts(lists: readonly (readonly AssemblyPart[])[]): AssemblyPart[] {
+  const seen = new Set<number>();
+  const out: AssemblyPart[] = [];
+  for (const list of lists)
+    for (const p of list)
+      if (!seen.has(p[0])) {
+        seen.add(p[0]);
+        out.push(p);
+      }
+  return out;
+}
+
+/** A heading's path from the top of the tree down to it (its own key last); just the key when it isn't in the tree. */
+export function treePath(key: string, nodes: ReadonlyMap<string, Pick<TreeNode, "parent">>): string[] {
+  const path: string[] = [];
+  for (let at: string | null = key, guard = 0; at != null && guard < 64; guard++) {
+    path.unshift(at);
+    at = nodes.get(at)?.parent ?? null;
+  }
+  return path;
+}
+
+// ── When a heading reaches 100% (2026-12-04, by request) ───────────────────────────────────
+//
+// From the expected dates of EVERY open PO of the job (by request, not the filters: "Expected in
+// 7 days" would leave most headings unable to finish). Each part still short takes its open
+// lines in the order they are expected until what's still to come covers what's missing; the
+// date of the line that does is when that part is complete, and a heading is complete when its
+// last part is. It can't finish on open POs when a short part is on no PO, or its open lines
+// don't cover what's missing; its date isn't known when the line that would finish a part has
+// no expected date.
+
+export type ReadyBy = { kind: "ready" } | { kind: "date"; date: string } | { kind: "undated"; parts: number } | { kind: "short"; parts: number };
+
+/** A part line of this job with some of it still to come (and receipt data to say so). */
+const isDueLine = (l: OpenPoLine, jobId: string) =>
+  l.jobId === jobId && l.itemId != null && l.quantity > 0 && !isChargeLine(l) && l.receivedQty != null && l.receivedQty < l.quantity;
+
+/** One job's open part lines still to come, per ItemID: quantity left and expected date. */
+export function dueByItem(rows: readonly OpenPoRow[], jobId: string): Map<number, { qty: number; expected: string | null }[]> {
+  const by = new Map<number, { qty: number; expected: string | null }[]>();
+  for (const r of rows)
+    for (const l of r.items) {
+      if (!isDueLine(l, jobId)) continue;
+      by.set(l.itemId!, [...(by.get(l.itemId!) ?? []), { qty: l.quantity - l.receivedQty!, expected: l.expected }]);
+    }
+  return by;
+}
+
+/** When a heading (or the job) reaches 100% on its open POs (dueByItem): see above. Pure. */
+export function readyBy(unit: ReadinessBase, due: ReadonlyMap<number, readonly { qty: number; expected: string | null }[]>): ReadyBy {
+  if (unit.requiredQty <= 0 || unit.coveredQty >= unit.requiredQty) return { kind: "ready" };
+  let short = unit.shortNotOnPos ?? 0;
+  let undated = 0;
+  let last = "";
+  for (const [id, [qty, inHand]] of Object.entries(unit.items)) {
+    let missing = qty - inHand;
+    if (missing <= 0) continue;
+    const lines = [...(due.get(Number(id)) ?? [])].sort((a, b) => (a.expected ?? "￿").localeCompare(b.expected ?? "￿"));
+    let done: { expected: string | null } | null = null;
+    for (const l of lines) {
+      missing -= l.qty;
+      if (missing <= 1e-9) {
+        done = l;
+        break;
+      }
+    }
+    if (!done) short++;
+    else if (!done.expected) undated++;
+    else if (done.expected > last) last = done.expected;
+  }
+  if (short) return { kind: "short", parts: short };
+  if (undated) return { kind: "undated", parts: undated };
+  return last ? { kind: "date", date: last } : { kind: "ready" };
 }
 
 /** ItemID → the keys of the assemblies it is in, for one job. */
@@ -100,18 +263,29 @@ export function assemblyIndex(units: readonly OpenPoAssembly[]): Map<number, str
  * The assemblies one job's lines of a PO go under, in the order the lines first reach them.
  * Charge lines (shipping, fees, tariffs) are no assembly's; a part in none of the job's
  * assemblies goes under NO_ASSEMBLY. A PO with only charges goes under NO_ASSEMBLY.
+ *
+ * Only by the lines still to come (2026-12-04, by request): a PO whose line for an assembly has
+ * all arrived, and whose part still due is on no BOM, goes under NO_ASSEMBLY alone, not under
+ * an assembly it can no longer move. A PO with nothing still to come (all here, waiting on its
+ * invoice; Here) goes by all its lines, as before.
  */
 export function assemblyKeysOf(row: OpenPoRow, jobId: string, index: ReadonlyMap<number, readonly string[]>): string[] {
-  const keys: string[] = [];
-  const add = (k: string) => {
-    if (!keys.includes(k)) keys.push(k);
+  const keysFor = (lines: readonly OpenPoLine[]) => {
+    const keys: string[] = [];
+    const add = (k: string) => {
+      if (!keys.includes(k)) keys.push(k);
+    };
+    for (const l of lines) {
+      if (l.jobId !== jobId || isChargeLine(l)) continue;
+      const at = l.itemId != null ? index.get(l.itemId) : undefined;
+      if (at?.length) at.forEach(add);
+      else add(NO_ASSEMBLY);
+    }
+    return keys;
   };
-  for (const l of row.items) {
-    if (l.jobId !== jobId || isChargeLine(l)) continue;
-    const at = l.itemId != null ? index.get(l.itemId) : undefined;
-    if (at?.length) at.forEach(add);
-    else add(NO_ASSEMBLY);
-  }
+  const due = keysFor(row.items.filter(isStillDue));
+  if (due.length) return due;
+  const keys = keysFor(row.items);
   return keys.length ? keys : [NO_ASSEMBLY];
 }
 
@@ -120,24 +294,35 @@ export function assemblyKeysOf(row: OpenPoRow, jobId: string, index: ReadonlyMap
  * real assembly, "loose" (a section's loose parts, or not on the BOM), "nodata" (its job has
  * no assemblies in Build Readiness yet: `indexByJob` has no entry for it). Can be several;
  * empty for a PO of charges alone.
+ *
+ * By the lines still to come, as assemblyKeysOf lists the PO (2026-12-04): otherwise a PO whose
+ * assembly line has arrived and whose line still due is on no BOM passed Exclude loose parts as
+ * "in" yet was listed under loose parts only. Nothing still to come: all its lines, as before.
  */
 export function assemblyStatusOf(row: OpenPoRow, indexByJob: ReadonlyMap<string, ReadonlyMap<number, readonly string[]>>): Set<"in" | "loose" | "nodata"> {
-  const out = new Set<"in" | "loose" | "nodata">();
-  for (const l of row.items) {
-    if (isChargeLine(l)) continue;
-    const index = indexByJob.get(l.jobId);
-    if (!index) {
-      out.add("nodata");
-      continue;
+  const statusOf = (lines: readonly OpenPoLine[]) => {
+    const out = new Set<"in" | "loose" | "nodata">();
+    for (const l of lines) {
+      if (isChargeLine(l)) continue;
+      const index = indexByJob.get(l.jobId);
+      if (!index) {
+        out.add("nodata");
+        continue;
+      }
+      const keys = l.itemId != null ? index.get(l.itemId) : undefined;
+      if (!keys?.length) out.add("loose");
+      else for (const k of keys) out.add(isLooseUnitKey(k) ? "loose" : "in");
     }
-    const keys = l.itemId != null ? index.get(l.itemId) : undefined;
-    if (!keys?.length) out.add("loose");
-    else for (const k of keys) out.add(isLooseUnitKey(k) ? "loose" : "in");
-  }
-  return out;
+    return out;
+  };
+  const due = statusOf(row.items.filter(isStillDue));
+  return due.size ? due : statusOf(row.items);
 }
 
-/** Basic's "Exclude loose parts": a PO whose part lines are all loose, with no job left unknown. */
+/** A line with some of it still to come (and receipt data to say so): what a PO is listed and filtered by. */
+const isStillDue = (l: OpenPoLine) => l.quantity > 0 && l.receivedQty != null && l.receivedQty < l.quantity;
+
+/** Advanced's "Exclude loose parts": a PO whose part lines are all loose, with no job left unknown. */
 export const onlyLooseParts = (s: ReadonlySet<string> | undefined) => !!s && s.has("loose") && !s.has("in") && !s.has("nodata");
 
 /**
@@ -180,21 +365,77 @@ export function assemblyReadiness(unit: ReadinessBase, incoming: ReadonlyMap<num
   return { now: pctOf(unit.coveredQty, unit.requiredQty), after: pctOf(coveredAfter, unit.requiredQty), requiredQty: unit.requiredQty, coveredQty: unit.coveredQty, coveredAfter };
 }
 
+// ── Readiness over time (2026-12-04, by request: the card panel's step chart) ───────────────
+//
+// The job's (or a heading's) readiness from today on, rising on each day a delivery is expected
+// on its open POs (dueByItem: all of them, as "100% by"), each part capped at what it needs.
+// Lines already past their expected date have no day to land on: they count at today, as a
+// separate step marked `overdue` ("if they came today"). Lines with no expected date aren't
+// placed; how many there are is returned to say so.
+
+export type ReadinessStep = { date: string; pct: number; overdue: boolean };
+
+export function readinessSteps(
+  unit: ReadinessBase,
+  due: ReadonlyMap<number, readonly { qty: number; expected: string | null }[]>,
+  today: string,
+): { steps: ReadinessStep[]; withUndated: number } {
+  const pct = (covered: number) => pctOf(Math.min(unit.requiredQty, covered), unit.requiredQty) ?? 0;
+  const steps: ReadinessStep[] = [{ date: today, pct: pct(unit.coveredQty), overdue: false }];
+  const events: { id: string; qty: number; date: string; overdue: boolean }[] = [];
+  const undated: { id: string; qty: number }[] = [];
+  for (const id of Object.keys(unit.items))
+    for (const l of due.get(Number(id)) ?? []) {
+      if (!l.expected) undated.push({ id, qty: l.qty });
+      else events.push({ id, qty: l.qty, date: l.expected < today ? today : l.expected, overdue: l.expected < today });
+    }
+  // Overdue first (at today), then by day.
+  events.sort((a, b) => Number(b.overdue) - Number(a.overdue) || a.date.localeCompare(b.date));
+  const arrived = new Map<string, number>();
+  let covered = unit.coveredQty;
+  const land = (id: string, q: number) => {
+    const [qty, inHand] = unit.items[id];
+    const before = arrived.get(id) ?? 0;
+    covered += Math.min(qty, inHand + before + q) - Math.min(qty, inHand + before);
+    arrived.set(id, before + q);
+  };
+  for (let i = 0; i < events.length; ) {
+    const { date, overdue } = events[i];
+    for (; i < events.length && events[i].date === date && events[i].overdue === overdue; i++) land(events[i].id, events[i].qty);
+    const p = pct(covered);
+    if (p !== steps[steps.length - 1].pct) steps.push({ date, pct: p, overdue });
+  }
+  // Where it would end with the undated lines too: the chart says whether they'd finish it.
+  for (const u of undated) land(u.id, u.qty);
+  return { steps, withUndated: pct(covered) };
+}
+
 // ── Ordering project cards by readiness (2026-12-03, by request) ──────────────────────────
 //
-// In place of Biggest amount first on project cards: "gain", the biggest readiness gain (the
-// light part of the card's bar: after − now, in points of the job, so a small job going
-// 40% → 90% ranks above a big one going 60% → 65%), ties to the less ready job; and "least",
-// the lowest readiness now, ties to the bigger gain. Jobs with no readiness go last either way.
+// In place of Biggest amount first on project cards: "least", the lowest readiness now, ties to
+// the bigger gain (the light part of the card's bar). Jobs with no readiness go last.
+//
+// "soonest" (2026-12-04, by request, in place of Biggest readiness gain): Soonest to 100%. The
+// jobs that reach 100% once their open POs arrive come first, the soonest "100% by" date first
+// (readyBy, the date on the card; ties to the readier job). Then the jobs whose open POs cover
+// everything but a line has no date, then those the open POs can't finish, each by how far the
+// card's POs take them. Jobs already at 100% have nothing coming, so they follow; no data last.
 
-export type CardReadiness = { now: number | null; after: number | null };
+export type CardReadiness = { now: number | null; after: number | null; by?: ReadyBy | null };
+
+const SOONEST_TIER: Record<ReadyBy["kind"], number> = { date: 0, undated: 1, short: 2, ready: 3 };
 
 /** Compare two project cards by readiness: negative when `a` comes first, 0 for a tie. */
-export function readinessOrder(by: "gain" | "least", a: CardReadiness, b: CardReadiness): number {
+export function readinessOrder(by: "soonest" | "least", a: CardReadiness, b: CardReadiness): number {
   if ((a.now == null) !== (b.now == null)) return a.now == null ? 1 : -1;
   if (a.now == null || b.now == null) return 0;
   const gain = (r: CardReadiness) => (r.after ?? r.now ?? 0) - (r.now ?? 0);
-  return by === "gain" ? gain(b) - gain(a) || a.now - b.now : a.now - b.now || gain(b) - gain(a);
+  if (by === "least") return a.now - b.now || gain(b) - gain(a);
+  const ta = a.by ? SOONEST_TIER[a.by.kind] : SOONEST_TIER.short;
+  const tb = b.by ? SOONEST_TIER[b.by.kind] : SOONEST_TIER.short;
+  if (ta !== tb) return ta - tb;
+  if (a.by?.kind === "date" && b.by?.kind === "date") return a.by.date.localeCompare(b.by.date) || b.now - a.now;
+  return (b.after ?? b.now) - (a.after ?? a.now) || b.now - a.now;
 }
 
 // ── One PO's effect on its job and assemblies: Open POs' PO panel (2026-12-03, by request) ─

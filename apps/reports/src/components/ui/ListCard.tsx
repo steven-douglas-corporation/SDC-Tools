@@ -82,6 +82,22 @@ export type ListCardProps<T> = {
    */
   groupBy?: ListCardGroupBy<T> & { sub?: ListCardGroupBy<T> };
   /**
+   * In place of `groupBy`: headings nested to any depth (2026-12-04, Open POs' assembly tree).
+   * Each row sits at the end of its `path`, the heading keys from the top down ([] for no
+   * heading); a heading's rows are everything under it. Headings start folded, every level, so
+   * the list opens on its top level and each click goes one level down; foldDefault's Expand all
+   * opens them all. At a heading its own rows come first, then the headings under it, in
+   * `order` (smallest first; by their first row when absent). `leaf` splits a heading's own rows
+   * under one more level of headings (e.g. supplier), which start open.
+   */
+  groupTree?: {
+    path: (row: T) => string[];
+    label: (path: string[], rows: T[]) => ReactNode;
+    title?: (path: string[], rows: T[]) => string;
+    order?: (path: string[]) => number;
+    leaf?: ListCardGroupBy<T>;
+  };
+  /**
    * How the group headings start, set by the page for every card at once (Collapse all /
    * Expand all): `collapsed` folds the top-level headings (sub-headings start open). A heading
    * clicked open or shut keeps that until `reset` changes, which puts every heading back.
@@ -115,18 +131,37 @@ export type ListCardProps<T> = {
   expand?: { render: (row: T) => ReactNode; title?: (row: T, open: boolean) => string };
 };
 
+// One level of groupTree's indent, in px: a heading's chevron, and the rows under it.
+const TREE_STEP = 14;
+
 // A group's heading: a button that folds its rows. `nested`: a heading inside a group, indented
-// under it on a lighter band.
-function GroupHeader({ open, onToggle, title, nested, children }: { open: boolean; onToggle: () => void; title?: string; nested?: boolean; children: ReactNode }) {
+// under it on a lighter band. `depth` (groupTree): indented one step per level instead.
+function GroupHeader({
+  open,
+  onToggle,
+  title,
+  nested,
+  depth,
+  children,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  title?: string;
+  nested?: boolean;
+  depth?: number;
+  children: ReactNode;
+}) {
+  const lighter = depth != null ? depth > 0 : nested;
   return (
     <button
       type="button"
       onClick={onToggle}
       aria-expanded={open}
       title={title ?? `${open ? "Hide" : "Show"} these`}
+      style={depth != null ? { paddingLeft: 12 + depth * TREE_STEP } : undefined}
       className={`col-span-full flex items-center gap-1.5 border-b border-sdc-border-soft/60 py-1 pr-3 text-left text-label font-semibold text-sdc-gray-600 ${
-        nested ? "bg-slate-50/50 pl-6 hover:bg-slate-100/70" : "bg-slate-50 pl-3 hover:bg-slate-100"
-      }`}
+        lighter ? "bg-slate-50/50 hover:bg-slate-100/70" : "bg-slate-50 hover:bg-slate-100"
+      } ${depth != null ? "" : nested ? "pl-6" : "pl-3"}`}
     >
       <span className="w-2.5 text-sdc-gray-400" aria-hidden>
         {open ? "▾" : "▸"}
@@ -160,6 +195,7 @@ export function ListCard<T>({
   sort,
   onSort,
   groupBy,
+  groupTree,
   fullHeight,
   fixedHeight,
   listHeight,
@@ -188,9 +224,15 @@ export function ListCard<T>({
   // (sticky) for the same reason: outside it, a scrollbar narrowed the rows but not it.
   const grid: CSSProperties = { gridTemplateColumns: tracks };
   const rowCls = "col-span-full grid grid-cols-subgrid items-center border-b border-sdc-border-soft/60 px-3 py-1.5 text-left last:border-b-0";
-  const cells = (row: T) =>
-    columns.map((c) => (
-      <span key={c.id} className={`min-w-0 ${c.align === "right" ? "text-right" : ""}`}>
+  // `indent` (groupTree, 2026-12-04): the row's level under its headings. Its first cell steps in
+  // under its heading's chevron behind a thin guide line, so the row reads as that heading's child.
+  const cells = (row: T, indent = 0) =>
+    columns.map((c, i) => (
+      <span
+        key={c.id}
+        style={i === 0 && indent > 0 ? { marginLeft: (indent - 1) * TREE_STEP + 4 } : undefined}
+        className={`min-w-0 ${c.align === "right" ? "text-right" : ""} ${i === 0 && indent > 0 ? "border-l-2 border-slate-300 pl-2" : ""}`}
+      >
         {c.render(row)}
       </span>
     ));
@@ -208,6 +250,9 @@ export function ListCard<T>({
     setToggled(new Set());
   }
   const isOpen = (k: string, nested: boolean) => (!nested && foldDefault?.collapsed ? toggled.has(k) : !toggled.has(k));
+  // groupTree's headings start folded at every level, until the page's Expand all (a reset with
+  // `collapsed` off) opens them all; Collapse all folds them again.
+  const treeOpen = (k: string) => (foldDefault && foldDefault.reset > 0 && !foldDefault.collapsed ? !toggled.has(k) : toggled.has(k));
   const toggle = (k: string) =>
     setToggled((s) => {
       const n = new Set(s);
@@ -216,7 +261,7 @@ export function ListCard<T>({
       return n;
     });
 
-  const renderRow = (row: T) => {
+  const renderRow = (row: T, indent = 0) => {
     if (expand) {
       const k = rowKey(row);
       const open = expanded.has(k);
@@ -241,7 +286,7 @@ export function ListCard<T>({
             >
               {open ? "▾" : "▸"}
             </button>
-            {cells(row)}
+            {cells(row, indent)}
           </div>
           {open && <div className="col-span-full border-b border-sdc-border-soft/60 bg-slate-50 px-3 py-1.5">{expand.render(row)}</div>}
         </Fragment>
@@ -268,12 +313,12 @@ export function ListCard<T>({
         title={rowTitle?.(row)}
         className={`${rowCls} cursor-pointer hover:bg-sdc-blue-light/30 focus-visible:bg-sdc-blue-light/30 focus-visible:outline-none`}
       >
-        {cells(row)}
+        {cells(row, indent)}
         <Chevron />
       </div>
     ) : (
       <div key={rowKey(row)} title={rowTitle?.(row)} className={rowCls}>
-        {cells(row)}
+        {cells(row, indent)}
       </div>
     );
   };
@@ -381,7 +426,14 @@ export function ListCard<T>({
           {onRowClick && !expand && <span />}
         </div>
         {rows.length === 0 && emptyText != null && <p className="col-span-full px-3 py-3 text-center text-label text-sdc-gray-400">{emptyText}</p>}
-        {groupBy
+        {groupTree
+          ? renderTree(ordered, groupTree, {
+              renderRow,
+              open: treeOpen,
+              leafOpen: (k) => !toggled.has(k),
+              toggle,
+            })
+          : groupBy
           ? groups.map((g) => {
               const open = isOpen(g.key, false);
               const sub = groupBy.sub;
@@ -401,18 +453,85 @@ export function ListCard<T>({
                               <GroupHeader open={subOpen} onToggle={() => toggle(k)} title={sub.title?.(s.key, s.rows)} nested>
                                 {sub.label(s.key, s.rows)}
                               </GroupHeader>
-                              {subOpen && s.rows.map(renderRow)}
+                              {subOpen && s.rows.map((r) => renderRow(r))}
                             </Fragment>
                           );
                         })
-                      : g.rows.map(renderRow))}
+                      : g.rows.map((r) => renderRow(r)))}
                 </Fragment>
               );
             })
-          : ordered.map(renderRow)}
+          : ordered.map((r) => renderRow(r))}
       </div>
       {footer && <div className="mt-auto flex flex-wrap gap-2 border-t border-sdc-border-soft p-2.5">{footer}</div>}
     </article>
+  );
+}
+
+// ── groupTree's rendering (2026-12-04) ─────────────────────────────────────────────────────
+// Rows into a tree by their paths, then drawn top-down: a heading, and when open its own rows
+// (under `leaf` headings if given), then the headings under it. Fold keys are whole paths, so
+// the same key at two places (an assembly under two jobs on a supplier card) folds apart.
+
+type TreeAt<T> = { path: string[]; rows: T[]; own: T[]; kids: Map<string, TreeAt<T>>; first: number };
+
+function renderTree<T>(
+  rows: readonly T[],
+  tree: NonNullable<ListCardProps<T>["groupTree"]>,
+  ui: { renderRow: (row: T, indent: number) => ReactNode; open: (k: string) => boolean; leafOpen: (k: string) => boolean; toggle: (k: string) => void },
+): ReactNode {
+  const root: TreeAt<T> = { path: [], rows: [], own: [], kids: new Map(), first: 0 };
+  rows.forEach((row, i) => {
+    let at = root;
+    at.rows.push(row);
+    for (const key of tree.path(row)) {
+      let next = at.kids.get(key);
+      if (!next) at.kids.set(key, (next = { path: [...at.path, key], rows: [], own: [], kids: new Map(), first: i }));
+      next.rows.push(row);
+      at = next;
+    }
+    at.own.push(row);
+  });
+  const fold = (path: string[]) => `tree\u0000${path.join("\u0000")}`;
+  const kidsOf = (at: TreeAt<T>) => [...at.kids.values()].sort((a, b) => (tree.order ? tree.order(a.path) - tree.order(b.path) : 0) || a.first - b.first);
+  const ownRows = (at: TreeAt<T>, depth: number): ReactNode => {
+    if (!tree.leaf || at.own.length === 0) return at.own.map((r) => ui.renderRow(r, depth));
+    const leaf = tree.leaf;
+    return groupRows(at.own, leaf.key).map((g) => {
+      const k = `${fold(at.path)}\u0001${g.key}`;
+      const open = ui.leafOpen(k);
+      return (
+        <Fragment key={`leaf:${k}`}>
+          <GroupHeader open={open} onToggle={() => ui.toggle(k)} title={leaf.title?.(g.key, g.rows)} depth={depth}>
+            {leaf.label(g.key, g.rows)}
+          </GroupHeader>
+          {open && g.rows.map((r) => ui.renderRow(r, depth + 1))}
+        </Fragment>
+      );
+    });
+  };
+  const draw = (at: TreeAt<T>, depth: number): ReactNode => {
+    const k = fold(at.path);
+    const open = ui.open(k);
+    return (
+      <Fragment key={`node:${k}`}>
+        <GroupHeader open={open} onToggle={() => ui.toggle(k)} title={tree.title?.(at.path, at.rows)} depth={depth}>
+          {tree.label(at.path, at.rows)}
+        </GroupHeader>
+        {open && (
+          <>
+            {ownRows(at, depth + 1)}
+            {kidsOf(at).map((c) => draw(c, depth + 1))}
+          </>
+        )}
+      </Fragment>
+    );
+  };
+  return (
+    <>
+      {ownRows(root, 0)}
+      {kidsOf(root).map((c) => draw(c, 0))}
+    </>
   );
 }
 

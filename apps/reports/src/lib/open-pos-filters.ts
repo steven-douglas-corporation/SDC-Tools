@@ -1,4 +1,5 @@
 import { hasInvoiceBalance } from "@/lib/left-to-invoice";
+import { onlyLooseParts } from "@/lib/open-pos-assemblies";
 import { addDays, isChargeLine, poDates, stateCounts, vsRequired, type OpenPoLine, type OpenPoMoney, type OpenPoRow, type PoDates } from "@/lib/open-pos-rules";
 
 // ── Open POs' Advanced filters: checkboxes by category (2026-11-16) ───────────────────────
@@ -20,7 +21,10 @@ import { addDays, isChargeLine, poDates, stateCounts, vsRequired, type OpenPoLin
 // with tracking".
 // Assembly was added 2026-12-03 (by request): turn POs of loose parts on and off. The same day
 // Expected week became Expected: before today, in n days, later, not dated yet (by request).
-export type AdvCategory = "received" | "timing" | "invoiced" | "required" | "expected" | "tracking" | "assembly" | "jobStatus";
+// Exclude loose parts moved here from Basic 2026-12-04 (by request: Basic now lists every PO, and
+// hiding the loose-parts-only ones is a choice). Its own group of one box, since a box that HIDES
+// can't sit in Assembly, where any ticked box lets a PO through.
+export type AdvCategory = "received" | "timing" | "invoiced" | "required" | "expected" | "tracking" | "assembly" | "looseParts" | "jobStatus";
 export type AdvFilters = Record<AdvCategory, ReadonlySet<string>>;
 
 export const NO_ADV_FILTERS: AdvFilters = {
@@ -31,6 +35,7 @@ export const NO_ADV_FILTERS: AdvFilters = {
   expected: new Set(),
   tracking: new Set(),
   assembly: new Set(),
+  looseParts: new Set(),
   jobStatus: new Set(),
 };
 
@@ -53,7 +58,7 @@ export type AdvContext = {
 };
 
 /** The fixed options of each fixed category, in the order shown, with their hover text. */
-export const ADV_OPTIONS: Record<"received" | "timing" | "invoiced" | "required" | "tracking" | "assembly", { id: string; label: string; tip: string }[]> = {
+export const ADV_OPTIONS: Record<"received" | "timing" | "invoiced" | "required" | "tracking" | "assembly" | "looseParts", { id: string; label: string; tip: string }[]> = {
   received: [
     { id: "all", label: "All here", tip: "Every part on the PO has arrived (shipping, fee and tariff charges aside)" },
     { id: "partly", label: "Partly received", tip: "Some of the order has arrived and the rest is still to come" },
@@ -91,6 +96,13 @@ export const ADV_OPTIONS: Record<"received" | "timing" | "invoiced" | "required"
       tip: "A part on the PO is in no assembly: a section's own loose parts, or a part not on the job's BOM at all (often a part-number or BOM data error). Charges such as shipping don't count",
     },
     { id: "nodata", label: "No assembly data yet", tip: "The PO's job has no assemblies in Build Readiness yet: they come with its next refresh" },
+  ],
+  looseParts: [
+    {
+      id: "exclude",
+      label: "Exclude loose parts",
+      tip: "Hide POs whose parts still due are all loose (in no assembly, or not on the BOM).",
+    },
   ],
 };
 
@@ -227,12 +239,14 @@ export function matchesOption(r: OpenPoRow, cat: AdvCategory, opt: string, ctx: 
       return opt === "has" && ctx.trackedPos.has(r.poNumber);
     case "assembly":
       return ctx.assemblyOf.get(r.poNumber)?.has(opt) ?? false;
+    case "looseParts":
+      return opt === "exclude" && !onlyLooseParts(ctx.assemblyOf.get(r.poNumber));
     case "jobStatus":
       return r.jobIds.some((j) => ctx.jobStatus.get(j) === opt);
   }
 }
 
-const CATEGORIES: AdvCategory[] = ["received", "timing", "invoiced", "required", "expected", "tracking", "assembly", "jobStatus"];
+const CATEGORIES: AdvCategory[] = ["received", "timing", "invoiced", "required", "expected", "tracking", "assembly", "looseParts", "jobStatus"];
 
 /** A PO passes when, in every category with something ticked, it matches one of the ticks. */
 export function advMatch(r: OpenPoRow, f: AdvFilters, ctx: AdvContext, skip?: AdvCategory): boolean {

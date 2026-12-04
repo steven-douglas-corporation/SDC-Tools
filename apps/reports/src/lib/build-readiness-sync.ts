@@ -34,7 +34,7 @@ import {
 } from "@/lib/job-bom-rules";
 import { flattenBomParts } from "@/lib/po-detail";
 import { walkJobBomUnits } from "@/lib/build-readiness-tree";
-import { assemblyPartsOf, jobPartsOf, type ReadinessParts } from "@/lib/build-readiness-assembly-parts";
+import { assemblyPartsOf, bomSectionsOf, jobPartsOf, READINESS_PARTS_VERSION, type ReadinessParts } from "@/lib/build-readiness-assembly-parts";
 import { etcActiveJobFilter } from "@/lib/job-filters";
 import type { BlockerEntry, BlockerReason, AssemblyDetail, JobDetail, UpcomingDeliveryEntry } from "@/lib/build-readiness-types";
 
@@ -417,7 +417,7 @@ export function classifyJobBom(bom: JobBom, jobId: string, jobName: string, now:
     materialValueTotal,
     materialValueAtRisk,
     nextUnlockDate,
-    readinessParts: { units: assemblyPartsOf(bom), job: jobPartsOf(flatParts) },
+    readinessParts: { v: READINESS_PARTS_VERSION, units: assemblyPartsOf(bom), job: jobPartsOf(flatParts), sections: bomSectionsOf(bom) },
   };
 }
 

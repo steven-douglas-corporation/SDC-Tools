@@ -186,21 +186,10 @@ function JobImpact({
   );
 }
 
-export function OpenPoPanel({
-  row,
-  jobId,
-  badge,
-  jobName,
-  readiness,
-  required,
-  schedulerVendorPosUrl,
-  onSeeOnTimeline,
-  onClose,
-}: {
+export type OpenPoBodyProps = {
   row: OpenPoRow;
   /** The job it was opened from (the card's, else the PO's first): shown first. */
   jobId: string;
-  badge: DrawerBadge & { title?: string };
   jobName: (jobId: string) => string;
   /** The page's Build Readiness read (assemblies and job parts per job). */
   readiness: { state: RequiredState; byJob: ReadonlyMap<string, JobAssemblies> };
@@ -209,8 +198,34 @@ export function OpenPoPanel({
   schedulerVendorPosUrl?: string;
   /** Switches Open POs to its Timeline, landed on this PO (absent on the Timeline itself). */
   onSeeOnTimeline?: () => void;
-  onClose: () => void;
-}) {
+};
+
+/** The PO panel on its own (Table, Timeline): the drawer, headed by the PO. */
+export function OpenPoPanel({ badge, onClose, ...body }: OpenPoBodyProps & { badge: DrawerBadge & { title?: string }; onClose: () => void }) {
+  const { row } = body;
+  return (
+    <BuildReadinessDrawer
+      title={`PO ${row.poNumber}`}
+      subtitle={poSubtitle(row)}
+      badge={badge}
+      breadcrumb={[`PO ${row.poNumber}`]}
+      onBreadcrumbClick={() => {}}
+      onClose={onClose}
+    >
+      <OpenPoBody {...body} />
+    </BuildReadinessDrawer>
+  );
+}
+
+/** "Acme · ordered Sep 1, 2026 · 3 lines": the PO panel's subtitle. */
+export const poSubtitle = (row: OpenPoRow) =>
+  `${row.suppliers.join(", ") || "No supplier"} · ordered ${fmtDate(row.purchaseDate)} · ${row.items.length} ${row.items.length === 1 ? "line" : "lines"}`;
+
+/**
+ * The PO panel's contents (2026-12-04): in its own drawer (OpenPoPanel), or on the right of a
+ * card's panel when the PO is picked there (OpenPoCardPanel).
+ */
+export function OpenPoBody({ row, jobId, jobName, readiness, required, schedulerVendorPosUrl, onSeeOnTimeline }: OpenPoBodyProps) {
   const [bom, setBom] = useState<PoBomContext | null>(null);
   useEffect(() => {
     let live = true;
@@ -257,14 +272,6 @@ export function OpenPoPanel({
   const expectedLate = dates.outstanding && !!dates.expected && dates.expected < today;
 
   return (
-    <BuildReadinessDrawer
-      title={`PO ${row.poNumber}`}
-      subtitle={`${row.suppliers.join(", ") || "No supplier"} · ordered ${fmtDate(row.purchaseDate)} · ${row.items.length} ${row.items.length === 1 ? "line" : "lines"}`}
-      badge={badge}
-      breadcrumb={[`PO ${row.poNumber}`]}
-      onBreadcrumbClick={() => {}}
-      onClose={onClose}
-    >
       <div className="flex flex-col gap-4 p-4">
         {/* When it comes against when the build needs it (2026-12-03, by request): the PO's next
             part to arrive, as the cards' Expected and Required columns date it. */}
@@ -493,7 +500,6 @@ export function OpenPoPanel({
           )}
         </div>
       </div>
-    </BuildReadinessDrawer>
   );
 }
 

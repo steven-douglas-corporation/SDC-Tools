@@ -28,7 +28,16 @@ export type AssemblyParts = {
   /** "PN — description", or "Loose parts · <section>". */
   label: string;
   parts: AssemblyPart[];
+  /**
+   * Version 2 on (2026-12-04): the key of the assembly this one sits in, null for a section's
+   * top level; and the key of its section (BomSection). Absent on older copies.
+   */
+  parent?: string | null;
+  section?: string;
 };
+
+/** A BOM section (one per SpecID), the top of Open POs' assembly tree (version 2 on). */
+export type BomSection = { key: string; label: string };
 
 const num = (v: unknown) => {
   const n = typeof v === "number" ? v : Number(v);
@@ -42,8 +51,43 @@ const num = (v: unknown) => {
 // every BOM part once (deduped by part id, first edge), not the units added up. So the pass
 // stores that same list beside the units, and the page runs the same formula over it.
 
-/** What assemblyPartsJson holds: each unit's own parts, and the job's parts once each. */
-export type ReadinessParts = { units: AssemblyParts[]; job: AssemblyPart[] };
+/**
+ * What assemblyPartsJson holds: each unit's own parts, and the job's parts once each. `v`: the
+ * format it was written in (READINESS_PARTS_VERSION); absent on what was written before the
+ * number existed, which is version 1.
+ */
+export type ReadinessParts = { v?: number; units: AssemblyParts[]; job: AssemblyPart[]; sections?: BomSection[] };
+
+// ── The stored format's version, for Open POs' "needs a refresh" prompt (2026-12-04) ───────
+//
+// The pass writes this column, and only the pass: a deploy that adds it, or changes what it
+// holds, leaves every job's copy empty or out of date until Build Readiness next refreshes, and
+// Open POs then shows no readiness at all (found live 2026-12-04, the day #352 deployed). So the
+// pass stamps the version it wrote, and Open POs asks for a refresh while any job's copy is
+// older than this. Raise it whenever the page starts needing something older copies lack.
+//   1  { units, job } (2026-12-03)
+//   2  units carry parent and section, part-less assemblies with parts below them are kept, and
+//      the sections are listed: Open POs' assembly tree (2026-12-04)
+export const READINESS_PARTS_VERSION = 2;
+
+/**
+ * The format version of a stored assemblyPartsJson: 0 for a bare array of units (the first
+ * shape, with no job parts), 1 for `{ units, job }` with no `v`, else its `v`. Null when it is
+ * empty or not readable. Pure.
+ */
+export function readinessPartsVersion(json: string | null): number | null {
+  if (!json) return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (Array.isArray(v)) return 0;
+  if (!v || typeof v !== "object" || !Array.isArray((v as ReadinessParts).units)) return null;
+  const n = (v as ReadinessParts).v;
+  return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 1;
+}
 
 /** The job's parts as flattenBomParts lists them (the list behind overallReadinessPct). Pure. */
 export function jobPartsOf(flat: readonly { id: number; qty: number; receivedQty: number }[]): AssemblyPart[] {
@@ -64,8 +108,11 @@ export function parseReadinessParts(json: string | null): ReadinessParts | null 
   }
   if (Array.isArray(v)) return { units: cleanUnits(v), job: [] };
   if (v && typeof v === "object" && Array.isArray((v as ReadinessParts).units)) {
-    const r = v as { units: unknown[]; job?: unknown };
-    return { units: cleanUnits(r.units), job: Array.isArray(r.job) ? cleanParts(r.job) : [] };
+    const r = v as { v?: unknown; units: unknown[]; job?: unknown; sections?: unknown };
+    const out: ReadinessParts = { units: cleanUnits(r.units), job: Array.isArray(r.job) ? cleanParts(r.job) : [] };
+    if (typeof r.v === "number") out.v = r.v;
+    if (Array.isArray(r.sections)) out.sections = cleanSections(r.sections);
+    return out;
   }
   return null;
 }
@@ -77,16 +124,39 @@ const cleanParts = (parts: unknown[]): AssemblyPart[] => parts.filter(isPart).ma
 const cleanUnits = (units: unknown[]): AssemblyParts[] =>
   units.flatMap((u) => {
     if (!u || typeof u !== "object") return [];
-    const { key, label, parts } = u as Record<string, unknown>;
+    const { key, label, parts, parent, section } = u as Record<string, unknown>;
     if (typeof key !== "string" || !Array.isArray(parts)) return [];
-    return [{ key, label: typeof label === "string" ? label : key, parts: cleanParts(parts) }];
+    const unit: AssemblyParts = { key, label: typeof label === "string" ? label : key, parts: cleanParts(parts) };
+    if (parent === null || typeof parent === "string") unit.parent = parent;
+    if (typeof section === "string") unit.section = section;
+    return [unit];
+  });
+const cleanSections = (sections: unknown[]): BomSection[] =>
+  sections.flatMap((x) => {
+    const { key, label } = (x ?? {}) as Record<string, unknown>;
+    return typeof key === "string" ? [{ key, label: typeof label === "string" && label ? label : key }] : [];
   });
 
-/** Every unit of a job's BOM with at least one part, in the walk's order. Pure. */
+/**
+ * Every unit of a job's BOM that has a part, its own or below it, in the walk's order, each with
+ * the assembly it sits in and its section. Pure.
+ *
+ * Version 2 (2026-12-04): an assembly with no parts of its own but sub-assemblies that have some
+ * (a top-level assembly that is only its sub-assemblies, often) is kept, with no parts, so Open
+ * POs' tree has every level between a section and the parts. Its parent is the walk's: a child's
+ * key is its parent's key, "/", its own (walkJobBomUnits), so the parent is the longest earlier
+ * key that prefixes it so.
+ */
 export function assemblyPartsOf(bom: JobBom): AssemblyParts[] {
   const out: AssemblyParts[] = [];
   for (const section of bom.roots) {
-    for (const unit of walkJobBomUnits({ ...bom, roots: [section] })) {
+    const units = walkJobBomUnits({ ...bom, roots: [section] });
+    const keys = new Set(units.map((u) => u.key));
+    const parentOf = (key: string): string | null => {
+      for (let i = key.lastIndexOf("/"); i > 0; i = key.lastIndexOf("/", i - 1)) if (keys.has(key.slice(0, i))) return key.slice(0, i);
+      return null;
+    };
+    const mine: AssemblyParts[] = units.map((unit) => {
       const seen = new Set<number>();
       const parts: AssemblyPart[] = [];
       for (const p of unit.ownParts) {
@@ -94,10 +164,32 @@ export function assemblyPartsOf(bom: JobBom): AssemblyParts[] {
         seen.add(p.id);
         parts.push([p.id, num(p.qty), num(p.receivedQty)]);
       }
-      if (parts.length === 0) continue;
       const loose = unit.node.label === "Loose parts" && !unit.node.isAssembly;
-      out.push({ key: unit.key, label: loose && section.label ? `Loose parts · ${section.label}` : unit.node.label || unit.node.pn, parts });
-    }
+      return {
+        key: unit.key,
+        label: loose && section.label ? `Loose parts · ${section.label}` : unit.node.label || unit.node.pn,
+        parts,
+        parent: parentOf(unit.key),
+        section: section.key,
+      };
+    });
+    // Kept: a unit with parts, and every assembly above one.
+    const keep = new Set<string>();
+    const byKey = new Map(mine.map((u) => [u.key, u]));
+    for (const u of mine)
+      for (let at: AssemblyParts | undefined = u.parts.length ? u : undefined; at && !keep.has(at.key); at = at.parent ? byKey.get(at.parent) : undefined) keep.add(at.key);
+    out.push(...mine.filter((u) => keep.has(u.key)));
   }
   return out;
+}
+
+/**
+ * The BOM's sections, the tree's top level (version 2 on): "Spec 10 · Mechanical", the spec and
+ * its title as job-bom.ts names the section node. Pure.
+ */
+export function bomSectionsOf(bom: JobBom): BomSection[] {
+  return bom.roots.map((s) => {
+    const name = s.label || s.pn || s.key;
+    return { key: s.key, label: s.desc && s.desc !== name ? `${name} · ${s.desc}` : name };
+  });
 }

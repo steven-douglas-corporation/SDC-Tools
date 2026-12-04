@@ -1,9 +1,9 @@
 // Open POs' filters and layout picks, kept per browser (2026-12-03, by request: so people
-// don't have to flip them back every visit). Like the card size (open-pos-card-size.ts), it is
-// this browser's own, never the URL's: a shared link still opens on the sender's view only.
+// don't have to flip them back every visit). It is this browser's own, never the URL's: a
+// shared link still opens on the sender's view only.
 //
-// Kept: Basic's pick (both lists), n days, Has tracking, Exclude loose parts, Basic/Advanced
-// and Advanced's ticks, Group by, the card and timeline orders, the Split by switches and the
+// Kept: Basic's pick (both lists), n days, Has tracking, Basic/Advanced and Advanced's ticks,
+// Group by, the card and timeline orders, the Split by switches and the
 // timeline's dot colours. Not kept: the search box, the open card or PO, Collapse all, and the
 // view (the URL holds that).
 //
@@ -20,7 +20,6 @@ export type OpenPosPrefs = {
   timelineTile?: string;
   soonDays?: number;
   trackedOnly?: boolean;
-  excludeLoose?: boolean;
   filterMode?: string;
   adv?: Partial<Record<AdvCategory, string[]>>;
   groupBy?: string;
@@ -67,7 +66,6 @@ export function parseOpenPosPrefs(raw: string | null, choices: OpenPosPrefChoice
   out.timelineTile = oneOf(o.timelineTile, choices.timelineTile);
   if (typeof o.soonDays === "number" && Number.isFinite(o.soonDays)) out.soonDays = clampSoonDays(o.soonDays);
   out.trackedOnly = bool(o.trackedOnly);
-  out.excludeLoose = bool(o.excludeLoose);
   out.filterMode = oneOf(o.filterMode, choices.filterMode);
   out.groupBy = oneOf(o.groupBy, choices.groupBy);
   out.sort = oneOf(o.sort, choices.sort(out.groupBy ?? fallbackGroupBy));

@@ -25,6 +25,7 @@ export function BuildReadinessDrawer({
   onBreadcrumbClick,
   onClose,
   size = "panel",
+  actions,
   children,
 }: {
   title: string;
@@ -43,8 +44,12 @@ export function BuildReadinessDrawer({
    * many-column tables (job, dates, part, supplier, PO#, qty, prices...)
    * that need the full width to be readable without forcing every row into
    * horizontal scrolling just to escape an 800px column.
+   * "wide" (2026-12-04, Open POs' card panel): 1100px, for a list down the left beside a
+   * PO panel's worth of detail; capped at 92vw like "panel".
    */
-  size?: "panel" | "full";
+  size?: "panel" | "wide" | "full";
+  /** Controls in the header, before the badge and the close button (e.g. a link elsewhere). */
+  actions?: ReactNode;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -80,7 +85,7 @@ export function BuildReadinessDrawer({
           the width/cap for the full viewport. */}
       <aside
         className={`absolute right-0 top-0 flex h-full flex-col bg-white shadow-xl motion-interactive ${
-          size === "full" ? "w-full" : "w-[800px] max-w-[calc(var(--app-vw)_*_0.92)]"
+          size === "full" ? "w-full" : size === "wide" ? "w-[1100px] max-w-[calc(var(--app-vw)_*_0.92)]" : "w-[800px] max-w-[calc(var(--app-vw)_*_0.92)]"
         } ${open ? "translate-x-0" : "translate-x-full"}`}
       >
         <div className="flex flex-col gap-2 border-b border-sdc-border-soft p-4">
@@ -90,6 +95,7 @@ export function BuildReadinessDrawer({
               {subtitle && <div className="truncate text-xs text-sdc-gray-600" title={subtitle}>{subtitle}</div>}
             </div>
             <div className="flex shrink-0 items-center gap-2">
+              {actions}
               {badge && <span className={`shrink-0 rounded px-1.5 py-0.5 text-micro font-bold tracking-wide ${badge.cls}`}>{badge.label}</span>}
               <button type="button" onClick={requestClose} aria-label="Close" className="rounded p-1 text-sdc-gray-400 hover:bg-sdc-gray-100 hover:text-sdc-navy">
                 <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M4 4 L12 12 M12 4 L4 12" strokeLinecap="round" /></svg>

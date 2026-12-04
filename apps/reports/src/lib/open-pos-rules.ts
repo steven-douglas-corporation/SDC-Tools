@@ -320,6 +320,31 @@ export function vsRequired(expected: string | null, required: string | null): { 
   return { onTime: d <= 0, days: Math.abs(d) };
 }
 
+/** The card panel's pie (2026-12-04, by request): a card's part lines still to come, by when they come. */
+export type DeliveryMix = { overdue: number; late: number; onTime: number; noDate: number };
+
+/**
+ * Each part line still to come, once: overdue (past its expected date, still not here); else late
+ * (expected after the BOM's required date for it); on time (on or before it); or no date to tell
+ * by (no expected date, or no required date: not on the BOM). Charges, credits and lines with no
+ * receipt data are left out. `jobId`: one job's lines of each PO.
+ */
+export function deliveryMix(rows: readonly OpenPoRow[], today: string, requiredByLine: ReadonlyMap<string, string>, jobId?: string): DeliveryMix {
+  const mix: DeliveryMix = { overdue: 0, late: 0, onTime: 0, noDate: 0 };
+  for (const r of rows)
+    for (const l of r.items) {
+      if ((jobId != null && l.jobId !== jobId) || l.quantity <= 0 || isChargeLine(l) || l.receivedQty == null || l.receivedQty >= l.quantity) continue;
+      if (l.expected && l.expected < today) mix.overdue++;
+      else {
+        const v = vsRequired(l.expected, requiredByLine.get(l.lineId) ?? null);
+        if (!v) mix.noDate++;
+        else if (v.onTime) mix.onTime++;
+        else mix.late++;
+      }
+    }
+  return mix;
+}
+
 /** The earliest of some `YYYY-MM-DD` dates; null when none is given. */
 export function earliestDay(days: readonly (string | null | undefined)[]): string | null {
   let first: string | null = null;
