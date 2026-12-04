@@ -116,6 +116,18 @@ the file keeps every deploy, and they are all copied the first time it works.
 Recording began when `sdc-updater-hub` was first restarted after this arrived
 (the updater loads its code when it starts).
 
+Deploys from before that are added once, from git's own log of the production
+folder (every time the folder was brought up to master, with the real time):
+
+```bash
+cd "D:\AI Projects\Centrailized library\apps\reports" && node scripts/backfill-deploy-history.mjs          # lists them, writes nothing
+cd "D:\AI Projects\Centrailized library\apps\reports" && node scripts/backfill-deploy-history.mjs --write  # adds them
+```
+
+Those show on the page as "Updated", not "Deployed": the log says the code
+arrived, not whether the build and restart worked. Git drops entries from that
+log after about 90 days, so run it soon; it adds only what is missing.
+
 ## Restart, stop, start
 
 ```bash

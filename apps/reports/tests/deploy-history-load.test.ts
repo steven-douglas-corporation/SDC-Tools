@@ -90,6 +90,18 @@ test("deploys are added once, with their pull requests in order", async () => {
   assert.equal(Number((await query(`SELECT count(*) AS n FROM integration.deploy`)).rows[0]!.n), 3);
 });
 
+test("a deploy worked out later from git history is stored as approximate", async () => {
+  const at = "2026-10-04T12:00:00.000Z";
+  const old = deploy(at, { approximate: true, finishedAt: at, steps: [], restarted: [] });
+  assert.deepEqual(await loadDeploys(query, [old]), { loaded: 1, already: 0, skipped: 0 });
+  const { rows } = await query(`SELECT is_approximate, duration_ms FROM integration.deploy WHERE started_at = $1`, [
+    at,
+  ]);
+  assert.deepEqual(rows, [{ is_approximate: true, duration_ms: 0 }]);
+  // Only true is approximate: anything else in the file is a deploy recorded as it happened.
+  assert.equal(deployRow(deploy(at, { approximate: "yes" }))!.values.at(-1), false);
+});
+
 test("a deploy that cannot be stored leaves nothing behind, and the load says so", async () => {
   const before = Number((await query(`SELECT count(*) AS n FROM integration.deploy`)).rows[0]!.n);
   // A title the table refuses (NOT NULL is satisfied by deployRow, so break it at the database).

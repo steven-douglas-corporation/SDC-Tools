@@ -114,6 +114,14 @@ export const OUTCOME_LABEL: Record<DeployOutcome, string> = {
   failed: "Failed",
 };
 
+/**
+ * What the page calls a deploy. One worked out later from the server's git log is "Updated":
+ * the code arrived then, but whether the build and restart worked was not recorded, so it is
+ * not called Deployed.
+ */
+export const outcomeLabel = (deploy: Pick<Deploy, "outcome" | "approximate">): string =>
+  deploy.approximate ? "Updated" : OUTCOME_LABEL[deploy.outcome];
+
 /** "45 s", "1 min 30 s", "12 min". */
 export function formatDuration(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
