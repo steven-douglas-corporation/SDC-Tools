@@ -6,6 +6,7 @@ import {
   formatDeployTime,
   formatDuration,
   groupByDay,
+  outcomeLabel,
   shapeDeploys,
   type DeployRow,
 } from "../src/lib/deploy-history-shape";
@@ -114,4 +115,10 @@ test("Version History is open to everyone and belongs to Admin without making an
   }
   assert.deepEqual(toolsFor([...OPEN_TO_ALL_PATHS]), [], "it does not earn a Reports tile");
   assert.equal(adminFor([...OPEN_TO_ALL_PATHS]), null, "nor an Admin tile");
+});
+
+test("a deploy worked out from git history is not called Deployed", () => {
+  const [recorded, old] = shapeDeploys([row(), row({ deployId: 8, isApproximate: true })], []);
+  assert.equal(outcomeLabel(recorded!), "Deployed");
+  assert.equal(outcomeLabel(old!), "Updated", "the code arrived; whether the build worked is not known");
 });

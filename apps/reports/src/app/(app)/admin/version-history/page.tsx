@@ -5,10 +5,10 @@ import { auth } from "@/lib/auth";
 import { warehouseConfigured } from "@/lib/data-warehouse";
 import { deployTablesMissing, readDeployHistory, type DeployHistory } from "@/lib/deploy-history";
 import {
-  OUTCOME_LABEL,
   formatDeployTime,
   formatDuration,
   groupByDay,
+  outcomeLabel,
   type Deploy,
   type DeployOutcome,
 } from "@/lib/deploy-history-shape";
@@ -97,24 +97,31 @@ const OUTCOME_STYLE: Record<DeployOutcome, string> = {
   failed: "border-sdc-border bg-sdc-red-bg text-sdc-red-text",
 };
 
+/** A deploy worked out later from git history: neither green nor red, because the outcome is not known. */
+const APPROXIMATE_STYLE = "border-sdc-border bg-sdc-gray-100 text-sdc-gray-600";
+
 function DeployCard({ deploy, showFailureText }: { deploy: Deploy; showFailureText: boolean }) {
   const failedSteps = deploy.steps.filter((s) => !s.ok);
   const link = "text-sdc-blue-dark underline-offset-2 hover:underline";
   return (
     <article className={`${card("p-4")} flex flex-col gap-3`}>
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <span className="text-sm font-semibold tabular-nums text-sdc-navy">
-          {deploy.approximate ? "About " : ""}
-          {formatDeployTime(deploy.startedAt)}
-        </span>
-        <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${OUTCOME_STYLE[deploy.outcome]}`}>
-          {OUTCOME_LABEL[deploy.outcome]}
+        <span className="text-sm font-semibold tabular-nums text-sdc-navy">{formatDeployTime(deploy.startedAt)}</span>
+        <span
+          className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+            deploy.approximate ? APPROXIMATE_STYLE : OUTCOME_STYLE[deploy.outcome]
+          }`}
+        >
+          {outcomeLabel(deploy)}
         </span>
         {!deploy.approximate && (
           <span className="text-xs text-sdc-muted">took {formatDuration(deploy.durationMs)}</span>
         )}
         {deploy.approximate && (
-          <span className="text-xs text-sdc-muted">from before deploys were recorded; the time is an estimate</span>
+          <span className="text-xs text-sdc-muted">
+            from the server’s own log, before updates were recorded here; whether the build and restart worked is not
+            known
+          </span>
         )}
         {deploy.commit && (
           <a

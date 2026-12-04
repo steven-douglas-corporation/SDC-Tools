@@ -53,6 +53,8 @@ export function deployRow(deploy) {
       list(deploy.steps),
       list(deploy.restarted),
       list(deploy.otherCommits),
+      // Worked out later from git history (backfill-deploy-history.mjs), not recorded at the time.
+      deploy.approximate === true,
     ],
     pullRequests,
   };
@@ -81,8 +83,8 @@ export async function loadDeploys(query, deploys) {
       const added = await query(
         `INSERT INTO integration.deploy
            (started_at, finished_at, duration_ms, before_commit, target_commit, after_commit, outcome,
-            error_message, files_changed, files_skipped, steps, restarted, other_commits)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb)
+            error_message, files_changed, files_skipped, steps, restarted, other_commits, is_approximate)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14)
          RETURNING deploy_id`,
         row.values,
       );
