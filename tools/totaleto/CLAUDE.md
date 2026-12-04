@@ -1,42 +1,41 @@
-# TotalETO SDC Database tool
+# Total ETO tools for Claude
 
-A local **MCP server** in `mcp-server/`, packaged as a Claude Desktop extension
-(`.dxt`), that gives Claude read-only access to the TotalETO SDC (production) SQL
-Server database — active projects, costing, purchase orders, invoicing, receiving.
+Read-only Total ETO data for Claude: projects, specs, costing, purchase orders,
+receiving. Two parts:
 
-## Querying the database
+- **The extension** in `mcp-server/`, installed in Claude Desktop on each person's PC.
+  It signs the person in with Microsoft and forwards tool calls. It holds no SQL and no
+  database login. See [`mcp-server/README.md`](mcp-server/README.md).
+- **The service** in SDC Reports, `apps/reports/src/modules/totaleto-ai/`. It checks the
+  sign-in, looks up the person's Reports role, and runs the query under a SQL login
+  matched to that role. The tools, the SQL and the access rules all live there.
 
-Use the `TotalETO SDC Database` connector's tools — `list_active_projects`,
-`get_project_costing`, `get_open_purchase_orders`, etc. cover the common cases;
-`query_sdc` is the ad-hoc escape hatch for anything else, restricted to a single
-read-only statement. See [`mcp-server/README.md`](mcp-server/README.md) for the
-full tool list and how the read-only guarantee is actually enforced.
+`sql/restricted-login.sql` creates the SQL login that keeps sales price, margin and
+customer invoicing from everyone outside the ELT role. A SQL Server administrator runs
+it by hand; nothing in the apps does.
 
-## Incident note (2026-09-20/22)
+## Rules for changing this
 
-The version that predated this one had a **real SQL login password hardcoded
-directly in `index.js`** — not tracked in any repo, and the credential inside
-it never rotated. It also had zero guardrails on its ad-hoc query tool: no
-read-only enforcement, no row cap, nothing stopping a write from executing
-beyond whatever grants the SQL login happened to have.
+- **A new tool goes in the service**, in `service/tools.ts`, with a test showing which
+  columns a non-ELT person is sent. Do not add SQL to the extension.
+- **Restricted figures are left out of the statement**, not blanked afterwards. Mark the
+  column `{ restricted: ... }` in the tool's column list.
+- **Sales price, margin and customer invoicing are ELT-only** (decided 2026-11-30).
+  Labor, material and PO costs are not restricted. The same line should hold in the
+  Scheduler and Reports; change it everywhere or nowhere.
+- **Do not put the Reports address, tenant ID or client ID in this repository.** They
+  are supplied when the extension is built.
 
-This version fixes both: credentials come from Claude Desktop's own encrypted
-`user_config` prompt (never a file in this repo), and every query — ad-hoc or
-fixed — runs inside a transaction that's always rolled back, with `query_sdc`
-additionally restricted to a single `SELECT`/`WITH` statement with no
-sensitive-column references. If you find another copy of the old hardcoded
-version floating around on another machine, replace it with this one and let
-whoever owns the `TETO_ReadOnly` SQL login know the
-old password should be rotated.
+## History
 
-**Auth is a deliberate stopgap**: SQL Server login today, per-user Windows
-Authentication once that's rolled out company-wide. See
-[`mcp-server/README.md`](mcp-server/README.md#credentials--configured-on-install-not-hardcoded)
-for what changes when that happens.
+Version 1 of the extension connected to SQL Server directly, with a shared login whose
+password was entered on each PC, and before that (to 2026-09-22) with a password
+hardcoded in `index.js`. Anyone who had it could read every figure in Total ETO
+whatever their role. Version 2 (2026-11-30) replaced that with the sign-in and the
+service above. If a copy of version 1 turns up on a machine, remove it.
 
 ## Not to be confused with
 
-`SDC_Scheduler/mcp/sdc-db-server.mjs` (a different repo) also exposes a Total ETO
-bridge, but as a secondary feature of Scheduler's own HTTP MCP server — it's
-coupled to Scheduler's code and connection pool. This tool is fully standalone
-and has no dependency on Scheduler at all.
+`SDC_Scheduler/mcp/sdc-db-server.mjs` also reaches Total ETO, as a side feature of the
+Scheduler's own tool server, behind one shared token and with no per-person check. It is
+a separate thing and is not covered by the access rules here.

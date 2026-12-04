@@ -1,12 +1,15 @@
 {
   "name": "totaleto-sdc-dxt",
-  "version": "1.1.0",
-  "description": "Read-only TotalETO SQL Server database — Claude Desktop extension (stdio MCP server)",
+  "version": "2.0.0",
+  "description": "Total ETO tools for Claude — Claude Desktop extension that signs in with Microsoft and forwards to the Total ETO service in SDC Reports",
   "private": true,
   "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "stage": "node scripts/stage.mjs"
+  },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
-    "mssql": "^12.5.5",
-    "zod": "^4.4.3"
+    "@azure/msal-node": "^5.3.1",
+    "@modelcontextprotocol/sdk": "^1.29.0"
   }
 }

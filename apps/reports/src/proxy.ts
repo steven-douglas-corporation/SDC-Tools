@@ -71,5 +71,9 @@ export const config = {
   // BOTH `api/health` and `health` are exempt — the suite's other apps answer
   // the bare `/health`, and whatever polls them uniformly was hammering this
   // app's login redirect once a second until src/app/health/route.ts existed.
-  matcher: ["/((?!login|api/auth|api/integration|api/health|health|_next/static|_next/image|favicon.ico|brand/).*)"],
+  //
+  // api/ai is exempt for the same reason as api/integration: its caller is not a
+  // browser. Those routes are called by the Total ETO extension running beside Claude,
+  // and each one checks the person's Microsoft sign-in itself (modules/totaleto-ai/api.ts).
+  matcher: ["/((?!login|api/auth|api/integration|api/ai/|api/health|health|_next/static|_next/image|favicon.ico|brand/).*)"],
 };
