@@ -6,6 +6,7 @@ import {
   formatDeployTime,
   formatDuration,
   groupByDay,
+  groupEarlierByDay,
   outcomeLabel,
   shapeDeploys,
   sizeLabel,
@@ -129,4 +130,22 @@ test("a pull request's size reads as lines added, lines removed and files", () =
   assert.equal(sizeLabel({ added: 1, deleted: 0, files: 1 }), "+1 −0 · 1 file", "one file is not 'files'");
   assert.equal(sizeLabel({ added: 12345, deleted: 1000, files: 80 }), "+12,345 −1,000 · 80 files");
   assert.equal(sizeLabel({ added: -5, deleted: Number.NaN, files: 0 }), "+0 −0 · 0 files", "never a negative or NaN");
+});
+
+test("pull requests from before updates were recorded are listed under the day they reached master", () => {
+  const days = groupEarlierByDay([
+    { number: 30, title: "Third", author: "Ann Example", mergedAt: "2026-09-10T18:00:00Z" },
+    { number: 29, title: "Second", author: "Bea Other", mergedAt: "2026-09-10T14:00:00Z" },
+    // 9 PM on the 8th at SDC is already the 9th in UTC: it belongs to the 8th.
+    { number: 28, title: "First", author: "Ann Example", mergedAt: "2026-09-09T01:00:00Z" },
+    { number: 27, title: "Unreadable", author: "Ann Example", mergedAt: "not a date" },
+  ]);
+  assert.deepEqual(
+    days.map((d) => [d.day, d.pullRequests.map((p) => p.number)]),
+    [
+      [formatDeployDay(new Date("2026-09-10T18:00:00Z")), [30, 29]],
+      [formatDeployDay(new Date("2026-09-08T16:00:00Z")), [28]],
+    ],
+  );
+  assert.equal(days[0]!.pullRequests[0]!.url, `${GITHUB_REPO_URL}/pull/30`);
 });

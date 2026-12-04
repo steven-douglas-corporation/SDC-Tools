@@ -8,6 +8,7 @@ import { DeveloperActivity } from "@/components/DeveloperActivity";
 import {
   deployTablesMissing,
   readDeployHistory,
+  readEarlierPullRequests,
   readPullRequestSizes,
   readPullRequests,
   type DeployHistory,
@@ -28,10 +29,12 @@ import {
   formatDeployTime,
   formatDuration,
   groupByDay,
+  groupEarlierByDay,
   outcomeLabel,
   sizeLabel,
   type Deploy,
   type DeployOutcome,
+  type EarlierDay,
   type PullRequestSize,
 } from "@/lib/deploy-history-shape";
 import { hasPermission } from "@/lib/permissions";
@@ -58,8 +61,11 @@ import { pullRequestTopics } from "@/modules/tracker/service/topics";
 // beside a person's name, so like the summary by developer it is shown only to those who may
 // read the Audit Log.
 
-/** Enough to cover several months at SDC's pace; the page says so when there are more. */
-const LOAD_LIMIT = 200;
+/**
+ * Enough to cover several months at SDC's pace (it has run at about a hundred updates a month);
+ * the page says so when there are more.
+ */
+const LOAD_LIMIT = 500;
 
 export default async function VersionHistoryPage({
   searchParams,
@@ -88,6 +94,8 @@ export default async function VersionHistoryPage({
   let topics: TopicOf | null = null;
   /** Each listed pull request's size. Null when it is not shown to this reader, or cannot be read. */
   let sizes: Map<number, PullRequestSize> | null = null;
+  /** Pull requests merged before the server's updates were recorded, under the day they reached master. */
+  let earlier: EarlierDay[] = [];
   let rows = pick(params.rows, ROWS);
   if (!warehouseConfigured()) {
     problem = "This copy of the app is not connected to the DataWarehouse (DATAWAREHOUSE_URL is not set).";
@@ -118,10 +126,21 @@ export default async function VersionHistoryPage({
         }
       }
       history = await readDeployHistory(LOAD_LIMIT, only ?? undefined);
+      // Only under the oldest update: when the list above is cut short, these do not follow it.
+      if (history.total <= history.deploys.length) {
+        try {
+          earlier = groupEarlierByDay(await readEarlierPullRequests(only ?? undefined));
+        } catch (err) {
+          console.error("[version-history] earlier pull requests could not be read:", err);
+        }
+      }
       if (showActivity) {
         try {
           sizes = await readPullRequestSizes([
-            ...new Set(history.deploys.flatMap((d) => d.pullRequests.map((pr) => pr.number))),
+            ...new Set([
+              ...history.deploys.flatMap((d) => d.pullRequests.map((pr) => pr.number)),
+              ...earlier.flatMap((d) => d.pullRequests.map((pr) => pr.number)),
+            ]),
           ]);
         } catch (err) {
           console.error("[version-history] sizes could not be read:", err instanceof Error ? err.message : err);
@@ -138,7 +157,7 @@ export default async function VersionHistoryPage({
   const days = history ? groupByDay(history.deploys) : [];
   const filtered = filter !== null && only !== null;
   const onlySet = filtered ? new Set(only) : null;
-  const view = `/admin/version-history?by=${period}&count=${measure}${rows === "topic" ? "&rows=topic" : ""}`;
+  const view = `/admin/version-history?by=${period}&count=${measure}${rows === "developer" ? "&rows=developer" : ""}`;
   // A topic in the log filters the log to that topic, exactly as clicking its row in the grid
   // does. Only where there is a grid to click: the filter is not offered to anyone else.
   const topicHref = activity
@@ -187,15 +206,11 @@ export default async function VersionHistoryPage({
         </p>
       )}
 
-      {filtered && history && history.deploys.length === 0 && (
-        <p className="max-w-3xl text-sm text-sdc-gray-600">
-          {only!.length === 0
-            ? "No pull requests match."
-            : "These were merged before updates to the server were recorded (4 October 2026), so there is no update to show them under."}
-        </p>
+      {filtered && history && history.deploys.length === 0 && earlier.length === 0 && (
+        <p className="max-w-3xl text-sm text-sdc-gray-600">No pull requests match.</p>
       )}
 
-      {!filtered && history && history.deploys.length === 0 && (
+      {!filtered && history && history.deploys.length === 0 && earlier.length === 0 && (
         <p className="max-w-3xl text-sm text-sdc-gray-600">
           No updates have been recorded yet. The first one will appear here after the next change is deployed.
         </p>
@@ -218,6 +233,19 @@ export default async function VersionHistoryPage({
             ))}
           </section>
         ))}
+        {earlier.length > 0 && (
+          <p className="-mb-3 max-w-3xl border-t border-sdc-border pt-5 text-sm text-sdc-gray-600">
+            <span className="font-semibold text-sdc-navy">Before updates were recorded.</span> The server began
+            recording its updates on 4 October 2026. These changes were merged before that, so they are listed by the
+            day they reached master, from GitHub’s history.
+          </p>
+        )}
+        {earlier.map(({ day, pullRequests }) => (
+          <section key={`earlier ${day}`} className="flex min-w-0 flex-col gap-3">
+            <SectionTitle>{day}</SectionTitle>
+            <EarlierCard prs={pullRequests} topics={topics} topicHref={topicHref} sizes={sizes} />
+          </section>
+        ))}
       </div>
     </div>
   );
@@ -231,6 +259,98 @@ const OUTCOME_STYLE: Record<DeployOutcome, string> = {
 
 /** A deploy worked out later from git history: neither green nor red, because the outcome is not known. */
 const APPROXIMATE_STYLE = "border-sdc-border bg-sdc-gray-100 text-sdc-gray-600";
+
+const LINK = "text-sdc-blue-dark underline-offset-2 hover:underline";
+const TAG = "rounded-full border border-sdc-border bg-sdc-gray-100 px-2 py-px text-xs text-sdc-gray-600";
+
+/** The pull requests of one card: number, title, topic, who wrote it and, where shown, its size. */
+function PullRequestList({
+  prs,
+  topics,
+  topicHref,
+  sizes,
+}: {
+  prs: { number: number; title: string; author: string; url: string }[];
+  /** Each pull request's topic. One with none shows no tag: "No topic" on every such line is noise. */
+  topics: TopicOf | null;
+  /** Where a click on a topic goes. Null when the topic is shown but cannot be clicked. */
+  topicHref: ((topic: string) => string) | null;
+  /** Each pull request's size. Null when sizes are not shown. */
+  sizes: Map<number, PullRequestSize> | null;
+}) {
+  return (
+    <ul className="flex flex-col gap-1.5">
+      {prs.map((pr) => {
+        const topic = topics?.get(pr.number) ?? null;
+        const size = sizes?.get(pr.number) ?? null;
+        return (
+          <li key={pr.number} className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm text-sdc-navy">
+            <a
+              href={pr.url}
+              target="_blank"
+              rel="noreferrer"
+              className={`shrink-0 tabular-nums ${LINK}`}
+              aria-label={`Pull request ${pr.number} on GitHub`}
+            >
+              #{pr.number}
+            </a>
+            <span className="min-w-0 break-words">{pr.title}</span>
+            {topic &&
+              (topicHref ? (
+                <Link
+                  href={topicHref(topic)}
+                  scroll={false}
+                  className={`${TAG} hover:border-sdc-blue hover:text-sdc-navy`}
+                  title={`Show only ${topic}`}
+                >
+                  {topic}
+                </Link>
+              ) : (
+                <span className={TAG}>{topic}</span>
+              ))}
+            <span className="text-xs text-sdc-muted">{pr.author}</span>
+            {size && (
+              <span
+                className="whitespace-nowrap text-xs tabular-nums text-sdc-muted"
+                title={`${size.added.toLocaleString()} lines added, ${size.deleted.toLocaleString()} removed, in ${size.files.toLocaleString()} file${size.files === 1 ? "" : "s"}`}
+              >
+                {sizeLabel(size)}
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/**
+ * The pull requests merged on one day before the server's updates were recorded. There is no
+ * update to put them under, so the day they reached master is all that is said.
+ */
+function EarlierCard({
+  prs,
+  topics,
+  topicHref,
+  sizes,
+}: {
+  prs: { number: number; title: string; author: string; url: string }[];
+  topics: TopicOf | null;
+  topicHref: ((topic: string) => string) | null;
+  sizes: Map<number, PullRequestSize> | null;
+}) {
+  return (
+    <article className={`${card("p-4")} flex flex-col gap-3`}>
+      <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${APPROXIMATE_STYLE}`}>Merged</span>
+        <span className="text-xs text-sdc-muted">
+          reached master on this day; when it reached the server was not recorded
+        </span>
+      </header>
+      <PullRequestList prs={prs} topics={topics} topicHref={topicHref} sizes={sizes} />
+    </article>
+  );
+}
 
 function DeployCard({
   deploy,
@@ -254,8 +374,7 @@ function DeployCard({
   const failedSteps = deploy.steps.filter((s) => !s.ok);
   const listed = only ? deploy.pullRequests.filter((pr) => only.has(pr.number)) : deploy.pullRequests;
   const hidden = deploy.pullRequests.length - listed.length;
-  const link = "text-sdc-blue-dark underline-offset-2 hover:underline";
-  const tag = "rounded-full border border-sdc-border bg-sdc-gray-100 px-2 py-px text-xs text-sdc-gray-600";
+  const link = LINK;
   return (
     <article className={`${card("p-4")} flex flex-col gap-3`}>
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -308,48 +427,7 @@ function DeployCard({
       )}
 
       {listed.length > 0 ? (
-        <ul className="flex flex-col gap-1.5">
-          {listed.map((pr) => {
-            const topic = topics?.get(pr.number) ?? null;
-            const size = sizes?.get(pr.number) ?? null;
-            return (
-              <li key={pr.number} className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm text-sdc-navy">
-                <a
-                  href={pr.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={`shrink-0 tabular-nums ${link}`}
-                  aria-label={`Pull request ${pr.number} on GitHub`}
-                >
-                  #{pr.number}
-                </a>
-                <span className="min-w-0 break-words">{pr.title}</span>
-                {topic &&
-                  (topicHref ? (
-                    <Link
-                      href={topicHref(topic)}
-                      scroll={false}
-                      className={`${tag} hover:border-sdc-blue hover:text-sdc-navy`}
-                      title={`Show only ${topic}`}
-                    >
-                      {topic}
-                    </Link>
-                  ) : (
-                    <span className={tag}>{topic}</span>
-                  ))}
-                <span className="text-xs text-sdc-muted">{pr.author}</span>
-                {size && (
-                  <span
-                    className="whitespace-nowrap text-xs tabular-nums text-sdc-muted"
-                    title={`${size.added.toLocaleString()} lines added, ${size.deleted.toLocaleString()} removed, in ${size.files.toLocaleString()} file${size.files === 1 ? "" : "s"}`}
-                  >
-                    {sizeLabel(size)}
-                  </span>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        <PullRequestList prs={listed} topics={topics} topicHref={topicHref} sizes={sizes} />
       ) : (
         <p className="text-sm text-sdc-muted">
           {deploy.otherCommits > 0 ? "No pull requests." : "No pull requests were listed for this update."}

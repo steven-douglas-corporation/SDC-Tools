@@ -161,6 +161,40 @@ const TIME = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", ho
 export const formatDeployDay = (at: Date): string => DAY.format(at);
 export const formatDeployTime = (at: Date): string => TIME.format(at);
 
+/** A pull request merged before the server's updates were recorded, as integration.pull_request has it. */
+export interface EarlierPullRequestRow {
+  number: number;
+  title: string;
+  author: string;
+  mergedAt: Date | string;
+}
+
+/** One day of them, as the page lists it. */
+export interface EarlierDay {
+  day: string;
+  pullRequests: DeployPullRequest[];
+}
+
+/** Earlier pull requests under the day they reached master (SDC's date), keeping their order. */
+export function groupEarlierByDay(rows: EarlierPullRequestRow[]): EarlierDay[] {
+  const days: EarlierDay[] = [];
+  for (const row of rows) {
+    const at = new Date(row.mergedAt);
+    if (Number.isNaN(at.getTime())) continue;
+    const day = formatDeployDay(at);
+    const pr = {
+      number: Number(row.number),
+      title: row.title,
+      author: row.author,
+      url: `${GITHUB_REPO_URL}/pull/${row.number}`,
+    };
+    const last = days[days.length - 1];
+    if (last && last.day === day) last.pullRequests.push(pr);
+    else days.push({ day, pullRequests: [pr] });
+  }
+  return days;
+}
+
 /** Deploys under the day they happened on, keeping their order. */
 export function groupByDay(deploys: Deploy[]): { day: string; deploys: Deploy[] }[] {
   const days: { day: string; deploys: Deploy[] }[] = [];

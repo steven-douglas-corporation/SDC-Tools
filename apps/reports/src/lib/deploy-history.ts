@@ -6,6 +6,7 @@ import {
   type Deploy,
   type DeployPullRequestRow,
   type DeployRow,
+  type EarlierPullRequestRow,
   type PullRequestSize,
 } from "@/lib/deploy-history-shape";
 import type { PullRequestRow } from "@/lib/developer-activity-shape";
@@ -70,6 +71,33 @@ export async function readDeployHistory(limit: number, only?: number[]): Promise
     );
     return { deploys: shapeDeploys(rows, pullRequests), total };
   });
+}
+
+/**
+ * The pull requests merged to master before the server's updates were recorded: those in
+ * integration.pull_request that no update lists and that were merged before the first update.
+ * Newest first. The back-load of updates came from the server's own log, which starts later
+ * than GitHub's history does, so without these the page would be silent about the first weeks.
+ * With `only`, just those of them. Empty when the table is not in the warehouse yet.
+ */
+export async function readEarlierPullRequests(only?: number[]): Promise<EarlierPullRequestRow[]> {
+  try {
+    return await warehouseSnapshot((q) =>
+      q<EarlierPullRequestRow>(
+        `SELECT p.pull_request_number AS number, p.title, p.author, p.merged_at AS "mergedAt"
+           FROM integration.pull_request p
+          WHERE NOT EXISTS (SELECT 1 FROM integration.deploy_pull_request d
+                             WHERE d.pull_request_number = p.pull_request_number)
+            AND p.merged_at < (SELECT coalesce(min(started_at), 'infinity') FROM integration.deploy)
+            ${only ? "AND p.pull_request_number = ANY($1::int[])" : ""}
+          ORDER BY p.merged_at DESC, p.pull_request_number DESC`,
+        only ? [only] : [],
+      ),
+    );
+  } catch (err) {
+    if (deployTablesMissing(err)) return [];
+    throw err;
+  }
 }
 
 /**
