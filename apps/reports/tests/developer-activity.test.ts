@@ -13,6 +13,7 @@ import {
   canonicalNames,
   periodStart,
   pick,
+  ROWS,
   shadeOf,
   type PullRequestRow,
 } from "../src/lib/developer-activity-shape";
@@ -140,8 +141,11 @@ test("shades run from nothing to the darkest, and a small value still shows", ()
   assert.equal(shadeOf(5, 0), 0);
   assert.equal(shadeOf(100, 100), SHADES);
   assert.equal(shadeOf(1, 10_000), 1, "one line beside ten thousand is still not blank");
-  // By square root, so a cell a quarter the size of the largest is halfway up, not at the bottom.
-  assert.equal(shadeOf(25, 100), 3);
+  // Logarithmic, so one huge week does not leave the ordinary ones all the palest shade.
+  assert.equal(shadeOf(1_000, 190_000), 3, "a thousand lines beside 190,000 is mid-scale");
+  assert.equal(shadeOf(100, 190_000), 2);
+  assert.equal(shadeOf(86_000, 190_000), 5);
+  assert.equal(shadeOf(1, 8), 2, "with small counts every step still shows");
   for (let v = 1; v < 100; v++) assert.ok(shadeOf(v, 100) <= shadeOf(v + 1, 100), "never darker for less");
 });
 
@@ -149,6 +153,8 @@ test("a switch takes only its own values from the address", () => {
   assert.equal(pick("month", ["week", "month"] as const), "month");
   assert.equal(pick(undefined, ["week", "month"] as const), "week");
   assert.equal(pick("year", ["week", "month"] as const), "week");
+  assert.equal(pick(undefined, ROWS), "topic", "the grid is by topic unless the address says otherwise");
+  assert.equal(pick("developer", ROWS), "developer");
 });
 
 test("a pull request's size leaves out lock files and counts a binary file as a file", () => {

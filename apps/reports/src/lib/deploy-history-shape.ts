@@ -123,6 +123,23 @@ export const outcomeLabel = (deploy: Pick<Deploy, "outcome" | "approximate">): s
   deploy.approximate ? "Updated" : OUTCOME_LABEL[deploy.outcome];
 
 /** "45 s", "1 min 30 s", "12 min". */
+/** How large a pull request was, as integration.pull_request records it from git. */
+export interface PullRequestSize {
+  added: number;
+  deleted: number;
+  files: number;
+}
+
+/**
+ * A pull request's size in a few characters: "+412 −38 · 12 files". The minus is a real minus
+ * sign, the width of the plus, so a column of these lines up.
+ */
+export function sizeLabel(size: PullRequestSize): string {
+  const count = (n: number) => Math.max(0, Math.round(n) || 0);
+  const files = count(size.files);
+  return `+${count(size.added).toLocaleString("en-US")} −${count(size.deleted).toLocaleString("en-US")} · ${files.toLocaleString("en-US")} file${files === 1 ? "" : "s"}`;
+}
+
 export function formatDuration(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 60) return `${seconds} s`;
@@ -143,6 +160,40 @@ const TIME = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", ho
 
 export const formatDeployDay = (at: Date): string => DAY.format(at);
 export const formatDeployTime = (at: Date): string => TIME.format(at);
+
+/** A pull request merged before the server's updates were recorded, as integration.pull_request has it. */
+export interface EarlierPullRequestRow {
+  number: number;
+  title: string;
+  author: string;
+  mergedAt: Date | string;
+}
+
+/** One day of them, as the page lists it. */
+export interface EarlierDay {
+  day: string;
+  pullRequests: DeployPullRequest[];
+}
+
+/** Earlier pull requests under the day they reached master (SDC's date), keeping their order. */
+export function groupEarlierByDay(rows: EarlierPullRequestRow[]): EarlierDay[] {
+  const days: EarlierDay[] = [];
+  for (const row of rows) {
+    const at = new Date(row.mergedAt);
+    if (Number.isNaN(at.getTime())) continue;
+    const day = formatDeployDay(at);
+    const pr = {
+      number: Number(row.number),
+      title: row.title,
+      author: row.author,
+      url: `${GITHUB_REPO_URL}/pull/${row.number}`,
+    };
+    const last = days[days.length - 1];
+    if (last && last.day === day) last.pullRequests.push(pr);
+    else days.push({ day, pullRequests: [pr] });
+  }
+  return days;
+}
 
 /** Deploys under the day they happened on, keeping their order. */
 export function groupByDay(deploys: Deploy[]): { day: string; deploys: Deploy[] }[] {

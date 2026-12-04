@@ -14,7 +14,8 @@ export const MEASURE_LABEL: Record<Measure, string> = { prs: "Pull requests", li
 
 /** What the rows of the grid are: the developers who made the changes, or the topics they were on. */
 export type Rows = "developer" | "topic";
-export const ROWS: readonly Rows[] = ["developer", "topic"];
+// Topics first: that is what the grid shows when the address does not say.
+export const ROWS: readonly Rows[] = ["topic", "developer"];
 export const ROWS_LABEL: Record<Rows, string> = { developer: "By developer", topic: "By topic" };
 /** The row for pull requests that have not been given a topic. Always listed last. */
 export const NO_TOPIC = "No topic";
@@ -275,13 +276,14 @@ export function activityGrid(
 export const SHADES = 5;
 
 /**
- * Which shade a value gets: 0 for nothing, then 1 to SHADES. By the square root of its share of
- * the largest cell, because one very large pull request would otherwise leave every other cell
- * the palest shade and the grid would show nothing.
+ * Which shade a value gets: 0 for nothing, then 1 to SHADES. On a logarithmic scale: each shade
+ * stands for a multiple of the one before, not an equal step. Lines changed run from tens to
+ * hundreds of thousands (moving a folder counts every line in it), and on an even scale, or
+ * even by square root, one such week left every other cell the palest shade.
  */
 export function shadeOf(value: number, max: number): number {
   if (!(value > 0) || !(max > 0)) return 0;
-  return Math.min(SHADES, Math.max(1, Math.ceil(Math.sqrt(value / max) * SHADES)));
+  return Math.min(SHADES, Math.max(1, Math.ceil((Math.log(value + 1) / Math.log(max + 1)) * SHADES)));
 }
 
 /** A switch's value from the address, or the default when it is missing or not one of them. */
