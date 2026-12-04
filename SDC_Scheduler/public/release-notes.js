@@ -4,6 +4,19 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.45',
+    date: '2026-12-04',
+    notes: [
+      'Tracking links now open the right carrier, including DHL.',
+      '',
+      'VENDOR PO TRACK:',
+      '   ▸ The carrier for each tracking number is now worked out from the number’s built-in check digit instead of guessed from how long it is. UPS, FedEx, USPS and DHL are recognised.',
+      '   ▸ DHL numbers are now links. Until now a 10-digit DHL number showed as plain text.',
+      '   ▸ A number that does not check out as any of those four carriers (a freight PRO number, or a typo) shows as plain text with no link, so a link never opens the wrong carrier.',
+      '   ▸ Hover a tracking link to see which carrier it opens.',
+    ],
+  },
+  {
     version: '13.44',
     date: '2026-12-03',
     notes: [

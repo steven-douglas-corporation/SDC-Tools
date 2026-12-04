@@ -12973,15 +12973,10 @@ async function _vpoLoadLines(box) {
 // Tracking text comes from a free-text field on the PO in Total ETO, so it can be one number,
 // several, or a number with words around it ("UPS 1Z… and 1Z…", "PRO 1234567890 ships Fri").
 // Every tracking number found in it becomes its own carrier link; the words around them stay.
-// A run of 10+ digits no carrier pattern matches (freight PRO numbers) counts as a number
-// but gets no link.
+// The carrier is worked out from the number's check digit (tracking-carrier.js: UPS, FedEx,
+// USPS, DHL), not guessed from its length. A number that passes no carrier's check (freight
+// PRO numbers) still counts as a number but gets no link: a wrong carrier is worse than none.
 const _VPO_TRACK_RE = /1Z[0-9A-Z]{16}|[0-9]{10,}/gi;
-function _vpoTrackingUrl(n) {
-  if (/^1Z/i.test(n)) return `https://wwwapps.ups.com/tracking/tracking.cgi?tracknum=${encodeURIComponent(n)}`;
-  if (n.length === 12 || n.length === 15) return `https://www.fedex.com/fedextrack/?trknbr=${encodeURIComponent(n)}`;
-  if (n.length >= 20 && n.length <= 22) return `https://tools.usps.com/go/TrackConfirmAction?qtc_tLabels1=${encodeURIComponent(n)}`;
-  return '';
-}
 // True when the text holds at least one thing that looks like a tracking number.
 function _vpoHasTrackingNumber(t) { return /1Z[0-9A-Z]{16}|[0-9]{10,}/i.test(String(t || '')); }
 function _vpoTrackingLink(t) {
@@ -12989,8 +12984,8 @@ function _vpoTrackingLink(t) {
   let out = '', last = 0;
   for (const m of s.matchAll(_VPO_TRACK_RE)) {
     out += escapeHtml(s.slice(last, m.index));
-    const url = _vpoTrackingUrl(m[0]);
-    out += url ? `<a class="vpo-track-link" href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(m[0])}</a>` : escapeHtml(m[0]);
+    const c = window.TrackingCarrier ? window.TrackingCarrier.detect(m[0], s) : null;
+    out += c ? `<a class="vpo-track-link" href="${escapeHtml(c.url)}" target="_blank" rel="noopener" title="Track on ${c.name}">${escapeHtml(m[0])}</a>` : escapeHtml(m[0]);
     last = m.index + m[0].length;
   }
   return out + escapeHtml(s.slice(last));
