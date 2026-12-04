@@ -4,6 +4,17 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.49',
+    date: '2026-12-04',
+    notes: [
+      'Every tracking number on a PO is now visible.',
+      '',
+      'VENDOR PO TRACK:',
+      '   ▸ Each tracking number now sits on its own line, with its carrier in front. A PO with several numbers gets a taller row instead of having them cut off with "…".',
+      '   ▸ A PO with one tracking number looks the same as before.',
+    ],
+  },
+  {
     version: '13.48',
     date: '2026-12-04',
     notes: [
