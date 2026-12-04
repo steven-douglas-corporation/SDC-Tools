@@ -10661,6 +10661,7 @@ td.sales-suppressed {
 /* Tracking link */
 .vpo-track-link { color: var(--sdc-primary, #1574c4); text-decoration: none; font-size: var(--fs-sm); }
 .vpo-track-link:hover { text-decoration: underline; }
+.vpo-carrier { font-weight: var(--fw-bold, 700); }
 /* Save feedback on detail inputs */
 .sp-dinput:disabled { background: #f1f5f9; color: #475569; cursor: not-allowed; }
 .sp-dinput.sp-saving { border-color: #f59e0b; }
