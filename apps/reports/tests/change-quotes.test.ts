@@ -11,6 +11,10 @@ import {
   planApply,
   planReverse,
   planColumnAmount,
+  planColumnEdit,
+  planEdit,
+  planRecordExisting,
+  unrecordedCents,
   allInCents,
   reconcile,
   cleanDraft,
@@ -233,4 +237,108 @@ test("the Projects save never writes Change Quote or Total from a posted form", 
   assert.ok(m, "MONEY_FIELDS not found");
   assert.ok(!/changeQuote|totalPrice/.test(m![1]), "changeQuote/totalPrice must not be editable fields");
   assert.match(m![1], /salesPrice/);
+});
+
+// ── Editing an applied change quote in place ────────────────────────────────
+
+test("editing an applied change quote moves the totals by the difference only", () => {
+  const applied = planApply(totals(), cq());
+  assert.ok(applied.ok);
+  if (!applied.ok) return;
+  const now: TotalsState = { hours: applied.hours, partsCents: applied.partsCents };
+  // 10-211 70 → 100, 10-312 dropped, a new section added, parts lowered.
+  const nextHours = { ...CQ4_HOURS, "10-211": 100, "10-312": 0, "70-211": 25 };
+  const edited = planEdit(now, cq({ status: "Applied", addedToTotals: true }), { hours: nextHours, partsCents: 3_000_000 });
+  assert.ok(edited.ok);
+  if (!edited.ok) return;
+  assert.equal(edited.hours["10-211"], 160 + 100);
+  assert.equal(edited.hours["10-312"], 120);
+  assert.equal(edited.hours["70-211"], 25);
+  assert.equal(edited.hours["10-313"], 160 + 40, "an untouched section stays where apply left it");
+  assert.deepEqual([...edited.changedSections].sort(), ["10-211", "10-312", "70-211"]);
+  assert.equal(edited.partsCents, 15_297_000 + 3_000_000);
+  assert.equal(edited.partsChanged, true);
+});
+
+test("editing only the label, note or amount leaves the hour and parts totals alone", () => {
+  const now = totals();
+  const edited = planEdit(now, cq({ status: "Applied", addedToTotals: true }), { hours: CQ4_HOURS, partsCents: 3_305_000 });
+  assert.ok(edited.ok);
+  if (!edited.ok) return;
+  assert.deepEqual(edited.changedSections, []);
+  assert.equal(edited.partsChanged, false);
+  assert.deepEqual(edited.hours, now.hours);
+});
+
+test("an edit is refused for a Draft, for an emptied line, and when a total would go below zero", () => {
+  assert.equal(planEdit(totals(), cq(), { hours: CQ4_HOURS, partsCents: 0 }).ok, false);
+  assert.equal(planEdit(totals(), cq({ status: "Applied", addedToTotals: true }), { hours: {}, partsCents: 0 }).ok, false);
+  // The grid holds 60 for 10-518 but this change quote claims it put 100 there.
+  const before = cq({ status: "Applied", addedToTotals: true, hours: { "10-518": 100 }, partsCents: 0 });
+  assert.equal(planEdit(totals(), before, { hours: { "10-518": 10 }, partsCents: 0 }).ok, false);
+});
+
+test("editing a change quote that was never added to the totals leaves them alone", () => {
+  const now = totals();
+  const edited = planEdit(now, cq({ status: "Applied", addedToTotals: false }), { hours: { "10-211": 5 }, partsCents: 100 });
+  assert.ok(edited.ok);
+  if (!edited.ok) return;
+  assert.deepEqual(edited.hours, now.hours);
+  assert.equal(edited.partsCents, now.partsCents);
+  assert.deepEqual(edited.changedSections, []);
+});
+
+test("adding an amount to an applied change quote that had none fills the Change Quote column", () => {
+  // Job 1150's case: applied with the Amount blank, then the amount is typed in.
+  assert.deepEqual(planColumnEdit(null, null, 20_000_000, true), { ok: true, nextCents: 20_000_000, changed: true });
+  assert.deepEqual(planColumnEdit(20_000_000, null, 20_610_000, true), { ok: true, nextCents: 40_610_000, changed: true });
+  // Correcting an amount moves the column by the difference; clearing the only one empties it.
+  assert.deepEqual(planColumnEdit(40_610_000, 20_610_000, 20_000_000, true), { ok: true, nextCents: 40_000_000, changed: true });
+  assert.deepEqual(planColumnEdit(20_000_000, 20_000_000, null, true), { ok: true, nextCents: null, changed: true });
+  // Unchanged amount, or a line never added to the totals: the column is not touched.
+  assert.deepEqual(planColumnEdit(500, 100, 100, true), { ok: true, nextCents: 500, changed: false });
+  assert.deepEqual(planColumnEdit(500, 100, 900, false), { ok: true, nextCents: 500, changed: false });
+  assert.equal(planColumnEdit(100, 20_000_000, null, true).ok, false);
+});
+
+// ── Change Quote column amounts with no line behind them ────────────────────
+
+test("unexplained column money is the column minus every applied line's amount", () => {
+  assert.equal(unrecordedCents(40_610_000, []), 40_610_000);
+  assert.equal(unrecordedCents(40_610_000, [20_000_000, null]), 20_610_000);
+  assert.equal(unrecordedCents(40_610_000, [20_000_000, 20_610_000]), 0);
+  assert.equal(unrecordedCents(null, []), 0);
+  assert.equal(unrecordedCents(100, [500]), -400, "lines above the column are reported, not clamped");
+});
+
+test("a draft can be recorded as already in the grid only against money the column really holds", () => {
+  const small = cq({ hours: { "10-211": 70 }, partsCents: 0 });
+  assert.deepEqual(planRecordExisting(totals(), 20_000_000, small, 20_000_000), { ok: true });
+  assert.deepEqual(planRecordExisting(totals(), 20_000_000, small, 5_000_000), { ok: true });
+  // A dollar amount alone is enough: old history often has no hours breakdown.
+  assert.deepEqual(planRecordExisting(totals(), 20_000_000, cq({ hours: {}, partsCents: 0 }), 20_000_000), { ok: true });
+  // More than the column has unexplained, or nothing unexplained at all: this is a NEW change quote.
+  assert.equal(planRecordExisting(totals(), 20_000_000, small, 20_000_001).ok, false);
+  assert.equal(planRecordExisting(totals(), 0, small, 100).ok, false);
+  assert.equal(planRecordExisting(totals(), -500, small, 100).ok, false);
+  // No amount: there is nothing in the column for it to explain.
+  assert.equal(planRecordExisting(totals(), 20_000_000, small, null).ok, false);
+  assert.equal(planRecordExisting(totals(), 20_000_000, small, 0).ok, false);
+});
+
+test("recording as already in the grid is refused when the grid can't contain those hours or parts", () => {
+  // The grid holds 160 for 10-211 and nothing for 40-211.
+  assert.equal(planRecordExisting(totals(), 20_000_000, cq({ hours: { "10-211": 161 }, partsCents: 0 }), 100).ok, false);
+  assert.equal(planRecordExisting(totals(), 20_000_000, cq({ hours: { "40-211": 1 }, partsCents: 0 }), 100).ok, false);
+  assert.equal(planRecordExisting(totals(), 20_000_000, cq({ hours: {}, partsCents: 15_297_001 }), 100).ok, false);
+  assert.equal(planRecordExisting(totals(), 20_000_000, cq({ status: "Applied", addedToTotals: true }), 100).ok, false);
+});
+
+test("a line recorded as already in the grid can be a dollar amount alone when edited, and never moves the totals", () => {
+  const now = totals();
+  const edited = planEdit(now, cq({ status: "Applied", addedToTotals: false, hours: {}, partsCents: 0 }), { hours: {}, partsCents: 0 });
+  assert.ok(edited.ok);
+  if (!edited.ok) return;
+  assert.deepEqual(edited.hours, now.hours);
+  assert.deepEqual(edited.changedSections, []);
 });
