@@ -10,6 +10,7 @@ import { listDepartments } from "@/modules/tracker/service/departments";
 import { TrackerError } from "@/modules/tracker/service/database";
 import { getBoard, listValueBuckets, type Board as BoardData } from "@/modules/tracker/service/queries";
 import { listMembers } from "@/modules/tracker/service/people";
+import { listTopics } from "@/modules/tracker/service/topics";
 import type { ProjectState } from "@/modules/tracker/service/projects";
 import { Members } from "@/modules/tracker/components/Members";
 import { ProjectSettings } from "@/modules/tracker/components/ProjectSettings";
@@ -44,6 +45,7 @@ export default async function TrackerProjectSettingsPage({ params }: { params: P
   const valueBuckets = await listValueBuckets(trackerDb);
   await syncDepartmentsFromOrg();
   const departments = await listDepartments(trackerDb);
+  const topics = await listTopics(trackerDb);
   const canManage = hasPermission(session.user.role, "tracker:edit") && p.myRole === "manager";
 
   return (
@@ -74,6 +76,9 @@ export default async function TrackerProjectSettingsPage({ params }: { params: P
           forDepartmentId={p.forDepartmentId}
           doneByDepartmentId={p.doneByDepartmentId}
           departments={departments}
+          topicId={p.topicId}
+          topicName={p.topicName}
+          topics={topics}
           targetDate={p.targetDate}
           startDate={p.startDate}
           ownerPersonId={p.ownerPersonId}

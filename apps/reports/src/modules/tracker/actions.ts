@@ -45,6 +45,7 @@ import {
   setChecklistItemDone,
 } from "./service/checklist";
 import { runForecast } from "./service/forecast";
+import { createTopic, renameTopic, setTopicActive } from "./service/topics";
 
 // The tracker screens' way in (docs/MODULES.md: "two doors, one room"). Each action checks the
 // app permission, works out who is acting, and calls one service function. No business rule
@@ -246,6 +247,7 @@ export async function updateProjectAction(input: {
     | "valueBucketId"
     | "forDepartmentId"
     | "doneByDepartmentId"
+    | "topicId"
     | "targetDate"
     | "startDate"
     | "ownerPersonId"
@@ -266,6 +268,7 @@ export async function updateProjectAction(input: {
           valueBucketId: c.valueBucketId,
           forDepartmentId: c.forDepartmentId,
           doneByDepartmentId: c.doneByDepartmentId,
+          topicId: c.topicId,
           targetDate: c.targetDate,
           startDate: c.startDate,
           ownerPersonId: c.ownerPersonId,
@@ -593,5 +596,38 @@ export async function confirmRemainingAction(taskId: number, projectKey: string)
       return {};
     },
     { paths: ["/tracker", boardPath(projectKey)], forecast: false },
+  );
+}
+
+// The list of topics (the Topics tab). None of these moves a forecast date.
+const TOPIC_PATHS = ["/tracker/topics", "/tracker", "/admin/version-history"];
+
+export async function createTopicAction(name: string): Promise<ActionResult> {
+  return act(
+    async (actor) => {
+      await createTopic(trackerDb, actor, name);
+      return {};
+    },
+    { paths: TOPIC_PATHS, forecast: false },
+  );
+}
+
+export async function renameTopicAction(topicId: number, name: string): Promise<ActionResult> {
+  return act(
+    async (actor) => {
+      await renameTopic(trackerDb, actor, topicId, name);
+      return {};
+    },
+    { paths: TOPIC_PATHS, forecast: false },
+  );
+}
+
+export async function setTopicActiveAction(topicId: number, active: boolean): Promise<ActionResult> {
+  return act(
+    async (actor) => {
+      await setTopicActive(trackerDb, actor, topicId, active);
+      return {};
+    },
+    { paths: TOPIC_PATHS, forecast: false },
   );
 }

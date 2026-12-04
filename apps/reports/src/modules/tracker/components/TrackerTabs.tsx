@@ -11,6 +11,7 @@ const TABS = [
   { id: "board", href: "/tracker/board", label: "Board" },
   { id: "timeline", href: "/tracker/timeline", label: "Timeline" },
   { id: "people", href: "/tracker/people", label: "People and time" },
+  { id: "topics", href: "/tracker/topics", label: "Topics" },
 ] as const;
 
 export type TrackerTab = (typeof TABS)[number]["id"];

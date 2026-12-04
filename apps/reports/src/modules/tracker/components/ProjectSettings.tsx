@@ -6,6 +6,7 @@ import { updateProjectAction } from "../actions";
 import type { ProjectChanges, ProjectState } from "../service/projects";
 import type { ValueBucket } from "../service/queries";
 import type { Department } from "../service/departments";
+import type { Topic } from "../service/topics";
 import { DepartmentOptions } from "./DepartmentPicker";
 
 // What a manager can change about a project after it is created: its name, why it is being done and
@@ -34,6 +35,9 @@ export function ProjectSettings({
   forDepartmentId,
   doneByDepartmentId,
   departments,
+  topicId,
+  topicName,
+  topics,
   targetDate,
   startDate,
   ownerPersonId,
@@ -51,6 +55,10 @@ export function ProjectSettings({
   forDepartmentId: number | null;
   doneByDepartmentId: number | null;
   departments: Department[];
+  topicId: number | null;
+  topicName: string | null;
+  /** The topics on offer. The project's own may not be among them, if it has been retired. */
+  topics: Topic[];
   targetDate: string | null;
   startDate: string | null;
   ownerPersonId: number;
@@ -66,6 +74,7 @@ export function ProjectSettings({
   const [value, setValue] = useState(valueBucketId?.toString() ?? "");
   const [forId, setForId] = useState(forDepartmentId?.toString() ?? "");
   const [byId, setById] = useState(doneByDepartmentId?.toString() ?? "");
+  const [topic, setTopic] = useState(topicId?.toString() ?? "");
   const [target, setTarget] = useState(targetDate ?? "");
   const [started, setStarted] = useState(startDate ?? "");
   const [owner, setOwner] = useState(ownerPersonId.toString());
@@ -82,6 +91,7 @@ export function ProjectSettings({
   if (value !== "" && value !== (valueBucketId?.toString() ?? "")) changes.valueBucketId = Number(value);
   if (forId !== "" && forId !== (forDepartmentId?.toString() ?? "")) changes.forDepartmentId = Number(forId);
   if (byId !== "" && byId !== (doneByDepartmentId?.toString() ?? "")) changes.doneByDepartmentId = Number(byId);
+  if (topic !== (topicId?.toString() ?? "")) changes.topicId = topic === "" ? null : Number(topic);
   if ((target || null) !== targetDate) changes.targetDate = target || null;
   if ((started || null) !== startDate) changes.startDate = started || null;
   if (Number(owner) !== ownerPersonId) changes.ownerPersonId = Number(owner);
@@ -158,6 +168,23 @@ export function ProjectSettings({
               <DepartmentOptions departments={departments} />
             </select>
             <span className="text-xs text-sdc-gray-600">Who does the work.</span>
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className={LABEL}>Topic</span>
+            <select value={topic} onChange={(e) => setTopic(e.target.value)} className={INPUT}>
+              <option value="">No topic</option>
+              {topicId != null && !topics.some((t) => t.id === topicId) && (
+                <option value={topicId}>{topicName ?? "A topic"} (retired)</option>
+              )}
+              {topics.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+            <span className="text-xs text-sdc-gray-600">
+              The part of the business the work belongs to. Work is added up by it.
+            </span>
           </label>
           <label className="flex flex-col gap-1">
             <span className={LABEL}>Started on</span>

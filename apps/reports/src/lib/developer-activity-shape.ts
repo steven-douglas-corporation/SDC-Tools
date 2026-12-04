@@ -12,6 +12,18 @@ export const MEASURES: readonly Measure[] = ["prs", "lines"];
 export const PERIOD_LABEL: Record<Period, string> = { week: "By week", month: "By month" };
 export const MEASURE_LABEL: Record<Measure, string> = { prs: "Pull requests", lines: "Lines changed" };
 
+/** What the rows of the grid are: the developers who made the changes, or the topics they were on. */
+export type Rows = "developer" | "topic";
+export const ROWS: readonly Rows[] = ["developer", "topic"];
+export const ROWS_LABEL: Record<Rows, string> = { developer: "By developer", topic: "By topic" };
+/** The row for pull requests that have not been given a topic. Always listed last. */
+export const NO_TOPIC = "No topic";
+/**
+ * The topic of each pull request that has one, by its number (Internal Projects keeps these).
+ * Given to the grid and the filter, it makes the rows topics; left out, they are developers.
+ */
+export type TopicOf = ReadonlyMap<number, string>;
+
 /** How many columns at most: about a quarter of weeks, or a year of months. */
 export const MAX_PERIODS: Record<Period, number> = { week: 13, month: 12 };
 
@@ -34,7 +46,7 @@ export interface ActivityGrid {
   period: Period;
   /** Oldest first. `label` is what heads the column; `title` says it in full. */
   periods: { key: string; label: string; title: string }[];
-  /** By name, so a person keeps their row whichever count is shown. */
+  /** The rows: developers, or topics when the grid was made by topic. By name, so a row stays put whichever count is shown. */
   developers: { name: string; cells: ActivityCell[]; total: ActivityCell }[];
   /** Per period, everyone together. */
   totals: ActivityCell[];
@@ -118,7 +130,7 @@ export function canonicalNames(names: Iterable<string>): Map<string, string> {
  * without any whose time cannot be read or is still to come. The grid and the filter both start
  * here, so a cell and the log it filters can never disagree about who or when.
  */
-function named(rows: PullRequestRow[], now: Date) {
+function named(rows: PullRequestRow[], now: Date, topicOf: TopicOf | null = null) {
   const merged = rows
     .map((r) => ({
       number: r.number ?? null,
@@ -127,6 +139,11 @@ function named(rows: PullRequestRow[], now: Date) {
       lines: Math.max(0, r.lines || 0),
     }))
     .filter((r) => !Number.isNaN(r.at.getTime()) && r.at <= now);
+  if (topicOf) {
+    // By topic: the row is the pull request's topic, and who wrote it does not come into it.
+    for (const r of merged) r.name = (r.number !== null && topicOf.get(r.number)) || NO_TOPIC;
+    return merged;
+  }
   // Over everyone in the data, not only the columns shown, so a row's name does not change
   // when the view does.
   const nameOf = canonicalNames(merged.map((r) => r.name));
@@ -139,7 +156,7 @@ function named(rows: PullRequestRow[], now: Date) {
  * developer in one period (a cell). Both null is no filter.
  */
 export interface ActivityFilter {
-  /** The developer's name as the grid shows it. */
+  /** The row's name as the grid shows it: a developer's, or a topic's when the rows are topics. */
   developer: string | null;
   /** The period's key, the date it starts on: "2026-11-30". */
   periodKey: string | null;
@@ -161,8 +178,9 @@ export function filteredPullRequests(
   period: Period,
   filter: ActivityFilter,
   now: Date = new Date(),
+  topicOf: TopicOf | null = null,
 ): number[] {
-  return named(rows, now)
+  return named(rows, now, topicOf)
     .filter(
       (r) =>
         r.number !== null &&
@@ -188,9 +206,14 @@ export function filterLabel(filter: ActivityFilter, period: Period): string {
  * none left out in between (an empty week is information), and only the latest MAX_PERIODS of
  * them. Someone with nothing in the columns shown is not listed.
  */
-export function activityGrid(rows: PullRequestRow[], period: Period, now: Date = new Date()): ActivityGrid {
+export function activityGrid(
+  rows: PullRequestRow[],
+  period: Period,
+  now: Date = new Date(),
+  topicOf: TopicOf | null = null,
+): ActivityGrid {
   const empty = (): ActivityCell => ({ prs: 0, lines: 0 });
-  const merged = named(rows, now);
+  const merged = named(rows, now, topicOf);
 
   const last = periodStart(now, period);
   let first = last;
@@ -228,7 +251,12 @@ export function activityGrid(rows: PullRequestRow[], period: Period, now: Date =
       }
       return { name, cells, total };
     })
-    .sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }));
+    .sort(
+      (a, b) =>
+        // What has no topic goes last, under the topics, whatever the alphabet says.
+        Number(topicOf !== null && a.name === NO_TOPIC) - Number(topicOf !== null && b.name === NO_TOPIC) ||
+        a.name.localeCompare(b.name, "en", { sensitivity: "base" }),
+    );
 
   return {
     period,

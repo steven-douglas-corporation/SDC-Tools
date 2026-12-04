@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  NO_TOPIC,
   activityGrid,
   filterLabel,
   filteredPullRequests,
@@ -82,4 +83,41 @@ test("the filter is said in words", () => {
   );
   assert.equal(filterLabel({ developer: null, periodKey: "2026-11-01" }, "month"), "November 2026");
   assert.equal(filterLabel({ developer: "Ann Example", periodKey: null }, "week"), "Ann Example");
+});
+
+test("by topic: the rows are topics, what has none is counted under No topic and listed last", () => {
+  const topicOf = new Map([
+    [1, "Scheduler"],
+    [2, "Zebra printing"],
+    [3, "Scheduler"],
+  ]);
+  const grid = activityGrid(ROWS, "week", NOW, topicOf);
+  assert.deepEqual(
+    grid.developers.map((d) => [d.name, d.total.prs]),
+    [
+      ["Scheduler", 2],
+      ["Zebra printing", 1],
+      [NO_TOPIC, 2],
+    ],
+  );
+  // The same pull requests, so the same totals as by developer.
+  assert.deepEqual(grid.totals, activityGrid(ROWS, "week", NOW).totals);
+
+  assert.deepEqual(
+    filteredPullRequests(ROWS, "week", { developer: "Scheduler", periodKey: null }, NOW, topicOf),
+    [1, 3],
+  );
+  assert.deepEqual(filteredPullRequests(ROWS, "week", { developer: NO_TOPIC, periodKey: null }, NOW, topicOf), [4, 5]);
+  assert.deepEqual(
+    filteredPullRequests(ROWS, "week", { developer: NO_TOPIC, periodKey: "2026-11-30" }, NOW, topicOf),
+    [4],
+    "a cell, by topic",
+  );
+  // A developer's name is not a row when the rows are topics.
+  assert.deepEqual(filteredPullRequests(ROWS, "week", { developer: "Ann Example", periodKey: null }, NOW, topicOf), []);
+  // With no topics given to anything yet, everything is under No topic.
+  assert.deepEqual(
+    activityGrid(ROWS, "week", NOW, new Map()).developers.map((d) => [d.name, d.total.prs]),
+    [[NO_TOPIC, 5]],
+  );
 });
