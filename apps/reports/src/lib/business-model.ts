@@ -51,6 +51,8 @@ export const GLOSSARY: Record<string, string> = {
   RFQ: "Request for quote",
   PO: "Purchase order",
   BOM: "Bill of materials",
+  ME: "Mechanical engineering",
+  CE: "Controls engineering: electrical design and machine software",
   FAT: "Factory acceptance test",
   SAT: "Site acceptance test",
   AP: "Accounts payable",
@@ -128,7 +130,127 @@ export type FlowStage = {
   lane: { from: number; to: number; row: number };
   /** Runs beside the other stages instead of taking a turn, so it gets no step number. */
   alongside?: boolean;
+  /**
+   * Which booked hours count as this stage's effort: the sections, and for section 10
+   * (which three stages share) the side of the house. Absent where no hours are booked
+   * to a job for the stage (quoting, purchasing, invoicing).
+   */
+  hours?: { sections: number[]; side?: "engineering" | "shop"; noLength?: boolean };
 };
+
+// ── Effort: where the hours go ───────────────────────────────────────────────
+//
+// A feel for effort, drawn as shares and read live from fact.job_hours, so no hour count
+// is typed into this file. Two questions per stage: how much of all job time it takes,
+// and who does it. The split uses the function code (the second half of 10-211).
+
+export type WorkGroupId = "management" | "mechanical" | "controls" | "mechanical_build" | "electrical_build";
+
+export const WORK_GROUPS: { id: WorkGroupId; label: string; side: "engineering" | "shop"; color: string }[] = [
+  { id: "management", label: "Project management and admin", side: "engineering", color: "var(--sdc-muted)" },
+  { id: "mechanical", label: "Mechanical engineering", side: "engineering", color: "var(--sdc-blue)" },
+  { id: "controls", label: "Controls engineering", side: "engineering", color: "var(--sdc-navy)" },
+  { id: "mechanical_build", label: "Mechanical build and manufacturing", side: "shop", color: "var(--sdc-yellow-text)" },
+  { id: "electrical_build", label: "Electrical build", side: "shop", color: "var(--sdc-green-text)" },
+];
+
+/**
+ * The group a function code belongs to, from Total ETO's hour types: 1xx administration,
+ * 2xx mechanical engineering, 3xx controls engineering, 4xx the shop, and the 5xx codes
+ * split between panel building and wiring (512, 513) and programming (515 to 518).
+ */
+export function workGroupOf(fn: number | null): WorkGroupId | null {
+  if (fn === null) return null;
+  if (fn === 412 || fn === 512 || fn === 513) return "electrical_build";
+  if (fn >= 515 && fn <= 519) return "controls";
+  if (fn >= 100 && fn < 200) return "management";
+  if (fn >= 200 && fn < 300) return "mechanical";
+  if (fn >= 300 && fn < 400) return "controls";
+  if (fn >= 400 && fn < 500) return "mechanical_build";
+  return null;
+}
+
+/** Hours summed by section and function, as the warehouse returns them. */
+export type HoursRow = { section: number | null; fn: number | null; hours: number };
+
+/** The hours the page read, with the days they span. */
+export type JobHours = {
+  rows: HoursRow[];
+  from: string;
+  to: string;
+  /** For each stage (by name), one number per finished job: how many calendar days the stage ran. */
+  lengths: Record<string, number[]>;
+};
+
+// ── Length: how long a stage runs ────────────────────────────────────────────
+//
+// An ESTIMATE, and the page says so. The warehouse has no start and finish date for most
+// stages (those are in the Scheduler, not copied yet), so a stage's length on one job is
+// read off its time bookings: the calendar days from the day 10% of the stage's hours
+// were booked to the day 90% were. Dropping the first and last tenth keeps one early or
+// late timesheet line from stretching the answer. lib/warehouse-model.ts says which jobs
+// count. When the Scheduler's dates are in the warehouse, replace this with them.
+
+/** Fewer finished jobs than this and no length is shown: a median of three means little. */
+export const MIN_JOBS_FOR_LENGTH = 5;
+
+export type StageLength = { jobs: number; min: number; median: number; average: number; max: number };
+
+/** Minimum, median, average and maximum of the jobs' lengths, in whole days. Null under MIN_JOBS_FOR_LENGTH. */
+export function stageLength(days: number[] | undefined): StageLength | null {
+  if (!days || days.length < MIN_JOBS_FOR_LENGTH) return null;
+  const d = [...days].sort((a, b) => a - b);
+  const mid = d.length / 2;
+  const median = d.length % 2 ? d[Math.floor(mid)] : (d[mid - 1] + d[mid]) / 2;
+  return {
+    jobs: d.length,
+    min: d[0],
+    median: Math.round(median),
+    average: Math.round(d.reduce((t, x) => t + x, 0) / d.length),
+    max: d[d.length - 1],
+  };
+}
+
+/** Days as people say them: "16 days", "about 4 months". */
+export function sayDays(days: number): string {
+  if (days < 60) return `${days} days`;
+  return `about ${Math.round(days / 30.4)} months`;
+}
+
+export type StageEffort = {
+  /** This stage's part of all hours booked to jobs, 0 to 1. */
+  share: number;
+  /** Who did it: each group's part of the stage's hours, largest first, zero groups left out. */
+  groups: { id: WorkGroupId; label: string; color: string; share: number }[];
+};
+
+/** A stage's effort, or null where the stage has no hours rule or no hours were booked. */
+export function stageEffort(stage: FlowStage, rows: HoursRow[]): StageEffort | null {
+  const rule = stage.hours;
+  if (!rule) return null;
+  const all = rows.reduce((t, r) => t + r.hours, 0);
+  const byGroup = new Map<WorkGroupId, number>();
+  let total = 0;
+  for (const r of rows) {
+    if (r.section === null || !rule.sections.includes(r.section)) continue;
+    const g = workGroupOf(r.fn);
+    if (!g) continue;
+    if (rule.side && WORK_GROUPS.find((w) => w.id === g)!.side !== rule.side) continue;
+    byGroup.set(g, (byGroup.get(g) ?? 0) + r.hours);
+    total += r.hours;
+  }
+  if (total <= 0 || all <= 0) return null;
+  const groups = WORK_GROUPS.filter((w) => (byGroup.get(w.id) ?? 0) > 0)
+    .map((w) => ({ id: w.id, label: w.label, color: w.color, share: byGroup.get(w.id)! / total }))
+    .sort((a, b) => b.share - a.share);
+  return { share: total / all, groups };
+}
+
+/** A share as people say it: "31%", and "under 1%" in place of a misleading "0%". */
+export function sharePercent(share: number): string {
+  const pct = Math.round(share * 100);
+  return pct < 1 ? "under 1%" : `${pct}%`;
+}
 
 /** Width of the flow picture's grid, in columns. */
 export const FLOW_COLUMNS = 15;
@@ -196,11 +318,12 @@ export const JOB_FLOW: FlowStage[] = [
     tables: ["dimension.job", "fact.job_summary", "fact.billing_milestone", "fact.assignment"],
     evidence: [
       "The Scheduler has this stage as a section, 05 Kickoff: everything before Mechanical Engineering starts, such as Receipt of PO, PO processing and information gathering.",
-      "Section 05 means something wider elsewhere. Total ETO names spec 05 Project Fees and Management (79 projects), and hours are booked to it across the whole job: 1,859 hours on 17 jobs, February 2025 to August 2026. So 05 is kickoff on the schedule and project management in hours and costing.",
+      "Section 05 means something wider elsewhere. Total ETO names spec 05 Project Fees and Management (79 projects), and hours are booked to it across the whole job, not only at the start. So 05 is kickoff on the schedule and project management in hours and costing.",
       "No system records a kickoff date. The nearest are the sales order in Total ETO and Receipt of PO in the Scheduler.",
       "Receipt of PO, 30% is the first of the Scheduler's four default payment milestones.",
       "The same job number is not yet in every system: of 749 jobs known to the warehouse, 621 are in Total ETO, 254 have hours in Paylocity and 126 are in both.",
     ],
+    hours: { sections: [5] },
     lane: { from: 3, to: 4, row: 1 },
   },
   {
@@ -209,7 +332,7 @@ export const JOB_FLOW: FlowStage[] = [
     starts: "Kickoff complete",
     ends: "Last station released",
     summary: "Mechanical, Controls and General Engineering work in parallel, station by station, and release each station as it is done.",
-    teams: ["Mechanical Engineering", "Controls", "General Engineering"],
+    teams: ["Mechanical Engineering", "Controls Engineering (electrical design and machine software)", "General Engineering"],
     openQuestion: "Station names (L2S01) may not be consistent from job to job.",
     systems: ["solidworks", "eplan", "studio5000", "teams", "excel", "total_eto", "paylocity"],
     dates: [
@@ -221,10 +344,12 @@ export const JOB_FLOW: FlowStage[] = [
     evidence: [
       "Engineering Release is Total ETO's second release. 463 jobs have a first BOM release; only 18 have a pre-release.",
       "Total ETO splits design into two specs, 10 Mechanical Design and Build (98 projects) and 30 Controls Design (72 projects). Hours do not: nothing is booked to section 30, so controls time sits in section 10 under the controls functions (311 to 313).",
-      "Section 10 holds 272,179 of the hours on record, on 208 jobs. Design, purchasing and build all book to it, so the function code, not the section, says which of the three stages the time belongs to.",
+      "Section 10 holds most of the time on a job. Design, purchasing and build all book to it, so the function code, not the section, says which of the three stages the time belongs to.",
+      "Controls engineering is two kinds of work done by the same engineers: electrical design (control system design and drawings) and machine software. More of their named time goes to software than to design, and the largest part goes to a general code that does not say which.",
       "The Scheduler files this under 10 Design & Build, Engineering, split into Mechanical, Controls and General Engineering. Its milestone library puts Design Review, Mech Release 1 and Mech Release 2 here.",
       "Planned engineering release dates are not kept in Total ETO: no spec has one.",
     ],
+    hours: { sections: [10], side: "engineering" },
     lane: { from: 5, to: 7, row: 1 },
   },
   {
@@ -272,6 +397,7 @@ export const JOB_FLOW: FlowStage[] = [
       "The Scheduler files this under 10 Design & Build, Shop, split into Build and Wire. Build and Wire are also two of its six phases, the colour groups ME, CE, Engineering, Build, Wire and Testing.",
       "Total ETO has 292 process schedules for made and outsourced parts (weld, machine, paint, plating). They are not in the warehouse yet.",
     ],
+    hours: { sections: [10], side: "shop" },
     lane: { from: 7, to: 9, row: 3 },
   },
   {
@@ -290,10 +416,11 @@ export const JOB_FLOW: FlowStage[] = [
     ],
     tables: ["fact.job_hours"],
     evidence: [
-      "Section 40, Machine Testing, in Total ETO (77 projects), in hours (71,311 hours on 182 jobs) and in the Scheduler (40 Machine Testing, split into Engineering and Shop). The three agree.",
+      "Section 40, Machine Testing, in Total ETO (77 projects), in hours and in the Scheduler (40 Machine Testing, split into Engineering and Shop). The three agree.",
       "No test or FAT date is in Total ETO. First Part Full Auto and FAT are Scheduler milestones.",
       "Acceptance at SDC (FAT), 20% is the third default payment milestone.",
     ],
+    hours: { sections: [40] },
     lane: { from: 10, to: 11, row: 1 },
   },
   {
@@ -313,11 +440,12 @@ export const JOB_FLOW: FlowStage[] = [
     ],
     tables: ["fact.job_milestone", "fact.job_hours", "fact.expense"],
     evidence: [
-      "Section 50, Teardown and Install, in Total ETO (88 projects), in hours (5,653 hours on 46 jobs) and in the Scheduler, where Ship Machine sits between Teardown (shop only) and Install (shop, then engineering).",
+      "Section 50, Teardown and Install, in Total ETO (88 projects), in hours and in the Scheduler, where Ship Machine sits between Teardown (shop only) and Install (shop, then engineering).",
       "Section 60 was also Teardown and Install or Documentation on 19 projects in 2024 and 2025. It is not used in 2026.",
       "Shipping Release is Total ETO's fourth and last release. 317 jobs have a shipped packing slip.",
       "Acceptance at Customer (SAT), 10% is the last default payment milestone.",
     ],
+    hours: { sections: [50] },
     lane: { from: 12, to: 13, row: 1 },
   },
   {
@@ -354,10 +482,11 @@ export const JOB_FLOW: FlowStage[] = [
     tables: ["fact.job_hours", "fact.service_request", "fact.service_quote", "fact.work_order"],
     evidence: [
       "Three sections, each a spec on the job in Total ETO: 70 Warranty (123 projects), 80 Service (148) and 90 Spare Parts (126).",
-      "Hours: 6,994 on warranty across 79 jobs, 5,128 on service across 110 jobs and 523 on spare parts across 43 jobs.",
+      "Time is booked to all three. Warranty and service take nearly all of it, on many jobs each; spare parts take very little.",
       "Spare parts are also sold as their own single-spec jobs: 213 Total ETO projects have one spec, numbered 1 and described Spare Parts.",
       "Total ETO has a change order feature and it is empty (0 change orders). Changes to a job's budget are kept as change quotes in SDC Reports.",
     ],
+    hours: { sections: [70, 80, 90], noLength: true }, // open-ended: not a stage with a length
     lane: { from: 14, to: 15, row: 1 },
   },
 ];
