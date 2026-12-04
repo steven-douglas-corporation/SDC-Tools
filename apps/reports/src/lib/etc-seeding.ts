@@ -1,7 +1,7 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
 import { calcHoursLeft, round2, isValidMonth, isMonthLocked, latestPriorEtcByKey, priorEtcForMonth, redrivenDraft, startsInMonth } from "@/lib/etc";
-import { etcActiveJobFilter } from "@/lib/job-filters";
+import { etcActiveJobFilterForMonth } from "@/lib/job-filters";
 import { ETC_TRACKED_CODES } from "@/lib/sections";
 import { isDerivedPartsDraft } from "@/lib/parts-breakout-scope";
 
@@ -29,7 +29,8 @@ export async function seedMonthRows(month: string): Promise<{ created: number; u
   // Must be the exact filter the grid renders with — a job seeded here but
   // hidden there leaves entries no form input can ever confirm.
   const jobs = await prisma.job.findMany({
-    where: etcActiveJobFilter,
+    // Month-aware: a job that has not started by the end of `month` gets no rows in it.
+    where: etcActiveJobFilterForMonth(month),
     include: { estimatedHours: true },
   });
   const jobIds = jobs.map((j) => j.id);

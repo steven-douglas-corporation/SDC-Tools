@@ -11,7 +11,7 @@
 import { createHash } from "crypto";
 
 import { prisma } from "@/lib/prisma";
-import { VALID_JOB_TYPES, etcActiveJobFilter } from "@/lib/job-filters";
+import { VALID_JOB_TYPES, etcActiveJobFilterForMonth } from "@/lib/job-filters";
 import { ETC_TRACKED_CODES, PARTS_COST_SECTION, JOB_DASHBOARD_HOURS_CODES, mapPunchToColumns } from "@/lib/sections";
 import { calcHoursLeft, round2, isMonthLocked, latestPriorEtcByKey, priorEtcForMonth, redrivenDraft, monthWindowUtc, startsInMonth } from "@/lib/etc";
 import { bookedNetFor, getPartsCostBookedByJob, getUnclassifiedFlaggedSpend } from "@/lib/sync-totaleto";
@@ -1010,7 +1010,8 @@ export async function syncPartsCost(month: string): Promise<{ rowsUpserted: numb
 
   // costQuoted comes along now: it is the Parts Cost Quoted column on the
   // Projects tab, and it is what a job's FIRST parts month opens at.
-  const jobs = await prisma.job.findMany({ where: etcActiveJobFilter, select: { id: true, jobId: true, costQuoted: true, startDate: true } });
+  // Month-aware so a job that has not started yet gets no Parts Cost row in this month.
+  const jobs = await prisma.job.findMany({ where: etcActiveJobFilterForMonth(month), select: { id: true, jobId: true, costQuoted: true, startDate: true } });
 
   // Prior ETC = the app's own prior-month confirmed Parts New ETC (same chain
   // rule as hours and pools). NO prior entry -> the job's Parts Cost Quoted from

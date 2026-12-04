@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { compareJobIds, etcActiveJobFilter, etcEligibleJobFilter } from "@/lib/job-filters";
+import { compareJobIds, etcActiveJobFilterForMonth, etcEligibleJobFilter } from "@/lib/job-filters";
 import { currentMonth } from "@/lib/etc";
 
 // A Prisma client OR an interactive-transaction client. The freeze evaluates the
@@ -56,7 +56,11 @@ export async function getEtcMonthJobWhere(
     // This is what makes the scope IDENTICAL before and after submission: both
     // branches now answer to the same eligibility rule, and only the lifecycle half
     // differs — deliberately, and only for months that are already closed.
-    where: monthIsLocked || isHistorical ? { etcEntries: { some: { month } }, ...etcEligibleJobFilter } : etcActiveJobFilter,
+    //
+    // The live branch is month-aware (2026-12-04): a job whose Start Date is after this
+    // month is not in it yet. Refresh Data's prune, validation and the freeze all read
+    // this same `where` (getEtcMonthJobIds), so they drop such a job together.
+    where: monthIsLocked || isHistorical ? { etcEntries: { some: { month } }, ...etcEligibleJobFilter } : etcActiveJobFilterForMonth(month),
     monthIsLocked,
   };
 }

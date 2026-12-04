@@ -99,6 +99,39 @@ export const etcEligibleJobFilter = { billable: true, status: { not: "HeadStart"
 // deliberately overrides the `not: "HeadStart"` above with the stricter test.
 export const etcActiveJobFilter = { ...etcEligibleJobFilter, status: "Active", completeDate: null };
 
+// ── A job is not on a month's grid before its Start Date's month (2026-12-04) ──
+//
+// etcActiveJobFilter says nothing about WHEN, so a job entered ahead of time (Start
+// Date in December, status Active) was seeded into November and rendered there —
+// its hours and parts dollars sat in November's totals and a Left to Purchase nobody
+// should have been asked about blocked the November submit. Standard Fees was already
+// right: newProjectsEnteringMonth keys on Start Date, so the two disagreed.
+//
+// This is the live-month filter for ONE month: the same lifecycle rules plus "has
+// started by the end of `month`". A job with NO Start Date stays in (startsInMonth's
+// rule: no date means no known first month, so it carries forward like any other),
+// and a job that started in an earlier month stays in, exactly as before.
+//
+// Only the live (open, not-yet-history) month uses this. A locked or reopened
+// historical month is entries-based (getEtcMonthJobWhere) and is deliberately left
+// alone: whatever was submitted stays submitted.
+//
+// UTC on purpose, like monthOfDate in lib/etc.ts: Start Dates are stored as UTC
+// midnight, so "before the 1st of next month, UTC" is the month boundary. Written out
+// here rather than imported from lib/etc.ts, which imports this module.
+export function etcActiveJobFilterForMonth(month: string) {
+  const m = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) throw new Error(`${JSON.stringify(month)} is not a valid month.`);
+  // Month index Number(m[2]) is the month AFTER the 1-indexed one; December rolls to January.
+  const endExclusive = new Date(Date.UTC(Number(m[1]), Number(m[2]), 1));
+  return {
+    ...etcActiveJobFilter,
+    // AND-wrapped so a caller that spreads this and adds an OR of its own cannot
+    // silently replace the start-date rule.
+    AND: [{ OR: [{ startDate: null }, { startDate: { lt: endExclusive } }] }],
+  };
+}
+
 // SDC's own internal projects are never billable to an outside customer — this
 // overrides whatever the Billable dropdown is set to, both when saving and for
 // any job already in the database. "SDC" and "Steven Douglas Corp." are the
