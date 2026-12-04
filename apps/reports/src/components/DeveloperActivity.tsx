@@ -8,6 +8,7 @@ import {
   PERIOD_LABEL,
   SHADES,
   shadeOf,
+  type ActivityFilter,
   type ActivityGrid,
   type Measure,
   type Period,
@@ -22,6 +23,10 @@ import {
 //
 // The two switches are links that change the address (?by=month&count=lines), so the page needs
 // no script to work and a view can be bookmarked or sent to someone.
+//
+// Everything in the grid is a link too. A cell filters the log of updates below it to that
+// developer in that period; a name, to that developer; a column's heading, to that period.
+// Clicking what is already chosen clears it. The choice is in the address as well (&dev=…&at=…).
 
 /** Pale to dark, one hue. The last two are dark enough to need white text. */
 const SHADE: readonly string[] = [
@@ -34,6 +39,21 @@ const SHADE: readonly string[] = [
 ];
 
 const count = (n: number) => n.toLocaleString("en-US");
+
+/** A name or a column heading that can be clicked: plain until hovered, so the grid stays quiet. */
+const PICK = "rounded-sm underline-offset-2 hover:text-sdc-blue-dark hover:underline";
+/** The chosen cell, and the cells of a chosen row or column. An outline, so the shade is untouched. */
+const RING_ON = "outline outline-2 outline-offset-1 outline-sdc-navy";
+const RING_WITHIN = "outline outline-1 outline-sdc-navy/60";
+
+/** A filter as the end of an address. Empty for none. */
+function pickQuery(filter: ActivityFilter | null): string {
+  if (!filter) return "";
+  return (
+    (filter.developer ? `&dev=${encodeURIComponent(filter.developer)}` : "") +
+    (filter.periodKey ? `&at=${filter.periodKey}` : "")
+  );
+}
 
 function Switch<T extends string>({
   label,
@@ -69,13 +89,33 @@ export function DeveloperActivity({
   grid,
   measure,
   basePath,
+  filter,
 }: {
   grid: ActivityGrid;
   measure: Measure;
   /** The page's own address, which the switches add their choices to. */
   basePath: string;
+  /** What the log below is filtered to, if anything: shown here as the chosen cell, row or column. */
+  filter: ActivityFilter | null;
 }) {
-  const href = (by: Period, of: Measure) => `${basePath}?by=${by}&count=${of}`;
+  // A switch keeps the developer chosen but drops the period: a week is not a month.
+  const href = (by: Period, of: Measure) => {
+    const keep = filter && (by === grid.period ? filter : { developer: filter.developer, periodKey: null });
+    return `${basePath}?by=${by}&count=${of}${pickQuery(keep)}`;
+  };
+  const view = `${basePath}?by=${grid.period}&count=${measure}`;
+  /** Where a click leads: to that choice, or back to everything when it is already the choice. */
+  const choose = (developer: string | null, periodKey: string | null) =>
+    filter?.developer === developer && filter?.periodKey === periodKey
+      ? view
+      : `${view}${pickQuery({ developer, periodKey })}`;
+  const chosen = (developer: string | null, periodKey: string | null) =>
+    filter !== null && filter.developer === developer && filter.periodKey === periodKey;
+  /** Inside the chosen row or column, when it is a whole row or column that is chosen. */
+  const within = (developer: string, periodKey: string) =>
+    filter !== null &&
+    ((filter.developer === developer && filter.periodKey === null) ||
+      (filter.periodKey === periodKey && filter.developer === null));
   const max = grid.max[measure];
   const unit = measure === "prs" ? "pull requests merged" : "lines changed";
   const grand = grid.totals.reduce((sum, t) => sum + t[measure], 0);
@@ -119,10 +159,17 @@ export function DeveloperActivity({
                   <th
                     key={p.key}
                     scope="col"
-                    title={p.title}
                     className="min-w-[3.25rem] px-1 pb-1 text-center font-medium whitespace-nowrap text-sdc-gray-600"
                   >
-                    {p.label}
+                    <Link
+                      href={choose(null, p.key)}
+                      scroll={false}
+                      title={`${p.title}. Click to show only this ${grid.period} below.`}
+                      aria-current={chosen(null, p.key) ? "true" : undefined}
+                      className={`${PICK} ${chosen(null, p.key) ? "font-semibold text-sdc-blue-dark underline" : ""}`}
+                    >
+                      {p.label}
+                    </Link>
                   </th>
                 ))}
                 <th scope="col" className="pl-3 text-right font-semibold text-sdc-navy">
@@ -137,21 +184,48 @@ export function DeveloperActivity({
                     scope="row"
                     className="max-w-[14rem] truncate pr-3 text-left font-medium whitespace-nowrap text-sdc-navy"
                   >
-                    {dev.name}
+                    <Link
+                      href={choose(dev.name, null)}
+                      scroll={false}
+                      title={`Click to show only ${dev.name}'s changes below.`}
+                      aria-current={chosen(dev.name, null) ? "true" : undefined}
+                      className={`${PICK} ${chosen(dev.name, null) ? "font-semibold text-sdc-blue-dark underline" : ""}`}
+                    >
+                      {dev.name}
+                    </Link>
                   </th>
                   {dev.cells.map((cell, i) => {
                     const value = cell[measure];
+                    const key = grid.periods[i]!.key;
+                    const says = `${dev.name}, ${grid.periods[i]!.title}: ${count(cell.prs)} pull request${
+                      cell.prs === 1 ? "" : "s"
+                    }, ${count(cell.lines)} lines changed`;
+                    const shape = `h-7 rounded-[4px] text-center ${SHADE[shadeOf(value, max)]} ${
+                      value === 0 ? "border border-sdc-border" : ""
+                    }`;
+                    // Nothing to filter to in an empty cell, so it is not a link.
+                    if (cell.prs === 0) {
+                      return (
+                        <td key={key} title={says} className={`${shape} px-1.5`}>
+                          <span aria-label="none">·</span>
+                        </td>
+                      );
+                    }
+                    const on = chosen(dev.name, key);
                     return (
                       <td
-                        key={grid.periods[i]!.key}
-                        title={`${dev.name}, ${grid.periods[i]!.title}: ${count(cell.prs)} pull request${
-                          cell.prs === 1 ? "" : "s"
-                        }, ${count(cell.lines)} lines changed`}
-                        className={`h-7 rounded-[4px] px-1.5 text-center ${SHADE[shadeOf(value, max)]} ${
-                          value === 0 ? "border border-sdc-border" : ""
-                        }`}
+                        key={key}
+                        className={`${shape} p-0 ${on ? RING_ON : within(dev.name, key) ? RING_WITHIN : ""}`}
                       >
-                        {value === 0 ? <span aria-label="none">·</span> : count(value)}
+                        <Link
+                          href={choose(dev.name, key)}
+                          scroll={false}
+                          title={`${says}. Click to ${on ? "show everything again" : "show only these below"}.`}
+                          aria-current={on ? "true" : undefined}
+                          className="flex h-7 w-full items-center justify-center rounded-[4px] px-1.5 hover:outline hover:outline-2 hover:outline-sdc-navy focus-visible:outline focus-visible:outline-2 focus-visible:outline-sdc-navy"
+                        >
+                          {count(value)}
+                        </Link>
                       </td>
                     );
                   })}
@@ -185,7 +259,8 @@ export function DeveloperActivity({
           More
         </span>
         <span>
-          Counts {unit}, by the {grid.period} it reached master
+          Click a number, a name or a heading to show only those changes below. Counts {unit}, by the {grid.period} it
+          reached master
           {grid.period === "week" ? " (weeks start on Monday)" : ""}.
           {measure === "lines"
             ? " Lines are added plus deleted, leaving out lock files. A big number is not a measure of effort: moving a folder counts every line in it."

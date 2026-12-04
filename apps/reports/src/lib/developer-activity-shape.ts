@@ -17,6 +17,8 @@ export const MAX_PERIODS: Record<Period, number> = { week: 13, month: 12 };
 
 /** integration.pull_request, as the reader selects it. */
 export interface PullRequestRow {
+  /** The pull request's number. Needed only to filter the log below the grid. */
+  number?: number;
   author: string;
   mergedAt: Date | string;
   /** Lines added plus lines deleted. */
@@ -112,19 +114,83 @@ export function canonicalNames(names: Iterable<string>): Map<string, string> {
 }
 
 /**
+ * The rows as the grid counts them: each under the one name its developer is shown by, and
+ * without any whose time cannot be read or is still to come. The grid and the filter both start
+ * here, so a cell and the log it filters can never disagree about who or when.
+ */
+function named(rows: PullRequestRow[], now: Date) {
+  const merged = rows
+    .map((r) => ({
+      number: r.number ?? null,
+      name: r.author.trim() || "unknown",
+      at: new Date(r.mergedAt),
+      lines: Math.max(0, r.lines || 0),
+    }))
+    .filter((r) => !Number.isNaN(r.at.getTime()) && r.at <= now);
+  // Over everyone in the data, not only the columns shown, so a row's name does not change
+  // when the view does.
+  const nameOf = canonicalNames(merged.map((r) => r.name));
+  for (const r of merged) r.name = nameOf.get(r.name) ?? r.name;
+  return merged;
+}
+
+/**
+ * What a click on the grid asks the log below to show: one developer, one period, or one
+ * developer in one period (a cell). Both null is no filter.
+ */
+export interface ActivityFilter {
+  /** The developer's name as the grid shows it. */
+  developer: string | null;
+  /** The period's key, the date it starts on: "2026-11-30". */
+  periodKey: string | null;
+}
+
+/** The filter in the address (?dev=…&at=…), or null when there is none or it cannot be read. */
+export function readFilter(dev: string | undefined, at: string | undefined): ActivityFilter | null {
+  const developer = dev?.trim() ? dev.trim().slice(0, 200) : null;
+  const periodKey = at && /^\d{4}-\d{2}-\d{2}$/.test(at) ? at : null;
+  return developer || periodKey ? { developer, periodKey } : null;
+}
+
+/**
+ * The numbers of the pull requests a filter picks out, counted exactly as the grid counts them:
+ * the same names, the same periods. A cell showing 3 gives three numbers.
+ */
+export function filteredPullRequests(
+  rows: PullRequestRow[],
+  period: Period,
+  filter: ActivityFilter,
+  now: Date = new Date(),
+): number[] {
+  return named(rows, now)
+    .filter(
+      (r) =>
+        r.number !== null &&
+        (filter.developer === null || r.name === filter.developer) &&
+        (filter.periodKey === null || keyOf(periodStart(r.at, period)) === filter.periodKey),
+    )
+    .map((r) => r.number!);
+}
+
+/** The filter in words: "Ann Example, week of November 30, 2026". */
+export function filterLabel(filter: ActivityFilter, period: Period): string {
+  const parts: string[] = [];
+  if (filter.developer) parts.push(filter.developer);
+  if (filter.periodKey) {
+    const start = new Date(`${filter.periodKey}T00:00:00Z`);
+    parts.push(period === "month" ? LONG_MONTH.format(start) : `week of ${LONG_DAY.format(start)}`);
+  }
+  return parts.join(", ");
+}
+
+/**
  * The grid. Columns run from the first period with a pull request to the one `now` is in, with
  * none left out in between (an empty week is information), and only the latest MAX_PERIODS of
  * them. Someone with nothing in the columns shown is not listed.
  */
 export function activityGrid(rows: PullRequestRow[], period: Period, now: Date = new Date()): ActivityGrid {
   const empty = (): ActivityCell => ({ prs: 0, lines: 0 });
-  const merged = rows
-    .map((r) => ({ name: r.author.trim() || "unknown", at: new Date(r.mergedAt), lines: Math.max(0, r.lines || 0) }))
-    .filter((r) => !Number.isNaN(r.at.getTime()) && r.at <= now);
-  // Over everyone in the data, not only the columns shown, so a row's name does not change
-  // when the view does.
-  const nameOf = canonicalNames(merged.map((r) => r.name));
-  for (const r of merged) r.name = nameOf.get(r.name) ?? r.name;
+  const merged = named(rows, now);
 
   const last = periodStart(now, period);
   let first = last;

@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { PageTitle, SectionTitle } from "@/components/ui/Typography";
 import { PAGE_SHELL, card } from "@/components/ui/classnames";
@@ -5,7 +6,16 @@ import { auth } from "@/lib/auth";
 import { warehouseConfigured } from "@/lib/data-warehouse";
 import { DeveloperActivity } from "@/components/DeveloperActivity";
 import { deployTablesMissing, readDeployHistory, readPullRequests, type DeployHistory } from "@/lib/deploy-history";
-import { MEASURES, PERIODS, activityGrid, pick, type ActivityGrid } from "@/lib/developer-activity-shape";
+import {
+  MEASURES,
+  PERIODS,
+  activityGrid,
+  filterLabel,
+  filteredPullRequests,
+  pick,
+  readFilter,
+  type ActivityGrid,
+} from "@/lib/developer-activity-shape";
 import {
   formatDeployTime,
   formatDuration,
@@ -37,7 +47,7 @@ const LOAD_LIMIT = 200;
 export default async function VersionHistoryPage({
   searchParams,
 }: {
-  searchParams: Promise<{ by?: string; count?: string }>;
+  searchParams: Promise<{ by?: string; count?: string; dev?: string; at?: string }>;
 }) {
   const session = await auth();
   if (!session?.user) redirect("/login");
@@ -48,6 +58,11 @@ export default async function VersionHistoryPage({
   const params = await searchParams;
   const period = pick(params.by, PERIODS);
   const measure = pick(params.count, MEASURES);
+  // A click on the grid: one developer, one period, or a cell (both). Only for those who can
+  // see the grid, so the address cannot be used to pick a person's work out of the log.
+  const filter = showActivity ? readFilter(params.dev, params.at) : null;
+  /** The pull requests the filter picks out. Null when there is no filter, or no grid to click. */
+  let only: number[] | null = null;
 
   let history: DeployHistory | null = null;
   let problem: string | null = null;
@@ -56,16 +71,19 @@ export default async function VersionHistoryPage({
     problem = "This copy of the app is not connected to the DataWarehouse (DATAWAREHOUSE_URL is not set).";
   } else {
     try {
-      history = await readDeployHistory(LOAD_LIMIT);
       if (showActivity) {
         // Its own try: a problem with the summary must not take the history down with it.
         try {
           const rows = await readPullRequests();
-          if (rows) activity = activityGrid(rows, period);
+          if (rows) {
+            activity = activityGrid(rows, period);
+            if (filter) only = filteredPullRequests(rows, period, filter);
+          }
         } catch (err) {
           console.error("[version-history] developer summary failed:", err);
         }
       }
+      history = await readDeployHistory(LOAD_LIMIT, only ?? undefined);
     } catch (err) {
       problem = deployTablesMissing(err)
         ? "Deploy history is not set up in the DataWarehouse yet. An administrator sets it up once: see docs/RUNBOOK.md, “Deploy history”."
@@ -75,6 +93,9 @@ export default async function VersionHistoryPage({
   }
 
   const days = history ? groupByDay(history.deploys) : [];
+  const filtered = filter !== null && only !== null;
+  const onlySet = filtered ? new Set(only) : null;
+  const view = `/admin/version-history?by=${period}&count=${measure}`;
 
   return (
     <div className={PAGE_SHELL}>
@@ -93,9 +114,37 @@ export default async function VersionHistoryPage({
         </p>
       )}
 
-      {activity && <DeveloperActivity grid={activity} measure={measure} basePath="/admin/version-history" />}
+      {activity && (
+        <DeveloperActivity
+          grid={activity}
+          measure={measure}
+          basePath="/admin/version-history"
+          filter={filtered ? filter : null}
+        />
+      )}
 
-      {history && history.deploys.length === 0 && (
+      {filtered && filter && (
+        <p className="mb-5 flex max-w-[900px] flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-sdc-blue bg-sdc-blue-light px-4 py-2.5 text-sm text-sdc-navy">
+          <span>
+            Showing only <span className="font-semibold">{filterLabel(filter, period)}</span>:{" "}
+            {only!.length.toLocaleString()} pull request{only!.length === 1 ? "" : "s"} in{" "}
+            {(history?.total ?? 0).toLocaleString()} update{history?.total === 1 ? "" : "s"}.
+          </span>
+          <Link href={view} scroll={false} className="font-semibold text-sdc-blue-dark underline underline-offset-2">
+            Show everything
+          </Link>
+        </p>
+      )}
+
+      {filtered && history && history.deploys.length === 0 && (
+        <p className="max-w-3xl text-sm text-sdc-gray-600">
+          {only!.length === 0
+            ? "No pull requests match."
+            : "These were merged before updates to the server were recorded (4 October 2026), so there is no update to show them under."}
+        </p>
+      )}
+
+      {!filtered && history && history.deploys.length === 0 && (
         <p className="max-w-3xl text-sm text-sdc-gray-600">
           No updates have been recorded yet. The first one will appear here after the next change is deployed.
         </p>
@@ -106,7 +155,7 @@ export default async function VersionHistoryPage({
           <section key={day} className="flex min-w-0 flex-col gap-3">
             <SectionTitle>{day}</SectionTitle>
             {deploys.map((deploy) => (
-              <DeployCard key={deploy.id} deploy={deploy} showFailureText={showFailureText} />
+              <DeployCard key={deploy.id} deploy={deploy} showFailureText={showFailureText} only={onlySet} />
             ))}
           </section>
         ))}
@@ -124,8 +173,19 @@ const OUTCOME_STYLE: Record<DeployOutcome, string> = {
 /** A deploy worked out later from git history: neither green nor red, because the outcome is not known. */
 const APPROXIMATE_STYLE = "border-sdc-border bg-sdc-gray-100 text-sdc-gray-600";
 
-function DeployCard({ deploy, showFailureText }: { deploy: Deploy; showFailureText: boolean }) {
+function DeployCard({
+  deploy,
+  showFailureText,
+  only,
+}: {
+  deploy: Deploy;
+  showFailureText: boolean;
+  /** With a filter on: the pull requests to list. The update's others are counted, not listed. */
+  only: Set<number> | null;
+}) {
   const failedSteps = deploy.steps.filter((s) => !s.ok);
+  const listed = only ? deploy.pullRequests.filter((pr) => only.has(pr.number)) : deploy.pullRequests;
+  const hidden = deploy.pullRequests.length - listed.length;
   const link = "text-sdc-blue-dark underline-offset-2 hover:underline";
   return (
     <article className={`${card("p-4")} flex flex-col gap-3`}>
@@ -178,9 +238,9 @@ function DeployCard({ deploy, showFailureText }: { deploy: Deploy; showFailureTe
         </ul>
       )}
 
-      {deploy.pullRequests.length > 0 ? (
+      {listed.length > 0 ? (
         <ul className="flex flex-col gap-1.5">
-          {deploy.pullRequests.map((pr) => (
+          {listed.map((pr) => (
             <li key={pr.number} className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm text-sdc-navy">
               <a
                 href={pr.url}
@@ -199,6 +259,11 @@ function DeployCard({ deploy, showFailureText }: { deploy: Deploy; showFailureTe
       ) : (
         <p className="text-sm text-sdc-muted">
           {deploy.otherCommits > 0 ? "No pull requests." : "No pull requests were listed for this update."}
+        </p>
+      )}
+      {hidden > 0 && (
+        <p className="text-xs text-sdc-muted">
+          and {hidden.toLocaleString()} other change{hidden === 1 ? "" : "s"} in this update, not shown.
         </p>
       )}
 
