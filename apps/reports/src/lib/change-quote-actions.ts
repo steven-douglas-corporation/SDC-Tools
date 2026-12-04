@@ -3,6 +3,7 @@
 import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/prisma";
+import { syncJobPricingToScheduler } from "@/lib/scheduler-pricing-sync";
 import { auth } from "@/lib/auth";
 import { logAudit } from "@/lib/audit";
 import { hasPermission, type AppRole } from "@/lib/permissions";
@@ -452,6 +453,8 @@ export async function applyChangeQuote(input: { jobPk: number; id: number }): Pr
     await logAudit({ action: "changeQuote.apply", entityType: "JobChangeQuote", entityId: input.id, summary: `Applied change quote ${label} on job ${input.jobPk} `, metadata: { cells: changes.length } });
     await recordChanges(changes, { action: "changeQuote.apply" });
     revalidatePath("/quoted");
+    // Applying moves Change Quote and Total (writeColumn above) — mirror to the Scheduler.
+    await syncJobPricingToScheduler([input.jobPk]);
   }
   return result;
 }
@@ -492,6 +495,8 @@ export async function reverseChangeQuote(input: { jobPk: number; id: number }): 
     await logAudit({ action: "changeQuote.reverse", entityType: "JobChangeQuote", entityId: input.id, summary: `Reversed change quote ${label} on job ${input.jobPk}` });
     await recordChanges(changes, { action: "changeQuote.reverse" });
     revalidatePath("/quoted");
+    // Reversing moves Change Quote and Total back (writeColumn above) — mirror to the Scheduler.
+    await syncJobPricingToScheduler([input.jobPk]);
   }
   return result;
 }

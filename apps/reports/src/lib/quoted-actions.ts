@@ -12,6 +12,7 @@ import { assertProjectsEditable } from "@/lib/projects-edit-mode";
 import { CELL_SPECS, parseCell } from "@/lib/cell-rules";
 import { allInCents } from "@/lib/change-quotes";
 import { auth } from "@/lib/auth";
+import { syncJobPricingToScheduler } from "@/lib/scheduler-pricing-sync";
 import { hasPermission, type AppRole } from "@/lib/permissions";
 
 const HOURS_PREFIX = "quoted__";
@@ -567,6 +568,11 @@ async function saveJobFields(formData: FormData): Promise<{ written: number; con
 
   await prisma.$transaction(updates.map((u) => prisma.job.update({ where: { id: u.id }, data: u.data })));
 
+  // Mirror the 4 contract figures to the Scheduler whenever one of them moved here
+  // (Total always rides along with Sales Price, see above) — see scheduler-pricing-sync.ts.
+  const pricingChangedIds = updates.filter((u) => ["salesPrice", "totalPrice", "netTerms"].some((f) => f in u.data)).map((u) => u.id);
+  if (pricingChangedIds.length > 0) await syncJobPricingToScheduler(pricingChangedIds);
+
   await logAudit({
     action: "quoted.saveJobFields",
     entityType: "Job",
@@ -821,6 +827,10 @@ async function saveNewRows(formData: FormData): Promise<number> {
     summary: `Added ${created.length} new project${created.length === 1 ? "" : "s"} from the Projects tab`,
     metadata: { jobIds: created.map((j) => j.jobId) },
   });
+
+  // A new row can set Sales Price / Net Terms at creation (see NewRow above) — mirror
+  // them to the Scheduler the same as an edit on an existing job would.
+  await syncJobPricingToScheduler(created.map((j) => j.id));
 
   return created.length;
 }
