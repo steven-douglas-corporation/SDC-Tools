@@ -789,8 +789,20 @@ export async function syncHoursWorked(
       // add a fresh needsReview row into a month that's already fully locked
       // — that would silently "unlock" it (isMonthLocked requires every
       // entry to be reviewed) behind the manager's back.
+      // …and only for a job that has started by the end of this month, the same rule as
+      // startedByMonthFilter (lib/job-filters.ts): no Start Date, a Start Date before the
+      // next month, or ETC history in an earlier month. Without it this path created a
+      // row for a December-start job that had hours booked in November, which the grid
+      // then hid and Refresh Data kept pruning (review on #363).
+      const startedByMonth =
+        job.startDate == null ||
+        job.startDate < monthWindowUtc(month).endExclusive ||
+        priorEntries.some((p) => p.jobId === job.id);
       const qualifies =
-        job.status === "Active" && job.completeDate === null && VALID_JOB_TYPES.includes(job.type as (typeof VALID_JOB_TYPES)[number]);
+        job.status === "Active" &&
+        job.completeDate === null &&
+        VALID_JOB_TYPES.includes(job.type as (typeof VALID_JOB_TYPES)[number]) &&
+        startedByMonth;
       if (!monthStartedAtStart || !qualifies || hours === 0) {
         rowsSkipped++;
         continue;

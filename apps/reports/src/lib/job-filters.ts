@@ -107,29 +107,57 @@ export const etcActiveJobFilter = { ...etcEligibleJobFilter, status: "Active", c
 // should have been asked about blocked the November submit. Standard Fees was already
 // right: newProjectsEnteringMonth keys on Start Date, so the two disagreed.
 //
-// This is the live-month filter for ONE month: the same lifecycle rules plus "has
-// started by the end of `month`". A job with NO Start Date stays in (startsInMonth's
-// rule: no date means no known first month, so it carries forward like any other),
-// and a job that started in an earlier month stays in, exactly as before.
+// startedByMonthFilter(month) is that rule for ONE month: "has started by the end of
+// `month`". A job stays in when ANY of these holds:
+//   - it has NO Start Date (startsInMonth's rule: no date means no known first month,
+//     so it carries forward like any other);
+//   - its Start Date is before the 1st of the next month (it started this month or
+//     earlier, exactly as before);
+//   - it already has ETC entries in an EARLIER month (review, 2026-12-04). Real history
+//     outranks a Start Date that was typed or moved later — jobs 1159 and 1160 had rows
+//     before their July Start Date. Dropping such a job would prune its open-month rows
+//     and, in its Start Date month, reopen it at its QUOTE instead of its carried
+//     balance (priorEtcForMonth's startsThisMonth rule). It is kept on the grid instead.
+// A job entered ahead of time has no earlier entries, so it is still held back.
 //
-// Only the live (open, not-yet-history) month uses this. A locked or reopened
-// historical month is entries-based (getEtcMonthJobWhere) and is deliberately left
-// alone: whatever was submitted stays submitted.
+// `keepConfirmedInMonth` adds a fourth: the job has a CONFIRMED row in `month` itself
+// (isConfirmedEntry: submittedAt stamped, or not needsReview). Used only for a month
+// that is open but no longer the newest (getEtcMonthJobWhere), where submitted work must
+// never be hidden — a reopened month flips needsReview back on every row, but its
+// submittedAt stays, which is how this tells real history from an unsubmitted stray.
 //
 // UTC on purpose, like monthOfDate in lib/etc.ts: Start Dates are stored as UTC
 // midnight, so "before the 1st of next month, UTC" is the month boundary. Written out
 // here rather than imported from lib/etc.ts, which imports this module.
-export function etcActiveJobFilterForMonth(month: string) {
+export type StartedByClause =
+  | { startDate: null }
+  | { startDate: { lt: Date } }
+  | { etcEntries: { some: { month: { lt: string } } } }
+  | { etcEntries: { some: { month: string; OR: ({ submittedAt: { not: null } } | { needsReview: false })[] } } };
+
+export function startedByMonthFilter(month: string, opts: { keepConfirmedInMonth?: boolean } = {}) {
   const m = /^(\d{4})-(\d{2})$/.exec(month);
   if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) throw new Error(`${JSON.stringify(month)} is not a valid month.`);
   // Month index Number(m[2]) is the month AFTER the 1-indexed one; December rolls to January.
   const endExclusive = new Date(Date.UTC(Number(m[1]), Number(m[2]), 1));
-  return {
-    ...etcActiveJobFilter,
-    // AND-wrapped so a caller that spreads this and adds an OR of its own cannot
-    // silently replace the start-date rule.
-    AND: [{ OR: [{ startDate: null }, { startDate: { lt: endExclusive } }] }],
-  };
+  const or: StartedByClause[] = [
+    { startDate: null },
+    { startDate: { lt: endExclusive } },
+    { etcEntries: { some: { month: { lt: month } } } },
+  ];
+  if (opts.keepConfirmedInMonth) {
+    or.push({ etcEntries: { some: { month, OR: [{ submittedAt: { not: null } }, { needsReview: false }] } } });
+  }
+  // AND-wrapped so a caller that spreads this and adds an OR of its own cannot
+  // silently replace the start-date rule.
+  return { AND: [{ OR: or }] };
+}
+
+// The live-month filter for ONE month: the lifecycle rules plus startedByMonthFilter.
+// Only the live (open, newest) month uses this; a locked month is entries-based and
+// left alone (whatever was submitted stays submitted).
+export function etcActiveJobFilterForMonth(month: string) {
+  return { ...etcActiveJobFilter, ...startedByMonthFilter(month) };
 }
 
 // SDC's own internal projects are never billable to an outside customer — this
