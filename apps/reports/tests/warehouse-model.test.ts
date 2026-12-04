@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { shapeWarehouseModel, shortName, type ModelLinkRow, type ModelStatusRow } from "../src/lib/warehouse-model-shape";
 import { permissionForPath } from "../src/lib/route-permissions";
-import { DOMAINS, FLOW_COLUMNS, JOB_FLOW, RELATIONSHIPS, SYSTEMS, builtCount, coverageOf, entityCoverage, entityNames } from "../src/lib/business-model";
+import { DOMAINS, FLOW_BANDS, FLOW_COLUMNS, FLOW_LANES, JOB_FLOW, RELATIONSHIPS, SYSTEMS, builtCount, coverageOf, entityCoverage, entityNames } from "../src/lib/business-model";
 
 const row = (tableName: string, kind: string, status: string, subjectArea: string | null = null): ModelStatusRow => ({
   tableName, kind, subjectArea, status, grain: null, description: null, source: null,
@@ -110,6 +110,20 @@ test("stages on the same row of the flow picture never overlap, and all fit the 
     for (const o of JOB_FLOW) {
       if (o === s || o.lane.row !== s.lane.row) continue;
       assert.ok(s.lane.to < o.lane.from || o.lane.to < s.lane.from, `${s.name} overlaps ${o.name}`);
+    }
+  }
+});
+
+test("every stage sits in a labelled row, and a band holds only stages of its section", () => {
+  for (const s of JOB_FLOW) assert.ok(s.lane.row >= 1 && s.lane.row <= FLOW_LANES.length, s.name);
+  for (const band of FLOW_BANDS) {
+    const inside = JOB_FLOW.filter(
+      (s) => s.lane.row >= band.rowFrom && s.lane.row <= band.rowTo && s.lane.from <= band.to && s.lane.to >= band.from,
+    );
+    assert.ok(inside.length > 1, band.label);
+    for (const s of inside) {
+      assert.ok(s.lane.from >= band.from && s.lane.to <= band.to, `${s.name} sticks out of ${band.label}`);
+      assert.ok(band.label.includes(`Section ${s.section}`), `${s.name} is not in ${band.label}`);
     }
   }
 });

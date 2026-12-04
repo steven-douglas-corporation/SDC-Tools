@@ -126,10 +126,23 @@ export type FlowStage = {
    * at the same time.
    */
   lane: { from: number; to: number; row: number };
+  /** Runs beside the other stages instead of taking a turn, so it gets no step number. */
+  alongside?: boolean;
 };
 
 /** Width of the flow picture's grid, in columns. */
 export const FLOW_COLUMNS = 15;
+
+/** What each row of the flow picture is, top to bottom. A stage's `lane.row` counts from 1. */
+export const FLOW_LANES = ["Main line", "Purchasing", "Shop", "Billing"];
+
+/**
+ * Stages that share a section and overlap, drawn with one band around them. Columns and
+ * rows are the same grid the stages' lanes use.
+ */
+export const FLOW_BANDS: { label: string; from: number; to: number; rowFrom: number; rowTo: number }[] = [
+  { label: "Section 10: Design & Build", from: 5, to: 9, rowFrom: 1, rowTo: 3 },
+];
 
 /** The day the counts in each stage's `evidence` were read from the warehouse. */
 export const EVIDENCE_AS_OF = "2026-12-04";
@@ -326,6 +339,7 @@ export const JOB_FLOW: FlowStage[] = [
       "Invoicing runs beside the work, not after it. The Scheduler's four payment milestones fall due from Receipt of PO to SAT, and on 13 of the 22 jobs with a long design period and an invoice, the first invoice came before the last BOM release.",
     ],
     lane: { from: 3, to: 13, row: 4 },
+    alongside: true,
   },
   {
     section: "70-90",

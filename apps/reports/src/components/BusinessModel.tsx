@@ -6,7 +6,9 @@ import {
   DOMAINS,
   FEED_LABEL,
   EVIDENCE_AS_OF,
+  FLOW_BANDS,
   FLOW_COLUMNS,
+  FLOW_LANES,
   GLOSSARY,
   SECTIONS,
   JOB_FLOW,
@@ -56,7 +58,7 @@ const FEED_DOT: Record<SystemFeed, string> = {
   outside: "bg-sdc-border",
 };
 
-const LABEL = "text-note font-semibold uppercase tracking-wider text-sdc-muted";
+const LABEL = "text-xs font-semibold uppercase tracking-wider text-sdc-gray-600";
 const CHIP = "inline-flex items-center rounded border px-1.5 py-0.5 text-xs";
 
 const TERM = new RegExp(`\\b(${Object.keys(GLOSSARY).join("|")})(?=s?\\b)`, "g");
@@ -110,54 +112,73 @@ function SystemChip({ id }: { id: SystemId }) {
   );
 }
 
+/** The colours used for warehouse tables and systems. One line, so it stays out of the picture's way. */
 export function BusinessLegend() {
   const dot = "inline-block h-2 w-2 rounded-full";
   return (
-    <div className="flex flex-col gap-2 text-xs text-sdc-muted">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <span className="font-semibold">Warehouse table</span>
-        {(["built", "planned", "proposed", "missing"] as const).map((c) => (
-          <span key={c} className={`${CHIP} font-mono ${COVERAGE_CLASS[c]}`}>
-            {COVERAGE_LABEL[c]}
-          </span>
-        ))}
-      </div>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <span className="font-semibold">System</span>
-        {(["copied", "not_yet", "outside"] as const).map((f) => (
-          <span key={f} className="inline-flex items-center gap-1.5">
-            <i className={`${dot} ${FEED_DOT[f]}`} aria-hidden="true" />
-            {FEED_LABEL[f]}
-          </span>
-        ))}
-      </div>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <span className="font-semibold">Short forms</span>
-        {Object.entries(GLOSSARY).map(([short, long]) => (
-          <span key={short}>
-            <span className="font-semibold text-sdc-gray-600">{short}</span> {long.toLowerCase()}
-          </span>
-        ))}
-      </div>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <span className="font-semibold" title="The section hours are booked to: the first half of the Section-Function code, and the spec number in Total ETO">
-          Sections
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-sdc-gray-600">
+      <span className="font-semibold">Warehouse table</span>
+      {(["built", "planned", "proposed", "missing"] as const).map((c) => (
+        <span key={c} className={`${CHIP} font-mono ${COVERAGE_CLASS[c]}`}>
+          {COVERAGE_LABEL[c]}
         </span>
-        {SECTIONS.map((sec) => (
-          <span key={sec.number} title={sec.note}>
-            <span className="font-mono font-semibold text-sdc-gray-600">{sec.number}</span> {sec.name}
-          </span>
-        ))}
-      </div>
+      ))}
+      <span className="ml-4 font-semibold">System</span>
+      {(["copied", "not_yet", "outside"] as const).map((f) => (
+        <span key={f} className="inline-flex items-center gap-1.5">
+          <i className={`${dot} ${FEED_DOT[f]}`} aria-hidden="true" />
+          {FEED_LABEL[f]}
+        </span>
+      ))}
     </div>
+  );
+}
+
+/** The short forms and the sections, spelled out. Closed until asked for: hovering a short form says the same. */
+export function BusinessTerms() {
+  return (
+    <details className="text-sm text-sdc-gray-600">
+      <summary className="cursor-pointer font-semibold text-sdc-navy">Short forms and sections</summary>
+      <div className="mt-2 grid max-w-4xl grid-cols-1 gap-x-10 gap-y-3 md:grid-cols-2">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+          {Object.entries(GLOSSARY).map(([short, long]) => (
+            <div key={short} className="contents">
+              <dt className="font-semibold">{short}</dt>
+              <dd>{long}</dd>
+            </div>
+          ))}
+        </dl>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+          {SECTIONS.map((sec) => (
+            <div key={sec.number} className="contents">
+              <dt className="font-mono font-semibold">{sec.number}</dt>
+              <dd>
+                {sec.name}
+                {sec.note && <span className="block text-xs text-sdc-muted">{sec.note}</span>}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </details>
   );
 }
 
 // ── Business flow ────────────────────────────────────────────────────────────
 
+/** The step number of each stage that takes a turn; a stage that runs alongside has none. */
+const STEP_NUMBER: (number | null)[] = (() => {
+  let n = 0;
+  return JOB_FLOW.map((s) => (s.alongside ? null : ++n));
+})();
+
 /**
  * The job's stages on a time grid: left to right is time, and stages stacked above each
- * other run at the same time. Select a stage for its teams, systems, dates and tables.
+ * other run at the same time. Each row is labelled, and stages that share a section sit
+ * inside one band. Select a stage for what the systems show, its teams, dates and tables.
+ *
+ * Grid columns: one for the row labels, then FLOW_COLUMNS. Grid rows: one for band
+ * labels, then one per lane. Hence the +1 on every column and row below.
  */
 export function BusinessFlow({ model }: { model: WarehouseModel }) {
   const [picked, setPicked] = useState<number | null>(0);
@@ -166,94 +187,120 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="overflow-x-auto rounded-md border border-sdc-border bg-white p-3" onClick={() => setPicked(null)}>
-        <ol
-          className="grid min-w-[1100px] gap-x-2 gap-y-2"
-          style={{ gridTemplateColumns: `repeat(${FLOW_COLUMNS}, minmax(0, 1fr))` }}
+        <div
+          className="grid min-w-[980px] gap-x-2 gap-y-2"
+          style={{ gridTemplateColumns: `max-content repeat(${FLOW_COLUMNS}, minmax(0, 1fr))`, gridTemplateRows: "1.25rem" }}
         >
+          {FLOW_BANDS.map((band) => (
+            <div
+              key={band.label}
+              className="-mx-1 -mb-1 rounded-md border border-dashed border-sdc-blue bg-sdc-blue-light/40 px-2 pt-1 text-xs font-semibold text-sdc-blue-dark"
+              style={{ gridColumn: `${band.from + 1} / ${band.to + 2}`, gridRow: `1 / ${band.rowTo + 2}` }}
+            >
+              {band.label}
+            </div>
+          ))}
+          {FLOW_LANES.map((lane, r) => (
+            <div
+              key={lane}
+              className="flex items-center pr-2 text-xs font-semibold uppercase tracking-wider text-sdc-gray-600"
+              style={{ gridColumn: 1, gridRow: r + 2 }}
+            >
+              {lane}
+            </div>
+          ))}
           {JOB_FLOW.map((s, i) => {
             const built = builtCount(model, s.tables);
             const on = picked === i;
             return (
-              <li
+              <button
                 key={s.name}
-                className="flex min-w-0 items-stretch"
-                style={{ gridColumn: `${s.lane.from} / ${s.lane.to + 1}`, gridRow: s.lane.row }}
+                type="button"
+                aria-pressed={on}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPicked(on ? null : i);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setPicked(null);
+                }}
+                style={{ gridColumn: `${s.lane.from + 1} / ${s.lane.to + 2}`, gridRow: s.lane.row + 1 }}
+                className={`relative flex min-w-0 cursor-pointer flex-col gap-1 rounded-md border-2 px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-sdc-blue ${
+                  on ? "border-sdc-navy bg-sdc-blue-light shadow-sm" : "border-sdc-border bg-white hover:border-sdc-blue"
+                }`}
               >
-                <button
-                  type="button"
-                  aria-pressed={on}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setPicked(on ? null : i);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setPicked(null);
-                  }}
-                  className={`flex min-w-0 flex-1 cursor-pointer flex-col gap-1.5 rounded-md border-2 px-2 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-sdc-blue ${
-                    on ? "border-sdc-navy bg-sdc-blue-light" : "border-sdc-border bg-white hover:border-sdc-blue-100"
-                  } ${picked !== null && !on ? "opacity-60" : ""}`}
-                >
-                  <span className="flex items-center gap-1.5">
-                    <span className="flex h-5 w-5 flex-none items-center justify-center rounded-full bg-sdc-navy text-note font-semibold text-white">
-                      {i + 1}
+                <span className="flex items-center gap-1.5">
+                  {STEP_NUMBER[i] !== null ? (
+                    <span className="flex h-5 w-5 flex-none items-center justify-center rounded-full bg-sdc-navy text-xs font-semibold text-white">
+                      {STEP_NUMBER[i]}
                     </span>
-                    {s.section && (
-                      <span className="text-note text-sdc-muted" title="The section hours are booked to in this stage">
-                        Section <span className="font-mono">{s.section}</span>
-                      </span>
-                    )}
+                  ) : (
+                    <span
+                      className="flex h-5 flex-none items-center justify-center rounded-full border border-sdc-navy px-1.5 text-xs font-semibold text-sdc-navy"
+                      title="Runs alongside the other stages"
+                    >
+                      alongside
+                    </span>
+                  )}
+                  {s.section && (
+                    <span className="text-xs text-sdc-gray-600" title="The section hours are booked to in this stage">
+                      Section <span className="font-mono">{s.section}</span>
+                    </span>
+                  )}
+                  <span
+                    className="ml-auto flex-none whitespace-nowrap text-xs text-sdc-muted"
+                    title={`${built} of ${s.tables.length} warehouse tables for this stage are built`}
+                  >
+                    {built}/{s.tables.length} tables
                   </span>
-                  <span className="text-xs font-semibold leading-tight text-sdc-navy"><Terms text={s.name} /></span>
-                  <span className="mt-auto flex flex-col gap-1">
-                    <span className="flex h-1.5 overflow-hidden rounded-full bg-sdc-gray-100" aria-hidden="true">
-                      <span className="bg-sdc-green-text" style={{ width: `${(built / s.tables.length) * 100}%` }} />
-                    </span>
-                    <span className="text-note text-sdc-muted">
-                      {built} of {s.tables.length} tables built
-                    </span>
-                  </span>
-                </button>
-              </li>
+                </span>
+                <span className="text-sm font-semibold leading-tight text-sdc-navy"><Terms text={s.name} /></span>
+              </button>
             );
           })}
-        </ol>
-        <p className="mt-2 text-note text-sdc-muted">
+        </div>
+        <p className="mt-3 text-xs text-sdc-gray-600">
           Left to right is time. Stages stacked above each other run at the same time: purchasing and build start before design
           finishes, and invoicing follows the payment milestones from receipt of PO to site acceptance.
         </p>
       </div>
 
       {!stage && (
-        <p aria-live="polite" className="min-h-24 border-l-[3px] border-sdc-border py-1 pl-3.5 text-sm text-sdc-muted">
-          Select a stage to see who does it, the systems it runs in, the dates that mark it and its warehouse tables.
+        <p aria-live="polite" className="min-h-24 border-l-[3px] border-sdc-border py-1 pl-3.5 text-sm text-sdc-gray-600">
+          Select a stage to see what the systems show about it, who does it, the systems it runs in, the dates that mark it and its
+          warehouse tables.
         </p>
       )}
       {stage && (
         <div aria-live="polite" className="flex flex-col gap-3 border-l-[3px] border-sdc-navy py-1 pl-3.5">
           <div>
             <h3 className="text-base font-semibold text-sdc-navy"><Terms text={stage.name} /></h3>
-            <p className="text-xs text-sdc-muted">
+            <p className="text-sm text-sdc-gray-600">
               <Terms text={stage.starts} /> <span aria-hidden="true">→</span>
               <span className="sr-only">to</span> <Terms text={stage.ends} />
             </p>
           </div>
           <p className="max-w-3xl text-sm leading-snug text-sdc-gray-600"><Terms text={stage.summary} /></p>
-          <div className="grid grid-cols-1 gap-x-8 gap-y-4 md:grid-cols-3">
-            <div className="flex flex-col gap-3">
+          <div className="grid grid-cols-1 gap-x-10 gap-y-5 xl:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <div className={LABEL}>What the systems show (read {EVIDENCE_AS_OF})</div>
+              <ul className="flex list-disc flex-col gap-1.5 pl-5 text-sm leading-snug text-sdc-gray-600">
+                {stage.evidence.map((e) => (
+                  <li key={e}>
+                    <Terms text={e} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="grid grid-cols-1 content-start gap-x-8 gap-y-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1">
                 <div className={LABEL}>Who</div>
                 <div className="text-sm text-sdc-gray-600">{stage.teams.join(", ")}</div>
               </div>
               <div className="flex flex-col gap-1">
-                <div className={LABEL}>Systems</div>
-                <div className="flex flex-col gap-0.5">
-                  {stage.systems.map((id) => (
-                    <SystemChip key={id} id={id} />
-                  ))}
-                </div>
+                <div className={LABEL}>Warehouse tables</div>
+                <TableChips model={model} tables={stage.tables} />
               </div>
-            </div>
-            <div className="flex flex-col gap-3">
               <div className="flex flex-col gap-1">
                 <div className={LABEL}>Dates that mark it</div>
                 <ul className="flex flex-col gap-1 text-sm text-sdc-gray-600">
@@ -275,18 +322,20 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
                   ))}
                 </ul>
               </div>
+              <div className="flex flex-col gap-1">
+                <div className={LABEL}>Systems</div>
+                <div className="flex flex-col gap-0.5">
+                  {stage.systems.map((id) => (
+                    <SystemChip key={id} id={id} />
+                  ))}
+                </div>
+              </div>
               {stage.payment && (
                 <div className="flex flex-col gap-1">
                   <div className={LABEL}>Payment milestone due</div>
                   <div className="text-sm text-sdc-gray-600"><Terms text={stage.payment} /></div>
                 </div>
               )}
-            </div>
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-col gap-1">
-                <div className={LABEL}>Warehouse tables</div>
-                <TableChips model={model} tables={stage.tables} />
-              </div>
               {stage.openQuestion && (
                 <div className="flex flex-col gap-1">
                   <div className={LABEL}>Open question</div>
@@ -294,16 +343,6 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
                 </div>
               )}
             </div>
-          </div>
-          <div className="mt-4 flex flex-col gap-1 border-t border-sdc-border pt-3">
-            <div className={LABEL}>What the systems show (read {EVIDENCE_AS_OF})</div>
-            <ul className="flex max-w-4xl list-disc flex-col gap-1 pl-5 text-sm text-sdc-gray-600">
-              {stage.evidence.map((e) => (
-                <li key={e}>
-                  <Terms text={e} />
-                </li>
-              ))}
-            </ul>
           </div>
         </div>
       )}
