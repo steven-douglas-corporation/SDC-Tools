@@ -5,6 +5,7 @@ import {
   COVERAGE_LABEL,
   DOMAINS,
   FEED_LABEL,
+  GLOSSARY,
   JOB_FLOW,
   RELATIONSHIPS,
   SYSTEMS,
@@ -17,6 +18,7 @@ import {
   type SystemId,
 } from "@/lib/business-model";
 import { shortName, type WarehouseModel } from "@/lib/warehouse-model-shape";
+import { CARDINALITY_SYMBOL, CardinalityDefs, CardinalityKey, cardinalityMarker } from "@/components/Cardinality";
 
 // The business flow and the conceptual model, drawn above the dimensional model on the
 // Warehouse Model page. What the business does is in lib/business-model.ts; whether a
@@ -53,6 +55,25 @@ const FEED_DOT: Record<SystemFeed, string> = {
 
 const LABEL = "text-note font-semibold uppercase tracking-wider text-sdc-muted";
 const CHIP = "inline-flex items-center rounded border px-1.5 py-0.5 text-xs";
+
+const TERM = new RegExp(`\\b(${Object.keys(GLOSSARY).join("|")})(?=s?\\b)`, "g");
+
+/** Text with each short form (PO, FAT ...) marked, so hovering or a screen reader gives the long form. */
+function Terms({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(TERM).map((part, i) =>
+        GLOSSARY[part] ? (
+          <abbr key={i} title={GLOSSARY[part]} className="cursor-help underline decoration-dotted underline-offset-2">
+            {part}
+          </abbr>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
 
 function TableChip({ model, table }: { model: WarehouseModel; table: string }) {
   const coverage = coverageOf(model, table);
@@ -107,6 +128,14 @@ export function BusinessLegend() {
           </span>
         ))}
       </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <span className="font-semibold">Short forms</span>
+        {Object.entries(GLOSSARY).map(([short, long]) => (
+          <span key={short}>
+            <span className="font-semibold text-sdc-gray-600">{short}</span> {long.toLowerCase()}
+          </span>
+        ))}
+      </div>
     </div>
   );
 }
@@ -145,9 +174,13 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
                     <span className="flex h-5 w-5 flex-none items-center justify-center rounded-full bg-sdc-navy text-note font-semibold text-white">
                       {i + 1}
                     </span>
-                    {s.code && <span className="font-mono text-note text-sdc-muted">{s.code}</span>}
+                    {s.code && (
+                      <span className="text-note text-sdc-muted" title="The hours phase code people punch to in this stage">
+                        Phase <span className="font-mono">{s.code}</span>
+                      </span>
+                    )}
                   </span>
-                  <span className="text-xs font-semibold leading-tight text-sdc-navy">{s.name}</span>
+                  <span className="text-xs font-semibold leading-tight text-sdc-navy"><Terms text={s.name} /></span>
                   <span className="mt-auto flex flex-col gap-1">
                     <span className="flex h-1.5 overflow-hidden rounded-full bg-sdc-gray-100" aria-hidden="true">
                       <span className="bg-sdc-green-text" style={{ width: `${(built / s.tables.length) * 100}%` }} />
@@ -176,13 +209,13 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
       {stage && (
         <div aria-live="polite" className="flex flex-col gap-3 border-l-[3px] border-sdc-navy py-1 pl-3.5">
           <div>
-            <h3 className="text-base font-semibold text-sdc-navy">{stage.name}</h3>
+            <h3 className="text-base font-semibold text-sdc-navy"><Terms text={stage.name} /></h3>
             <p className="text-xs text-sdc-muted">
-              {stage.starts} <span aria-hidden="true">→</span>
-              <span className="sr-only">to</span> {stage.ends}
+              <Terms text={stage.starts} /> <span aria-hidden="true">→</span>
+              <span className="sr-only">to</span> <Terms text={stage.ends} />
             </p>
           </div>
-          <p className="max-w-3xl text-sm leading-snug text-sdc-gray-600">{stage.summary}</p>
+          <p className="max-w-3xl text-sm leading-snug text-sdc-gray-600"><Terms text={stage.summary} /></p>
           <div className="grid grid-cols-1 gap-x-8 gap-y-4 md:grid-cols-3">
             <div className="flex flex-col gap-3">
               <div className="flex flex-col gap-1">
@@ -208,13 +241,13 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
                         {d.inWarehouse ? "●" : "○"}
                       </span>
                       <span>
-                        {d.name}
+                        <Terms text={d.name} />
                         <span className="text-sdc-muted">
                           {" "}
                           ({SYSTEMS[d.system].name}
                           {d.inWarehouse ? "" : ", not in the warehouse yet"})
                         </span>
-                        {d.note && <span className="block text-xs text-sdc-muted">{d.note}</span>}
+                        {d.note && <span className="block text-xs text-sdc-muted"><Terms text={d.note} /></span>}
                       </span>
                     </li>
                   ))}
@@ -223,7 +256,7 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
               {stage.payment && (
                 <div className="flex flex-col gap-1">
                   <div className={LABEL}>Payment milestone due</div>
-                  <div className="text-sm text-sdc-gray-600">{stage.payment}</div>
+                  <div className="text-sm text-sdc-gray-600"><Terms text={stage.payment} /></div>
                 </div>
               )}
             </div>
@@ -235,7 +268,7 @@ export function BusinessFlow({ model }: { model: WarehouseModel }) {
               {stage.openQuestion && (
                 <div className="flex flex-col gap-1">
                   <div className={LABEL}>Open question</div>
-                  <div className="text-sm text-sdc-gray-600">{stage.openQuestion}</div>
+                  <div className="text-sm text-sdc-gray-600"><Terms text={stage.openQuestion} /></div>
                 </div>
               )}
             </div>
@@ -293,7 +326,11 @@ function linkPath(a: Box, b: Box): string {
   return `M${x1},${ay} C${mid},${ay} ${mid},${by} ${x2},${by}`;
 }
 
-/** The domains and entities as a picture, a line for every relationship, with the sentences below. */
+/**
+ * The domains and entities as a picture, with a line for every relationship. Each end of a
+ * line says how many: a bar for one, a crow's foot for many. Selecting a box lists its
+ * relationships in words.
+ */
 export function ConceptualModel({ model }: { model: WarehouseModel }) {
   const { boxes, domainH, height } = placeEntities();
   const [picked, setPicked] = useState<string | null>(null);
@@ -308,7 +345,7 @@ export function ConceptualModel({ model }: { model: WarehouseModel }) {
     }
   }
   const pickedBox = picked ? boxes.get(picked) : undefined;
-  const sentences = picked ? RELATIONSHIPS.filter((r) => r.from === picked || r.to === picked) : RELATIONSHIPS;
+  const sentences = picked ? RELATIONSHIPS.filter((r) => r.from === picked || r.to === picked) : [];
 
   return (
     <div className="flex flex-col gap-4">
@@ -321,9 +358,7 @@ export function ConceptualModel({ model }: { model: WarehouseModel }) {
           onClick={() => setPicked(null)}
         >
           <defs>
-            <marker id="rel-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-              <path d="M0,0.5 L7,4 L0,7.5 z" fill="var(--sdc-navy)" />
-            </marker>
+            <CardinalityDefs prefix="rel" />
           </defs>
 
           {DOMAINS.map((d, i) => {
@@ -351,8 +386,9 @@ export function ConceptualModel({ model }: { model: WarehouseModel }) {
                 fill="none"
                 stroke="var(--sdc-navy)"
                 strokeWidth={on ? 2 : 1.2}
-                opacity={picked === null ? 0.4 : on ? 1 : 0.06}
-                markerEnd="url(#rel-arrow)"
+                opacity={picked === null ? 0.45 : on ? 1 : 0.06}
+                markerStart={cardinalityMarker("rel", r.fromCard)}
+                markerEnd={cardinalityMarker("rel", r.toCard)}
               />
             );
           })}
@@ -401,10 +437,16 @@ export function ConceptualModel({ model }: { model: WarehouseModel }) {
         </svg>
       </div>
 
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-sdc-muted">
+        <span className="font-semibold">Line ends</span>
+        <CardinalityKey />
+        <span>So a bar at one end and a crow&apos;s foot at the other is one to many.</span>
+      </div>
+
       {!pickedBox && (
         <p aria-live="polite" className="max-w-3xl border-l-[3px] border-sdc-border py-1 pl-3.5 text-sm text-sdc-muted">
-          A box is coloured by its warehouse table: built, planned, or not in the design. An arrow reads in the direction of
-          the sentence below. Select a box to see what it is and what it relates to.
+          A box is coloured by its warehouse table: built, planned, or not in the design. Select a box to see what it is
+          and what it relates to.
         </p>
       )}
       {pickedBox && (
@@ -413,7 +455,7 @@ export function ConceptualModel({ model }: { model: WarehouseModel }) {
           <dt className="text-sdc-muted">Domain</dt>
           <dd>{pickedBox.domain}</dd>
           <dt className="text-sdc-muted">What it is</dt>
-          <dd>{pickedBox.entity.definition}</dd>
+          <dd><Terms text={pickedBox.entity.definition} /></dd>
           <dt className="text-sdc-muted">Owned by</dt>
           <dd>
             <SystemChip id={pickedBox.entity.system} />
@@ -422,27 +464,27 @@ export function ConceptualModel({ model }: { model: WarehouseModel }) {
           <dd>
             <TableChips model={model} tables={pickedBox.entity.tables} />
           </dd>
+          <dt className="text-sdc-muted">Relates to</dt>
+          <dd>
+            <ul className="flex flex-col gap-0.5">
+              {sentences.map((r) => (
+                <li key={`${r.from}>${r.verb}>${r.to}`}>
+                  <span className="font-semibold text-sdc-navy">{r.from}</span>{" "}
+                  <span className="font-mono text-xs text-sdc-navy" title={`${r.fromCard} to ${r.toCard}`}>
+                    {CARDINALITY_SYMBOL[r.fromCard]} : {CARDINALITY_SYMBOL[r.toCard]}
+                  </span>{" "}
+                  <span className="font-semibold text-sdc-navy">{r.to}</span>
+                  <span className="text-sdc-muted">
+                    {" "}
+                    ({r.fromCard} {r.from} {r.verb} {r.toCard} {r.to})
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </dd>
         </dl>
       )}
 
-      <div className="overflow-x-auto rounded-md border border-sdc-border bg-white">
-        <table className="w-full border-collapse text-sm">
-          <caption className="border-b border-sdc-border px-3 py-2 text-left text-note font-semibold uppercase tracking-wider text-sdc-blue-dark">
-            {picked ? `How ${picked} relates` : "How they relate"}
-          </caption>
-          <tbody>
-            {sentences.map((r) => (
-              <tr key={`${r.from}>${r.verb}>${r.to}`} className="border-b border-sdc-border last:border-b-0">
-                <th scope="row" className="w-1/4 whitespace-nowrap px-3 py-1.5 text-left font-semibold text-sdc-navy">
-                  {r.from}
-                </th>
-                <td className="px-3 py-1.5 text-sdc-gray-600">{r.verb}</td>
-                <td className="w-1/4 whitespace-nowrap px-3 py-1.5 font-semibold text-sdc-navy">{r.to}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
     </div>
   );
 }

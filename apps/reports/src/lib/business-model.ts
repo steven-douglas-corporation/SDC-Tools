@@ -24,6 +24,24 @@
 
 import type { ModelStatus, WarehouseModel } from "@/lib/warehouse-model-shape";
 
+/** How many of a thing take part in a relationship. Drawn as crow's-foot ends (components/Cardinality.tsx). */
+export type Cardinality = "one" | "many";
+
+/**
+ * The short forms this page uses, spelled out. The page shows the long form on hover
+ * and lists them under the business flow, so nobody has to know them already. There is
+ * no data dictionary in the app to link to yet; when the catalog gains one (ROADMAP:
+ * columns and measures), these and the entity definitions below are its first entries.
+ */
+export const GLOSSARY: Record<string, string> = {
+  RFQ: "Request for quote",
+  PO: "Purchase order",
+  BOM: "Bill of materials",
+  FAT: "Factory acceptance test",
+  SAT: "Site acceptance test",
+  AP: "Accounts payable",
+};
+
 /** Whether a system's data reaches the warehouse today. */
 export type SystemFeed = "copied" | "not_yet" | "outside";
 
@@ -206,12 +224,12 @@ export const JOB_FLOW: FlowStage[] = [
     name: "Warranty, Service & Spares",
     starts: "Ship, or a service request",
     ends: "Warranty ends; request closed",
-    summary: "Warranty work (70), paid service (80) and spare parts (90) after the machine ships.",
+    summary: "Warranty work (70), paid service (80) and spare parts (90) after the machine ships. Paid service is quoted and needs the customer's PO before work is scheduled; warranty work is not quoted.",
     teams: ["Service", "Spare parts"],
-    openQuestion: "Whether spare-parts sales are tracked outside Total ETO is not known.",
+    openQuestion: "Whether spare-parts orders are quoted, and whether they are tracked outside Total ETO, is not known.",
     systems: ["scheduler", "service_form", "total_eto", "paylocity"],
     dates: [{ name: "Service request and work order dates", system: "scheduler", inWarehouse: false }],
-    tables: ["fact.job_hours", "fact.service_request", "fact.work_order"],
+    tables: ["fact.job_hours", "fact.service_request", "fact.service_quote", "fact.work_order"],
   },
 ];
 
@@ -236,6 +254,7 @@ export const DOMAINS: Domain[] = [
       { name: "Customer", definition: "A company SDC builds for or bills.", system: "total_eto", tables: ["dimension.customer"] },
       { name: "Quote", definition: "The price and the hours by section that SDC offered for a job.", system: "total_eto", tables: ["fact.estimate_to_complete"] },
       { name: "Sales order", definition: "The customer's order that turns a quote into a job.", system: "total_eto", tables: ["fact.job_milestone", "fact.job_sales"] },
+      { name: "Change quote", definition: "Extra budget a customer approves on top of the original quote: hours by section plus a parts cost. Kept in SDC Reports beside the job's total.", system: "reports", tables: [] },
     ],
   },
   {
@@ -294,44 +313,56 @@ export const DOMAINS: Domain[] = [
     name: "Service",
     entities: [
       { name: "Service request", definition: "A customer asking for help with a machine after it ships.", system: "scheduler", tables: ["fact.service_request"] },
+      { name: "Service quote", definition: "The price offered for paid service work. Warranty work is not quoted.", system: "scheduler", tables: ["fact.service_quote"] },
       { name: "Work order", definition: "One piece of service work, assigned to a person.", system: "scheduler", tables: ["fact.work_order"] },
     ],
   },
 ];
 
-/** How the entities relate, as sentences: "A <from> <verb> <to>". */
-export const RELATIONSHIPS: { from: string; verb: string; to: string }[] = [
-  { from: "Customer", verb: "places one or more", to: "Sales order" },
-  { from: "Quote", verb: "is offered to a", to: "Customer" },
-  { from: "Sales order", verb: "opens a", to: "Job" },
-  { from: "Quote", verb: "sets the budget for a", to: "Job" },
-  { from: "Job", verb: "is split into", to: "Spec" },
-  { from: "Job", verb: "is made up of", to: "Station" },
-  { from: "Job", verb: "passes", to: "Schedule milestone" },
-  { from: "Schedule milestone", verb: "moves the job into a", to: "Stage" },
-  { from: "Spec", verb: "is built from", to: "Assembly" },
-  { from: "Assembly", verb: "is made of", to: "Part" },
-  { from: "BOM release", verb: "releases the parts of a", to: "Spec" },
-  { from: "Purchase order", verb: "is placed with a", to: "Vendor" },
-  { from: "Purchase order", verb: "buys parts for a", to: "Spec" },
-  { from: "Receiver", verb: "records delivery against a", to: "Purchase order" },
-  { from: "Vendor invoice", verb: "bills a", to: "Purchase order" },
-  { from: "Vendor invoice", verb: "comes from a", to: "Vendor" },
-  { from: "Employee", verb: "belongs to a", to: "Team" },
-  { from: "Employee", verb: "punches", to: "Hours" },
-  { from: "Hours", verb: "are booked to a", to: "Job" },
-  { from: "Assignment", verb: "gives work on a job to an", to: "Employee" },
-  { from: "Expense", verb: "is charged to a", to: "Job" },
-  { from: "Shipment", verb: "ships a", to: "Spec" },
-  { from: "Acceptance", verb: "signs off a", to: "Job" },
-  { from: "Payment milestone", verb: "falls due on a", to: "Schedule milestone" },
-  { from: "Customer invoice", verb: "bills a", to: "Customer" },
-  { from: "Customer invoice", verb: "is raised for a", to: "Job" },
-  { from: "Ledger entry", verb: "posts cost or revenue to a", to: "Job" },
-  { from: "Service request", verb: "is raised by a", to: "Customer" },
-  { from: "Service request", verb: "is about a machine from a", to: "Job" },
-  { from: "Work order", verb: "carries out a", to: "Service request" },
-  { from: "Work order", verb: "is assigned to an", to: "Employee" },
+/**
+ * How the entities relate, with how many of each: "one Job is split into many Spec".
+ *
+ * Checked against the warehouse on 2026-12-04 where the data is there: a sales order opens
+ * exactly one job; a purchase order's lines cover many specs and jobs; a customer invoice
+ * can cover several jobs (17 of 286 do); a packing slip can cover more than one spec. The
+ * rest are a draft from how the systems are built, like the entities themselves.
+ */
+export type Relationship = { from: string; fromCard: Cardinality; verb: string; toCard: Cardinality; to: string };
+
+export const RELATIONSHIPS: Relationship[] = [
+  { from: "Customer", fromCard: "one", verb: "places", toCard: "many", to: "Sales order" },
+  { from: "Quote", fromCard: "many", verb: "is offered to", toCard: "one", to: "Customer" },
+  { from: "Sales order", fromCard: "one", verb: "opens", toCard: "one", to: "Job" },
+  { from: "Quote", fromCard: "one", verb: "sets the budget for", toCard: "one", to: "Job" },
+  { from: "Change quote", fromCard: "many", verb: "adds budget to", toCard: "one", to: "Job" },
+  { from: "Job", fromCard: "one", verb: "is split into", toCard: "many", to: "Spec" },
+  { from: "Job", fromCard: "one", verb: "is made up of", toCard: "many", to: "Station" },
+  { from: "Job", fromCard: "one", verb: "passes", toCard: "many", to: "Schedule milestone" },
+  { from: "Schedule milestone", fromCard: "many", verb: "moves the job into", toCard: "one", to: "Stage" },
+  { from: "Spec", fromCard: "one", verb: "is built from", toCard: "many", to: "Assembly" },
+  { from: "Assembly", fromCard: "many", verb: "is made of", toCard: "many", to: "Part" },
+  { from: "BOM release", fromCard: "many", verb: "releases the parts of", toCard: "one", to: "Spec" },
+  { from: "Purchase order", fromCard: "many", verb: "is placed with", toCard: "one", to: "Vendor" },
+  { from: "Purchase order", fromCard: "many", verb: "buys parts for", toCard: "many", to: "Spec" },
+  { from: "Receiver", fromCard: "many", verb: "records delivery against", toCard: "one", to: "Purchase order" },
+  { from: "Vendor invoice", fromCard: "many", verb: "bills", toCard: "one", to: "Purchase order" },
+  { from: "Vendor invoice", fromCard: "many", verb: "comes from", toCard: "one", to: "Vendor" },
+  { from: "Employee", fromCard: "many", verb: "belongs to", toCard: "one", to: "Team" },
+  { from: "Employee", fromCard: "one", verb: "punches", toCard: "many", to: "Hours" },
+  { from: "Hours", fromCard: "many", verb: "are booked to", toCard: "one", to: "Job" },
+  { from: "Assignment", fromCard: "many", verb: "gives work on a job to", toCard: "one", to: "Employee" },
+  { from: "Expense", fromCard: "many", verb: "is charged to", toCard: "one", to: "Job" },
+  { from: "Shipment", fromCard: "many", verb: "ships", toCard: "many", to: "Spec" },
+  { from: "Acceptance", fromCard: "many", verb: "signs off", toCard: "one", to: "Job" },
+  { from: "Payment milestone", fromCard: "many", verb: "falls due on", toCard: "one", to: "Schedule milestone" },
+  { from: "Customer invoice", fromCard: "many", verb: "bills", toCard: "one", to: "Customer" },
+  { from: "Customer invoice", fromCard: "many", verb: "is raised for", toCard: "many", to: "Job" },
+  { from: "Ledger entry", fromCard: "many", verb: "posts cost or revenue to", toCard: "one", to: "Job" },
+  { from: "Service request", fromCard: "many", verb: "is raised by", toCard: "one", to: "Customer" },
+  { from: "Service request", fromCard: "many", verb: "is about a machine from", toCard: "one", to: "Job" },
+  { from: "Service quote", fromCard: "many", verb: "prices", toCard: "one", to: "Service request" },
+  { from: "Work order", fromCard: "many", verb: "carries out", toCard: "one", to: "Service request" },
+  { from: "Work order", fromCard: "many", verb: "is assigned to", toCard: "one", to: "Employee" },
 ];
 
 // ── Looked up in the catalog ─────────────────────────────────────────────────

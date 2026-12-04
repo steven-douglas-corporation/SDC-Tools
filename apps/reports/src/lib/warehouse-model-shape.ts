@@ -28,6 +28,8 @@ export type ModelLink = {
   dimension: string;
   /** "code": the fact carries the source's code until the dimension is built. */
   link: "key" | "code";
+  /** The fact holds at most one row per dimension row (fact.job_summary to dimension.job). Otherwise many to one. */
+  oneToOne: boolean;
 };
 
 /** One row of catalog.model_status. */
@@ -42,7 +44,7 @@ export type ModelStatusRow = {
 };
 
 /** One row of catalog.fact_dimension_status. */
-export type ModelLinkRow = { factName: string; dimensionName: string; link: string; isEnforced: boolean };
+export type ModelLinkRow = { factName: string; dimensionName: string; link: string; isEnforced: boolean; isOneToOne: boolean };
 
 export type WarehouseModel = {
   dimensions: ModelTable[];
@@ -85,10 +87,11 @@ export function shapeWarehouseModel(tables: ModelStatusRow[], links: ModelLinkRo
     fact: l.factName,
     dimension: l.dimensionName,
     link: l.link === "code" ? "code" : "key",
+    oneToOne: l.isOneToOne === true,
   }));
   const unenforced = links
     .filter((l) => l.link === "key" && !l.isEnforced && built.has(l.factName) && built.has(l.dimensionName))
-    .map((l): ModelLink => ({ fact: l.factName, dimension: l.dimensionName, link: "key" }));
+    .map((l): ModelLink => ({ fact: l.factName, dimension: l.dimensionName, link: "key", oneToOne: l.isOneToOne === true }));
   return {
     dimensions: designed.filter((t) => t.kind === "dimension"),
     facts: designed.filter((t) => t.kind === "fact"),
