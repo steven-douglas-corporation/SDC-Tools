@@ -21,6 +21,7 @@
 //             verdicts have been read for a while and are trusted (cards TRACK-23, then TRACK-24).
 //   --as      the email of the tracker person the changes are made as. Must already exist.
 //             Left out, TRACKER_LINK_AS from .env is used.
+//   --signin-test  sign in to GitHub, read the repository, and stop. Changes nothing.
 //   --checkin tell the alert service (sdc-notify) how the run went, so a run that fails or
 //             never happens is noticed. For the scheduled run; see run-link-job.ps1.
 //
@@ -52,6 +53,7 @@ import {
 } from "../../src/modules/tracker/service/pull-request-links";
 import { APP_REPOSITORY } from "../../src/modules/tracker/service/topics";
 import { cardKeysIn, checkCardAgainstPr } from "../../src/modules/tracker/pr-check";
+import { appSettings, installationToken } from "../../src/modules/tracker/github-app";
 import {
   chosenByJob,
   madeFor,
@@ -203,6 +205,36 @@ const splitKey = (key: string): [string, number] => [
 ];
 
 async function main() {
+  // As the tracker's own GitHub App when it is set up (.env), else as whoever is running this.
+  const app = appSettings();
+  if (app) {
+    const pass = await installationToken(REPO, app);
+    // `gh` takes its sign-in from here, for this run only. The pass lasts an hour.
+    process.env.GH_TOKEN = pass.token;
+    console.log(`Signed in to GitHub as the tracker app (app ${app.appId}).`);
+  }
+  if (process.argv.includes("--signin-test")) {
+    // Proves the sign-in works and changes nothing: reads the repository and its newest pull request.
+    const name = gh("api", `repos/${REPO}`, "--jq", ".full_name").trim();
+    const newest = gh(
+      "pr",
+      "list",
+      "--repo",
+      REPO,
+      "--state",
+      "all",
+      "--limit",
+      "1",
+      "--json",
+      "number",
+      "--jq",
+      ".[0].number",
+    );
+    console.log(
+      `Read ${name} and its newest pull request (${newest.trim()}) ${app ? "as the app" : "with this account's own gh sign-in"}. Nothing was changed.`,
+    );
+    return;
+  }
   const write = process.argv.includes("--write");
   const close = process.argv.includes("--close") || process.env.TRACKER_LINK_CLOSE?.trim().toLowerCase() === "on";
   const recheck = process.argv.includes("--recheck");
