@@ -18,15 +18,63 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import pg from "pg";
+import { execFileSync } from "node:child_process";
 import { loadDeploys, loadSummary } from "./deploy-history-lib.mjs";
+import { loadPullRequests, newestRecorded, pullRequestSummary, sizeFromNumstat } from "./pull-request-lib.mjs";
 
 const appDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const repoDir = path.dirname(path.dirname(appDir));
 dotenv.config({ path: path.join(appDir, ".env"), quiet: true });
 
-const { readDeploys } = createRequire(import.meta.url)(path.join(repoDir, "scripts", "deploy-record.js"));
+const { LOG_FORMAT, readDeploys, readLog } = createRequire(import.meta.url)(
+  path.join(repoDir, "scripts", "deploy-record.js"),
+);
 
 const UNDEFINED_TABLE = "42P01";
+
+const git = (args) =>
+  execFileSync("git", args, {
+    cwd: repoDir,
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+/**
+ * Records the pull requests on master that are not in integration.pull_request yet, with their
+ * sizes. The first run reads the whole history; after that, only what merged in the week
+ * before the newest one recorded, which covers any run that was missed. Its own step, with its
+ * own line: a problem here must not make the deploy load above look as if it failed.
+ */
+async function loadPullRequestSizes(query) {
+  try {
+    const newest = await newestRecorded(query);
+    const range = ["log", "--first-parent", "--reverse", `--format=${LOG_FORMAT}`];
+    if (newest) range.push(`--since=${new Date(newest.getTime() - 7 * 86_400_000).toISOString()}`);
+    const authorOf = (commit) => {
+      try {
+        return git(["log", "-1", "--format=%an", commit]).trim() || null;
+      } catch {
+        return null;
+      }
+    };
+    const { pullRequests } = readLog(git([...range, "origin/master"]), authorOf);
+    const sizeOf = (commit) => {
+      try {
+        return sizeFromNumstat(git(["diff", "--numstat", `${commit}^1`, commit]));
+      } catch {
+        return null;
+      }
+    };
+    console.log(pullRequestSummary(await loadPullRequests(query, pullRequests, sizeOf)));
+  } catch (e) {
+    const why =
+      e?.code === UNDEFINED_TABLE
+        ? "its table is not in the database yet (tools/data-warehouse/sql/11_pull_request.sql)"
+        : `${e?.code ? `${e.code} ` : ""}${String(e?.message ?? e).split(/\r?\n/)[0]}`;
+    console.log(`Pull requests not loaded into the database: ${why}.`);
+  }
+}
 
 async function main() {
   const url = process.env.DEPLOY_HISTORY_DATABASE_URL?.trim();
@@ -42,7 +90,9 @@ async function main() {
   const client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 10_000, statement_timeout: 30_000 });
   await client.connect();
   try {
-    console.log(loadSummary(await loadDeploys((sql, params) => client.query(sql, params), deploys)));
+    const query = (sql, params) => client.query(sql, params);
+    console.log(loadSummary(await loadDeploys(query, deploys)));
+    await loadPullRequestSizes(query);
   } finally {
     await client.end();
   }

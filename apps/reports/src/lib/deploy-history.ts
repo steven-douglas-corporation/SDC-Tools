@@ -2,6 +2,7 @@ import "server-only";
 
 import { warehouseSnapshot } from "@/lib/data-warehouse";
 import { shapeDeploys, type Deploy, type DeployPullRequestRow, type DeployRow } from "@/lib/deploy-history-shape";
+import type { PullRequestRow } from "@/lib/developer-activity-shape";
 
 // Reads the deploy history from the DataWarehouse: what the server updater deployed and when
 // (tools/data-warehouse/sql/10_deploy_history.sql; docs/RUNBOOK.md, "Deploy history"). Read
@@ -48,4 +49,25 @@ export async function readDeployHistory(limit: number): Promise<DeployHistory> {
     const [{ total }] = await q<{ total: number }>(`SELECT count(*)::int AS total FROM integration.deploy`);
     return { deploys: shapeDeploys(rows, pullRequests), total };
   });
+}
+
+/**
+ * Every pull request merged to master in the last year: who wrote it, when, and how many lines
+ * it changed (integration.pull_request, 11_pull_request.sql). Null when that table is not in
+ * the warehouse yet, so the page can leave its summary out without failing.
+ */
+export async function readPullRequests(): Promise<PullRequestRow[] | null> {
+  try {
+    return await warehouseSnapshot((q) =>
+      q<PullRequestRow>(
+        `SELECT author, merged_at AS "mergedAt", lines_added + lines_deleted AS lines
+           FROM integration.pull_request
+          WHERE merged_at >= now() - interval '1 year'
+          ORDER BY merged_at`,
+      ),
+    );
+  } catch (err) {
+    if (deployTablesMissing(err)) return null;
+    throw err;
+  }
 }
