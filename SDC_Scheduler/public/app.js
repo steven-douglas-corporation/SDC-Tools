@@ -12979,13 +12979,16 @@ async function _vpoLoadLines(box) {
 const _VPO_TRACK_RE = /1Z[0-9A-Z]{16}|[0-9]{10,}/gi;
 // True when the text holds at least one thing that looks like a tracking number.
 function _vpoHasTrackingNumber(t) { return /1Z[0-9A-Z]{16}|[0-9]{10,}/i.test(String(t || '')); }
+// The carrier's name goes in front of each linked number ("UPS 1Z…"), unless whoever typed the
+// tracking already wrote it there.
+const _VPO_CARRIER_TYPED = { ups: /(^|[^A-Z])UPS[ :#-]*$/i, fedex: /(^|[^A-Z])FED ?EX[ :#-]*$/i, usps: /(^|[^A-Z])USPS[ :#-]*$/i, dhl: /(^|[^A-Z])DHL[ :#-]*$/i };
 function _vpoTrackingLink(t) {
   const s = String(t || '').trim(); if (!s) return '';
   let out = '', last = 0;
   for (const m of s.matchAll(_VPO_TRACK_RE)) {
     out += escapeHtml(s.slice(last, m.index));
     const c = window.TrackingCarrier ? window.TrackingCarrier.detect(m[0], s) : null;
-    out += c ? `<a class="vpo-track-link" href="${escapeHtml(c.url)}" target="_blank" rel="noopener" title="Track on ${c.name}">${escapeHtml(m[0])}</a>` : escapeHtml(m[0]);
+    out += c ? `<a class="vpo-track-link" href="${escapeHtml(c.url)}" target="_blank" rel="noopener" title="Track on ${c.name}">${_VPO_CARRIER_TYPED[c.carrier].test(s.slice(0, m.index)) ? '' : `<span class="vpo-carrier">${c.name}</span> `}${escapeHtml(m[0])}</a>` : escapeHtml(m[0]);
     last = m.index + m[0].length;
   }
   return out + escapeHtml(s.slice(last));

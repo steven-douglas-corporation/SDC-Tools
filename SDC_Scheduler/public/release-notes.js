@@ -4,6 +4,18 @@
 // array in the click popup. Edit this file directly when bumping the rev.
 window.RELEASE_NOTES = [
   {
+    version: '13.47',
+    date: '2026-12-04',
+    notes: [
+      'Each tracking number now shows its carrier.',
+      '',
+      'VENDOR PO TRACK:',
+      '   ▸ The carrier name (UPS, FedEx, USPS or DHL) now shows in front of each tracking link, so you can see who has the shipment without clicking.',
+      '   ▸ If the carrier was already typed in front of the number in Total ETO, it is not repeated.',
+      '   ▸ A number with no carrier name in front is one the Scheduler could not match to a carrier. It stays plain text with no link.',
+    ],
+  },
+  {
     version: '13.46',
     date: '2026-12-04',
     notes: [
