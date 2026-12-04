@@ -159,3 +159,17 @@ test("a card that is already closed is left alone", () => {
 test("the line written on a pull request is one the tracker check reads", () => {
   assert.deepEqual(cardKeysIn(`Some text\n\n${trackerLine("SCHED-4")}\n`), ["SCHED-4"]);
 });
+
+test("a card checked against several pull requests says which, on the card", () => {
+  const one = mergedPlan(400, result("partly", ["yes", "no"]), "todo", [355]);
+  assert.match(
+    one.comment!,
+    /^Pull request 400 was merged\. This card was checked against it together with the pull request merged for it earlier \(355\)\./,
+  );
+  const two = mergedPlan(400, result("satisfied", ["yes"]), "todo", [355, 357]);
+  assert.match(
+    two.comment!,
+    /together with the pull requests merged for it earlier \(355, 357\)\. Every requirement is met/,
+  );
+  assert.equal(two.close, true);
+});

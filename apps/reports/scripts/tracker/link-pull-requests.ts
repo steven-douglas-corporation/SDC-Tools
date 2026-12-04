@@ -16,6 +16,7 @@
 //   --recent  how many of the latest pull requests to look at (default 15)
 //   --pr      one pull request number; repeat for several. Replaces --recent.
 //   --write   act on what it finds: link, create cards, and comment. Needs --as. No card is moved.
+//   --recheck check a merged pull request again even when it has been dealt with before.
 //   --close   with --write, also close a card whose every requirement is met. Left off until the
 //             verdicts have been read for a while and are trusted (cards TRACK-23, then TRACK-24).
 //   --as      the email of the tracker person the changes are made as. Must already exist.
@@ -35,6 +36,7 @@ import {
   doneStatusOf,
   linkPullRequest,
   linksOfPullRequest,
+  mergedPullRequestsOfCard,
   listLinkableCards,
   listProjectsForNewCards,
   personIdByEmail,
@@ -113,6 +115,47 @@ function mergedDiff(commit: string): string {
   return git("diff", `${commit}^1`, commit);
 }
 
+/**
+ * The other pull requests merged for a card: every merged one that names it, found by asking
+ * GitHub and then read the same way the check reads a name, plus any the tracker has linked.
+ * Oldest first. One that cannot be read is left out and said so, never guessed at.
+ */
+function earlierFor(key: string, current: number, linkedNumbers: number[]): GitHubPr[] {
+  const numbers = new Set(linkedNumbers);
+  try {
+    const found = JSON.parse(
+      gh(
+        "pr",
+        "list",
+        "--repo",
+        REPO,
+        "--state",
+        "merged",
+        "--search",
+        `"${key}" in:title,body`,
+        "--limit",
+        "30",
+        "--json",
+        "number,title,body",
+      ),
+    ) as { number: number; title: string; body: string | null }[];
+    for (const f of found) if (cardKeysIn(`${f.title}\n${f.body ?? ""}`).includes(key)) numbers.add(f.number);
+  } catch (e) {
+    console.error(`  other pull requests naming ${key} could not be searched for: ${firstLine(e)}`);
+  }
+  numbers.delete(current);
+  const out: GitHubPr[] = [];
+  for (const n of [...numbers].sort((a, b) => a - b)) {
+    try {
+      const pr = readPr(n);
+      if (pr.state === "MERGED") out.push(pr);
+    } catch (e) {
+      console.error(`  pull request ${n} could not be read: ${firstLine(e)}`);
+    }
+  }
+  return out;
+}
+
 /** Text passed to gh through a file, never the command line, so nothing in it can be read as a flag. */
 function withTextFile<T>(text: string, work: (path: string) => T): T {
   const dir = mkdtempSync(join(tmpdir(), "sdc-link-"));
@@ -145,6 +188,7 @@ const splitKey = (key: string): [string, number] => [
 async function main() {
   const write = process.argv.includes("--write");
   const close = process.argv.includes("--close");
+  const recheck = process.argv.includes("--recheck");
   const numbers = args("pr").length ? args("pr").map(Number) : recentNumbers(Number(args("recent")[0] ?? 15));
   if (numbers.some((n) => !Number.isInteger(n) || n < 1)) throw new Error("A pull request is given by its number.");
 
@@ -187,7 +231,7 @@ async function main() {
 
     const linked = await linksOfPullRequest(trackerDb, REPO, pr.number);
     const merged = pr.state === "MERGED";
-    if (merged && linked.length > 0 && linked.every((l) => l.state === "merged" && l.lastSyncedAt)) {
+    if (!recheck && merged && linked.length > 0 && linked.every((l) => l.state === "merged" && l.lastSyncedAt)) {
       say(`  already dealt with (${linked.map((l) => l.cardKey).join(", ")}).`);
       continue;
     }
@@ -306,6 +350,20 @@ async function main() {
         continue;
       }
 
+      // What is on master for this card, not only what this pull request changed.
+      const earlier: { number: number; title: string; body: string; diff: string }[] = [];
+      let earlierProblem: string | undefined;
+      for (const other of earlierFor(key, pr.number, await mergedPullRequestsOfCard(trackerDb, REPO, card.id))) {
+        try {
+          const commit = other.mergeCommit?.oid;
+          if (!commit || !/^[0-9a-f]{40}$/.test(commit)) throw new Error("it has no merge commit");
+          earlier.push({ number: other.number, title: other.title, body: other.body, diff: mergedDiff(commit) });
+        } catch (e) {
+          earlierProblem = `pull request ${other.number}, merged for the same card: ${firstLine(e)}`;
+        }
+      }
+      if (earlier.length)
+        say(`  judged together with ${earlier.map((e) => e.number).join(", ")}, merged for ${key} earlier.`);
       const result = await checkCardAgainstPr(
         {
           key,
@@ -313,9 +371,22 @@ async function main() {
           description: card.description,
           checklist: card.checklist.map((item) => ({ body: item.body, done: item.done })),
         },
-        { number: pr.number, title: pr.title, body: pr.body, diff, diffProblem, merged: true },
+        {
+          number: pr.number,
+          title: pr.title,
+          body: pr.body,
+          diff,
+          diffProblem: diffProblem ?? earlierProblem,
+          merged: true,
+          earlier,
+        },
       );
-      const verdict = mergedPlan(pr.number, result, card.statusCategory);
+      const verdict = mergedPlan(
+        pr.number,
+        result,
+        card.statusCategory,
+        earlier.map((e) => e.number),
+      );
       // Comment-only unless closing is switched on: the verdict is still written on the card.
       const plan =
         verdict.close && !close

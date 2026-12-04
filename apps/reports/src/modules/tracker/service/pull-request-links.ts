@@ -206,3 +206,16 @@ export async function personIdByEmail(db: Database, email: string): Promise<numb
     return rows[0] ? Number(rows[0].id) : null;
   });
 }
+
+/** The numbers of the merged pull requests the tracker has linked to a card, oldest first. */
+export async function mergedPullRequestsOfCard(db: Database, repo: string, taskId: number): Promise<number[]> {
+  return db.transaction(async (tx) => {
+    const { rows } = await tx.query<{ pr_number: number }>(
+      `SELECT pr_number FROM tracker.github_pr_link
+        WHERE repo_full_name = $1 AND task_id = $2 AND state = 'merged'
+        ORDER BY pr_number`,
+      [repo, taskId],
+    );
+    return rows.map((r) => Number(r.pr_number));
+  });
+}
