@@ -2,8 +2,8 @@
 //
 // Carriers build a check digit into their numbers, so a number can be tested against each
 // carrier's rule instead of guessed from its length. The rules are the published ones in
-// https://github.com/jkeen/tracking_number_data (UPS, FedEx Express and Ground, USPS, DHL
-// Express). Nothing is sent anywhere: this is arithmetic on the text.
+// https://github.com/jkeen/tracking_number_data (UPS, FedEx Express and Ground, USPS in all
+// its lengths, DHL Express). Nothing is sent anywhere: this is arithmetic on the text.
 //
 // Loaded by the page before app.js (window.TrackingCarrier) and by the tests (require).
 (function (root) {
@@ -32,6 +32,20 @@
     for (let i = 0; i < serial.length; i++) rem = (rem * 10 + Number(serial[i])) % 7;
     return rem === Number(check);
   }
+  // USPS. The number proper is 20, 22 or 26 digits. A label barcode can carry a routing
+  // prefix in front of it, "420" + the destination ZIP (5 or 9 digits), giving 28 to 35
+  // digits; the prefix is not part of the check and is not what USPS tracks by.
+  // Returns the number proper when it checks out, else null.
+  function uspsCore(n) {
+    const tries = [n];
+    if (/^420/.test(n)) { tries.push(n.slice(8)); tries.push(n.slice(12)); }
+    for (const c of tries) {
+      const ok20 = c.length === 20 && (mod10(c.slice(0, -1), c.slice(-1), 3, 1) || (!/^9[1-5]/.test(c) && mod10('91' + c.slice(0, -1), c.slice(-1), 3, 1)));
+      const okLong = (c.length === 22 || c.length === 26) && /^9[1-5]/.test(c) && mod10(c.slice(0, -1), c.slice(-1), 3, 1);
+      if (ok20 || okLong) return c;
+    }
+    return null;
+  }
   const body = (n) => n.slice(0, -1);
   const last = (n) => n.slice(-1);
 
@@ -51,9 +65,7 @@
     if (!/^[0-9]+$/.test(n)) return out;
     if (n.length === 12 && weighted(body(n), last(n), [3, 1, 7, 3, 1, 7, 3, 1, 7, 3, 1])) out.push('fedex');
     if (n.length === 15 && mod10(body(n), last(n), 1, 3)) out.push('fedex');
-    // USPS 20-digit: older numbers leave off the leading "91", which the check still counts.
-    if (n.length === 20 && (mod10(body(n), last(n), 3, 1) || (!/^9[1-5]/.test(n) && mod10('91' + body(n), last(n), 3, 1)))) out.push('usps');
-    if (n.length === 22 && /^9[1-5]/.test(n) && mod10(body(n), last(n), 3, 1)) out.push('usps');
+    if (uspsCore(n)) out.push('usps');
     if (n.length === 22 && /^96/.test(n) && mod10(n.slice(7, 21), last(n), 1, 3)) out.push('fedex');
     if ((n.length === 10 || n.length === 11) && mod7(body(n), last(n))) out.push('dhl');
     return out;
@@ -85,7 +97,9 @@
     if (c.length === 1) { carrier = c[0]; how = 'check'; }
     else if (named && (c.length === 0 || c.includes(named))) { carrier = named; how = 'named'; }
     if (!carrier) return null;
-    return { carrier, name: NAMES[carrier], url: URLS[carrier](n), how };
+    // USPS tracks by the number proper, without a label's routing prefix.
+    const track = carrier === 'usps' ? (uspsCore(n) || n) : n;
+    return { carrier, name: NAMES[carrier], url: URLS[carrier](track), how };
   }
 
   const api = { detect, candidates };
