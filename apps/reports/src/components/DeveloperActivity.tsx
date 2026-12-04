@@ -6,12 +6,15 @@ import {
   MEASURE_LABEL,
   PERIODS,
   PERIOD_LABEL,
+  ROWS,
+  ROWS_LABEL,
   SHADES,
   shadeOf,
   type ActivityFilter,
   type ActivityGrid,
   type Measure,
   type Period,
+  type Rows,
 } from "@/lib/developer-activity-shape";
 
 // The summary at the top of Version History: developers down the side, weeks or months across,
@@ -90,20 +93,34 @@ export function DeveloperActivity({
   measure,
   basePath,
   filter,
+  rows,
+  canShowTopics,
 }: {
   grid: ActivityGrid;
   measure: Measure;
+  /** What the rows are: developers or topics. */
+  rows: Rows;
+  /** False when the topics could not be read, and the switch to them is left out. */
+  canShowTopics: boolean;
   /** The page's own address, which the switches add their choices to. */
   basePath: string;
   /** What the log below is filtered to, if anything: shown here as the chosen cell, row or column. */
   filter: ActivityFilter | null;
 }) {
   // A switch keeps the developer chosen but drops the period: a week is not a month.
+  // The rows are only said in the address when they are topics, so older links still work.
+  const rowsQuery = (r: Rows) => (r === "topic" ? "&rows=topic" : "");
   const href = (by: Period, of: Measure) => {
     const keep = filter && (by === grid.period ? filter : { developer: filter.developer, periodKey: null });
-    return `${basePath}?by=${by}&count=${of}${pickQuery(keep)}`;
+    return `${basePath}?by=${by}&count=${of}${rowsQuery(rows)}${pickQuery(keep)}`;
   };
-  const view = `${basePath}?by=${grid.period}&count=${measure}`;
+  // Changing what the rows are keeps the period chosen but drops the row: a developer is not a topic.
+  const rowsHref = (r: Rows) =>
+    `${basePath}?by=${grid.period}&count=${measure}${rowsQuery(r)}${pickQuery(
+      filter && r !== rows ? { developer: null, periodKey: filter.periodKey } : filter,
+    )}`;
+  const view = `${basePath}?by=${grid.period}&count=${measure}${rowsQuery(rows)}`;
+  const byTopic = rows === "topic";
   /** Where a click leads: to that choice, or back to everything when it is already the choice. */
   const choose = (developer: string | null, periodKey: string | null) =>
     filter?.developer === developer && filter?.periodKey === periodKey
@@ -123,8 +140,9 @@ export function DeveloperActivity({
   return (
     <section className={`${card("p-4")} mb-8 flex max-w-[1100px] min-w-0 flex-col gap-3`}>
       <header className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <SectionTitle>Changes by developer</SectionTitle>
+        <SectionTitle>{byTopic ? "Changes by topic" : "Changes by developer"}</SectionTitle>
         <div className="ml-auto flex flex-wrap gap-x-4 gap-y-2">
+          {canShowTopics && <Switch label="Rows" options={ROWS} labels={ROWS_LABEL} current={rows} href={rowsHref} />}
           <Switch
             label="What to count"
             options={MEASURES}
@@ -148,12 +166,12 @@ export function DeveloperActivity({
         <div className="overflow-x-auto">
           <table className="border-separate border-spacing-[2px] text-xs tabular-nums">
             <caption className="sr-only">
-              {MEASURE_LABEL[measure]} merged to master, by developer and {grid.period}
+              {MEASURE_LABEL[measure]} merged to master, by {byTopic ? "topic" : "developer"} and {grid.period}
             </caption>
             <thead>
               <tr>
                 <th scope="col" className="pr-3 text-left font-semibold text-sdc-navy">
-                  Developer
+                  {byTopic ? "Topic" : "Developer"}
                 </th>
                 {grid.periods.map((p) => (
                   <th
@@ -187,7 +205,11 @@ export function DeveloperActivity({
                     <Link
                       href={choose(dev.name, null)}
                       scroll={false}
-                      title={`Click to show only ${dev.name}'s changes below.`}
+                      title={
+                        byTopic
+                          ? `Click to show only the changes on ${dev.name} below.`
+                          : `Click to show only ${dev.name}'s changes below.`
+                      }
                       aria-current={chosen(dev.name, null) ? "true" : undefined}
                       className={`${PICK} ${chosen(dev.name, null) ? "font-semibold text-sdc-blue-dark underline" : ""}`}
                     >
@@ -259,11 +281,14 @@ export function DeveloperActivity({
           More
         </span>
         <span>
-          Click a number, a name or a heading to show only those changes below. Counts {unit}, by the {grid.period} it
-          reached master
+          Click a number, a {byTopic ? "topic" : "name"} or a heading to show only those changes below. Counts {unit},
+          by the {grid.period} it reached master
           {grid.period === "week" ? " (weeks start on Monday)" : ""}.
           {measure === "lines"
             ? " Lines are added plus deleted, leaving out lock files. A big number is not a measure of effort: moving a folder counts every line in it."
+            : ""}
+          {byTopic
+            ? " A pull request takes the topic it was given in Internal Projects; one that has not been given a topic is counted under No topic."
             : ""}
         </span>
       </footer>

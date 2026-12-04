@@ -9,12 +9,14 @@ import { deployTablesMissing, readDeployHistory, readPullRequests, type DeployHi
 import {
   MEASURES,
   PERIODS,
+  ROWS,
   activityGrid,
   filterLabel,
   filteredPullRequests,
   pick,
   readFilter,
   type ActivityGrid,
+  type TopicOf,
 } from "@/lib/developer-activity-shape";
 import {
   formatDeployTime,
@@ -25,6 +27,8 @@ import {
   type DeployOutcome,
 } from "@/lib/deploy-history-shape";
 import { hasPermission } from "@/lib/permissions";
+import { trackerConfigured, trackerDb } from "@/modules/tracker/db";
+import { pullRequestTopics } from "@/modules/tracker/service/topics";
 
 // ── Version History (2026-12-03) ─────────────────────────────────────────────
 //
@@ -47,7 +51,7 @@ const LOAD_LIMIT = 200;
 export default async function VersionHistoryPage({
   searchParams,
 }: {
-  searchParams: Promise<{ by?: string; count?: string; dev?: string; at?: string }>;
+  searchParams: Promise<{ by?: string; count?: string; rows?: string; dev?: string; at?: string }>;
 }) {
   const session = await auth();
   if (!session?.user) redirect("/login");
@@ -67,6 +71,9 @@ export default async function VersionHistoryPage({
   let history: DeployHistory | null = null;
   let problem: string | null = null;
   let activity: ActivityGrid | null = null;
+  /** Each pull request's topic. Null when Internal Projects cannot say, and the grid is by developer only. */
+  let topics: TopicOf | null = null;
+  let rows = pick(params.rows, ROWS);
   if (!warehouseConfigured()) {
     problem = "This copy of the app is not connected to the DataWarehouse (DATAWAREHOUSE_URL is not set).";
   } else {
@@ -74,10 +81,21 @@ export default async function VersionHistoryPage({
       if (showActivity) {
         // Its own try: a problem with the summary must not take the history down with it.
         try {
-          const rows = await readPullRequests();
-          if (rows) {
-            activity = activityGrid(rows, period);
-            if (filter) only = filteredPullRequests(rows, period, filter);
+          const merged = await readPullRequests();
+          // The topics are kept by Internal Projects, in its own database login. Without them
+          // (not set up here, or its topics table not created yet) the grid is by developer.
+          if (merged && trackerConfigured()) {
+            try {
+              topics = await pullRequestTopics(trackerDb);
+            } catch (err) {
+              console.error("[version-history] topics could not be read:", err instanceof Error ? err.message : err);
+            }
+          }
+          if (!topics) rows = "developer";
+          if (merged) {
+            const topicOf = rows === "topic" ? topics : null;
+            activity = activityGrid(merged, period, new Date(), topicOf);
+            if (filter) only = filteredPullRequests(merged, period, filter, new Date(), topicOf);
           }
         } catch (err) {
           console.error("[version-history] developer summary failed:", err);
@@ -95,7 +113,7 @@ export default async function VersionHistoryPage({
   const days = history ? groupByDay(history.deploys) : [];
   const filtered = filter !== null && only !== null;
   const onlySet = filtered ? new Set(only) : null;
-  const view = `/admin/version-history?by=${period}&count=${measure}`;
+  const view = `/admin/version-history?by=${period}&count=${measure}${rows === "topic" ? "&rows=topic" : ""}`;
 
   return (
     <div className={PAGE_SHELL}>
@@ -120,6 +138,8 @@ export default async function VersionHistoryPage({
           measure={measure}
           basePath="/admin/version-history"
           filter={filtered ? filter : null}
+          rows={rows}
+          canShowTopics={topics !== null}
         />
       )}
 
