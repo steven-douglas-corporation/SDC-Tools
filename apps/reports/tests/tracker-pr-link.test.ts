@@ -3,7 +3,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  SMALL_CHANGE_LINES,
   chosenByJob,
   linkPromptFor,
   madeFor,
@@ -85,13 +84,12 @@ test("a new card is proposed for a small change, in a project that exists", asyn
   assert.equal((await matchCard(pr(), CARDS, PROJECTS, says(untitled))).kind, "ask");
 });
 
-test("a large change with no card is never filed automatically: a person is asked", async () => {
+test("a change with no card is given one whatever its size", async () => {
   const fresh = answer({ decision: "new", project_key: "SCHED", title: "A rewrite" });
-  const atLimit = await matchCard(pr({ lines: SMALL_CHANGE_LINES }), CARDS, PROJECTS, says(fresh));
-  assert.equal(atLimit.kind, "new");
-  const over = await matchCard(pr({ lines: SMALL_CHANGE_LINES + 1 }), CARDS, PROJECTS, says(fresh));
-  assert.equal(over.kind, "ask");
-  assert.match(over.why, /too large to file automatically/);
+  const small = await matchCard(pr({ lines: 12 }), CARDS, PROJECTS, says(fresh));
+  assert.equal(small.kind, "new");
+  const large = await matchCard(pr({ lines: 9000 }), CARDS, PROJECTS, says(fresh));
+  assert.equal(large.kind, "new", "no limit: a large change is filed too, not sent to a person");
   // Size does not stop a link to a card that already asks for the work.
   const big = await matchCard(
     pr({ lines: 9000 }),

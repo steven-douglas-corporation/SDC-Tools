@@ -1,7 +1,7 @@
 // Keeps pull requests and tracker cards together.
 //
 //   An OPEN pull request that names no card ("Tracker: KEY-1") is matched to an open card, or,
-//   when none asks for the work and the change is small, given a new card. The card's key is
+//   when none asks for the work, given a new card made for it. The card's key is
 //   then written on the pull request.
 //
 //   A MERGED pull request is checked against each of its cards (Claude reads the card and the
